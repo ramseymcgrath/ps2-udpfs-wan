@@ -1,0 +1,62 @@
+# Name of loaded config, to show to user
+name = "UDPFS driver with HDD support (read-ahead off)"
+
+# UDPFS has no filesystem layer (udpfs_fhi serves the files). The loader
+# only forces BSDFS "no" for bsd = "udpfs"; every other udpfs variant must
+# say so itself, or the default exfat layer loads fhi_bd.irx first and
+# udpfs_fhi exits. Read when this file is loaded (main.c, before BSDFS).
+default_bsdfs = "no"
+
+# Drivers this driver depends on (config file must exist)
+depends = ["i_dev9_ns"]
+
+# Modules to load
+[[module]]
+file = "iomanX.irx"
+env = ["LE"]
+[[module]]
+file = "fileXio.irx"
+env = ["LE"]
+[[module]]
+file = "smap.irx"
+env = ["LE", "EE"]
+[[module]]
+file = "ministack.irx"
+# ip=dhcp, or a static address: ["ip=a.b.c.d"]. A static address that must
+# reach a server outside its subnet (udpfs server=) also needs the router:
+# ["ip=a.b.c.d", "mask=255.255.255.0", "gw=a.b.c.1"]. DHCP gets both itself.
+args = ["ip=dhcp"]
+env = ["LE", "EE"]
+[[module]]
+file = "udpfs_ioman.irx"
+# A server that broadcast cannot reach (another subnet, the internet): give
+# its address and, if it requires keys (udpfsd -keys), this PS2's key. The
+# same two arguments go on udpfs_fhi.irx below.
+#   server=a.b.c.d[:port]  port = the server's data port, default 62977
+#   key=<32 hex digits>    from "udpfsd -genkey", listed in the server's
+#                          keys file next to this network adapter's MAC
+#args = ["server=203.0.113.7", "key=000102030405060708090a0b0c0d0e0f"]
+env = ["LE"]
+[[module]]
+file = "udpfs_fhi.irx"
+# read-ahead off: no IOP RAM taken (selected per title via udpfs-ra0.toml)
+args = ["ra=0", "rlim=600"]
+env = ["EE"]
+
+# Faking strategy
+# ---------------
+# To allow games to use hdd:
+# - dev9 (no-shutdown) is resident, and can be used by hdd modules
+# - all networking modules are faked (we hope they are not used)
+[[fake]]
+file = "ENT_SMAP.IRX"
+name = "ent_smap"
+version = 0x021f
+loadrv = 0 # 0=ok, -xxx=error code (module not loaded)
+startrv = 2 # 0=RESIDENT_END, 1=NO_RESIDENT_END, 2=REMOVABLE_END
+[[fake]]
+file = "SMAP.IRX"
+name = "INET_SMAP_driver"
+version = 0x0219
+loadrv = 0 # 0=ok, -xxx=error code (module not loaded)
+startrv = 2 # 0=RESIDENT_END, 1=NO_RESIDENT_END, 2=REMOVABLE_END

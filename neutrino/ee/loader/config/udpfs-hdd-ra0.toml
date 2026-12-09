@@ -1,0 +1,9 @@
+# Per-title switch to the UDPFS driver with HDD support, without read-ahead
+# (Task 11). NHDDL file nhddl/<ISO name>.yaml line:
+#
+#     cfg: udpfs-hdd-ra0
+#
+# See udpfs-ra0.toml for how -cfg= overrides NHDDL's -bsd=.
+name = "UDPFS with HDD support, without read-ahead"
+default_bsd = "udpfs-hdd-ra0"
+default_bsdfs = "no"

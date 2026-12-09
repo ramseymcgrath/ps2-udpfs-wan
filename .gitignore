@@ -1,0 +1,10 @@
+_bundles/
+build/
+build-*/
+out/
+udpfsd/udpfsd
+udpfsd/udpfsd-nocgo
+*.elf
+*.irx
+*.dSYM/
+.gocache/

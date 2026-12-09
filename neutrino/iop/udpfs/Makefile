@@ -1,0 +1,28 @@
+UDPFS_BD    ?= 0
+UDPFS_IOMAN ?= 0
+UDPFS_FHI   ?= 0
+
+IOP_CFLAGS += -mno-check-zero-division -I../smap/include -I../ministack/include
+
+IOP_OBJS_COMMON = main.o imports.o exports.o v2/conn.o v2/wire2.o v2/rxmap.o v2/rto.o v2/stats.o v2/hmac_sha256.o v2/netargs.o
+
+ifeq ($(UDPFS_BD),1)
+  IOP_CFLAGS += -DUDPRDMA_MAX_SOCKETS=1 -DFEATURE_UDPFS_BD
+  IOP_OBJS = $(IOP_OBJS_COMMON) udprdma.o udpfs_core.o udpfs_bd.o
+  IOP_OBJS_DIR = obj.udpfs_bd/
+  IOP_BIN = udpfs_bd.irx
+else ifeq ($(UDPFS_IOMAN),1)
+  IOP_CFLAGS += -DUDPRDMA_MAX_SOCKETS=1 -DFEATURE_UDPFS_IOMAN
+  IOP_OBJS = $(IOP_OBJS_COMMON) udprdma.o udpfs_core.o udpfs_ioman.o
+  IOP_OBJS_DIR = obj.udpfs_ioman/
+  IOP_BIN = udpfs_ioman.irx
+else ifeq ($(UDPFS_FHI),1)
+  IOP_CFLAGS += -DUDPRDMA_MAX_SOCKETS=1 -DFEATURE_UDPFS_FHI
+  IOP_OBJS = $(IOP_OBJS_COMMON) udprdma.o udpfs_core.o udpfs_fhi.o v2/ra.o v2/rapath.o
+  IOP_OBJS_DIR = obj.udpfs_fhi/
+  IOP_BIN = udpfs_fhi.irx
+endif
+
+IOP_GC_SECTIONS = 1
+
+include ../Rules.make
