@@ -1,0 +1,7 @@
+# Rename to nhddl.yaml (next to nhddl-v2.elf). Lines starting with # are ignored.
+mode: udpfs
+# mode: ata            # also list games on the PS2's internal HDD (or usb, mx4sio, ...)
+udpfs_ip: dhcp         # or a static address, with udpfs_mask / udpfs_gw
+# Over the internet (see docs/WAN.md). On a LAN, leave these out: broadcast finds the server.
+# udpfs_server: ps2.example.com     # or 203.0.113.7[:62977]
+# udpfs_key: 0123456789abcdef0123456789abcdef

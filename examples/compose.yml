@@ -1,0 +1,20 @@
+# Docker Compose service for the v2 server (CHD supported), built from the
+# udpfsd/ folder of ps2-udpfs-wan:  docker compose up -d --build
+services:
+  ps2-udpfs:
+    build: https://github.com/ramseymcgrath/ps2-udpfs-wan.git#main:udpfsd
+    container_name: ps2-udpfs
+    restart: unless-stopped
+    ports:
+      - "62976:62976/udp"   # discovery (LAN broadcast). Broadcast needs network_mode: host
+      - "62977:62977/udp"   # data, and HELLOs from the internet: forward this one
+    environment:
+      FSROOT: /share
+      PROTO: "2"
+      KEYS: /keys/devices     # remove for an open LAN-only server
+      WRITABLE: "VMC,nhddl"   # the rest of the share is read-only
+      # MAX_DEVICES: "4"            # the shared (*) key works for the first 4 consoles only
+      # DEVICES_FILE: /state/devices   # where they are remembered (mount ./state:/state, writable by uid 1000)
+    volumes:
+      - /path/to/games:/share
+      - ./keys:/keys:ro       # ./keys/devices, see keys.example

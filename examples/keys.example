@@ -1,0 +1,5 @@
+# udpfsd -keys file: one PS2 per line, "<network adapter MAC> <32 hex digits>".
+# Make a key with: udpfsd -genkey
+# A "*" line is a key any device may use (handy for one console, weaker for many).
+00:04:1f:aa:bb:cc  0123456789abcdef0123456789abcdef
+# *                fedcba9876543210fedcba9876543210

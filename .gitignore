@@ -8,3 +8,6 @@ udpfsd/udpfsd-nocgo
 *.irx
 *.dSYM/
 .gocache/
+stage/
+dist/
+releases/
