@@ -1,0 +1,38 @@
+# ps2sync.elf (EE). Build in ps2max/dev with: scripts/build-ps2sync.sh (root repo)
+# Expects the IRX files in irx/ (the build script copies them there):
+#   ps2sdk: iomanX fileXio sio2man padman bdm bdmfs_fatfs ata_bd
+#   neutrino: dev9_ns smap ministack udpfs_ioman (UDPFS_IOMAN=1, v2)
+REV ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+
+IRX_NAMES = iomanX fileXio sio2man padman dev9_ns bdm bdmfs_fatfs ata_bd smap ministack udpfs_ioman
+
+EE_BIN = ps2sync_unpacked.elf
+EE_BIN_PACKED = ps2sync.elf
+EE_OBJS = obj/main.o obj/sync.o obj/hmac.o obj/manifest.o obj/sha256.o obj/vfs_ps2.o obj/yamlcfg.o $(IRX_NAMES:%=obj/%_irx.o)
+EE_LIBS = -lelf-loader -lfileXio -lpatches -lpad -ldebug -lkernel
+EE_CFLAGS += -Isrc -DPS2SYNC_REV=\"$(REV)\" -Wall -Wextra -Werror -Wno-unused-parameter
+EE_OPTFLAGS = -Os
+
+all: $(EE_BIN_PACKED)
+
+$(EE_BIN_PACKED): $(EE_BIN)
+	ps2-packer $< $@ > /dev/null
+
+obj/%.o: src/%.c src/*.h
+	@mkdir -p obj
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+
+obj/%_irx.c: irx/%.irx
+	@mkdir -p obj
+	bin2c $< $@ $*_irx
+
+obj/%_irx.o: obj/%_irx.c
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+
+clean:
+	rm -rf obj $(EE_BIN) $(EE_BIN_PACKED) ps2sync.map
+
+.PRECIOUS: obj/%_irx.c
+
+include $(PS2SDK)/samples/Makefile.pref
+include $(PS2SDK)/samples/Makefile.eeglobal

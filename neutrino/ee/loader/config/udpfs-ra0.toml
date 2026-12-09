@@ -1,0 +1,16 @@
+# Per-title switch to the UDPFS driver without read-ahead (Task 11).
+#
+# NHDDL always passes -bsd=<mode> itself, so a title cannot pick another
+# bsd config with -bsd=. Instead its NHDDL file nhddl/<ISO name>.yaml
+# (prefix match) gets this exact line:
+#
+#     cfg: udpfs-ra0
+#
+# NHDDL passes it as -cfg=udpfs-ra0. Neutrino parses the command line,
+# then loads config/udpfs-ra0.toml (this file); default_bsd here replaces
+# the -bsd= value. Neutrino then loads bsd-udpfs-ra0.toml (udpfs_fhi ra=0),
+# whose default_bsdfs = "no" keeps the exfat layer (fhi_bd.irx) out.
+# HDD variant: use "cfg: udpfs-hdd-ra0" (udpfs-hdd-ra0.toml).
+name = "UDPFS without read-ahead"
+default_bsd = "udpfs-ra0"
+default_bsdfs = "no"

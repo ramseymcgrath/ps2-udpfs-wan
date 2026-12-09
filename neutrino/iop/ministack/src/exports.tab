@@ -1,0 +1,12 @@
+void _retonly(){};
+DECLARE_EXPORT_TABLE(mstack, 1, 2)
+    DECLARE_EXPORT(_retonly)
+    DECLARE_EXPORT(_retonly)
+    DECLARE_EXPORT(_retonly)
+    DECLARE_EXPORT(_retonly)
+    DECLARE_EXPORT(udp_bind)
+    DECLARE_EXPORT(udp_packet_init)
+    DECLARE_EXPORT(udp_packet_send_ll)
+    DECLARE_EXPORT(ms_get_netcfg)
+    DECLARE_EXPORT(ms_dns_resolve)
+END_EXPORT_TABLE
