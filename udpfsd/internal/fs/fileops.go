@@ -153,10 +153,7 @@ func (s *Backend) WriteStart(handle int32) error {
 	if f.readOnly {
 		return os.ErrPermission
 	}
-	f.wr.blockWrite = false
-	f.wr.dataBuffer = []byte{}
-	f.wr.totalChunks = 0
-	f.wr.receivedChunks = 0
+	f.wr.reset()
 	return nil
 }
 
@@ -171,8 +168,27 @@ func (s *Backend) WriteChunk(handle int32, chunkNr, chunkSize, totalChunks uint1
 	if chunkNr != f.wr.receivedChunks {
 		return false, nil
 	}
+	// The first chunk fixes the chunk count, and the transaction can't grow
+	// past MaxWriteTransaction.
+	if chunkNr == 0 {
+		f.wr.totalChunks = totalChunks
+	} else if totalChunks != f.wr.totalChunks {
+		f.wr.reset()
+		return false, udpfs.Errno(-udpfs.EINVAL)
+	}
+	if int(chunkSize) != len(chunk) {
+		f.wr.reset()
+		return false, udpfs.Errno(-udpfs.EINVAL)
+	}
+	if len(f.wr.dataBuffer)+len(chunk) > MaxWriteTransaction ||
+		(f.wr.budget != nil && f.wr.budget.Load()+int64(len(chunk)) > MaxBufferedWrites) {
+		f.wr.reset()
+		return false, udpfs.Errno(-udpfs.EFBIG)
+	}
 	f.wr.dataBuffer = append(f.wr.dataBuffer, chunk...)
-	f.wr.totalChunks = totalChunks
+	if f.wr.budget != nil {
+		f.wr.budget.Add(int64(len(chunk)))
+	}
 	f.wr.receivedChunks++
 	return f.wr.receivedChunks >= f.wr.totalChunks, nil
 }
@@ -190,7 +206,8 @@ func (s *Backend) CompleteWrite(handle int32) (n int32, err error) {
 	if handle != udpfs.BlockDeviceHandle {
 		sectorSize = 512
 	}
-	data := append([]byte(nil), f.wr.dataBuffer...)
+	data := f.wr.dataBuffer
+	defer f.wr.reset()
 
 	if f.wr.blockWrite {
 		expectedSize := int(f.wr.sectorCount) * sectorSize
@@ -336,7 +353,8 @@ func (s *Backend) Bread(handle int32, sectorNr int64, sectorCount uint16, readBu
 		sectorSize = 512
 	}
 
-	if int(sectorCount)*sectorSize > len(readBuffer) {
+	readSize := int64(sectorCount) * int64(sectorSize)
+	if sectorSize <= 0 || readSize > int64(len(readBuffer)) {
 		return nil, udpfs.Errno(-udpfs.EINVAL)
 	}
 	_, err := f.Seek(sectorNr*int64(sectorSize), io.SeekStart)
@@ -344,7 +362,7 @@ func (s *Backend) Bread(handle int32, sectorNr int64, sectorCount uint16, readBu
 		return nil, err
 	}
 
-	n, err := f.Read(readBuffer[:int(sectorCount)*sectorSize])
+	n, err := f.Read(readBuffer[:readSize])
 	if err != nil && err != io.EOF {
 		log.Printf("fs: failed to read %s: %v", f.Name(), err)
 		return nil, err
@@ -364,11 +382,9 @@ func (s *Backend) BwriteStart(handle int32, sectorNr int64, sectorCount uint16) 
 	if f.readOnly {
 		return os.ErrPermission
 	}
+	f.wr.reset()
 	f.wr.blockWrite = true
 	f.wr.sectorNumber = sectorNr
 	f.wr.sectorCount = sectorCount
-	f.wr.dataBuffer = []byte{}
-	f.wr.totalChunks = 0
-	f.wr.receivedChunks = 0
 	return nil
 }
