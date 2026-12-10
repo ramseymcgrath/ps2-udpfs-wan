@@ -41,6 +41,9 @@ func (s *Server) dataHandler() {
 const maxPeers = 64
 
 func (s *Server) handleData(data []byte, addr *net.UDPAddr) {
+	if !s.allowed(addr) {
+		return
+	}
 	key := addr.AddrPort()
 	s.Lock()
 	c, ok := s.cMap[key]
@@ -61,6 +64,7 @@ func (s *Server) handleData(data []byte, addr *net.UDPAddr) {
 			udpfs.NewConnection(
 				udprdma.NewSession(*addr, writeTo, newUDPBatchWriter(conn)),
 				s.fs,
+				s.owners,
 				s.verbose,
 				s.logMetrics,
 			),
