@@ -291,6 +291,32 @@ static void test_sync_full(void)
     CHECK(exists("mass0:/neutrino-bak/0004/config/bsd-udpfs.toml"));
 }
 
+/* progress: phase 0 counts every manifest file, phase 1 each swapped one */
+static int g_prog_calls[2], g_prog_last[2][2];
+static void tprogress(int phase, int done, int total)
+{
+    g_prog_calls[phase]++;
+    g_prog_last[phase][0] = done;
+    g_prog_last[phase][1] = total;
+}
+
+static void test_sync_progress(void)
+{
+    sync_result_t r;
+    setup(0);
+    g_cfg.progress = tprogress;
+    memset(g_prog_calls, 0, sizeof(g_prog_calls));
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.ok == 3);
+    CHECK(g_prog_calls[0] == 4 && g_prog_last[0][0] == 3 && g_prog_last[0][1] == 3);
+    CHECK(g_prog_calls[1] == 4 && g_prog_last[1][0] == 3 && g_prog_last[1][1] == 3);
+    /* nothing changed: no swap phase */
+    memset(g_prog_calls, 0, sizeof(g_prog_calls));
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.skip == 3);
+    CHECK(g_prog_calls[0] == 4 && g_prog_calls[1] == 0);
+    g_cfg.progress = NULL;
+}
+
 static void test_sync_fresh_drive(void)
 {
     sync_result_t r;
@@ -795,6 +821,7 @@ int main(int argc, char **argv)
     test_decide();
     test_sync_full();
     test_sync_fresh_drive();
+    test_sync_progress();
     test_sync_dry();
     test_sync_failures();
     test_hmac();

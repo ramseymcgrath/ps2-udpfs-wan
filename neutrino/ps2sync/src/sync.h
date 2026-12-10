@@ -40,6 +40,9 @@ typedef struct {
      * must carry a valid MANIFEST.sig (HMAC, hmac.h) or nothing is synced:
      * the files' sha256 sums then all come from the key holder. */
     const uint8_t *key;
+    /* Optional: called as sync_run checks files (phase 0) and swaps the
+     * changed ones in (phase 1), with done of total so far. */
+    void (*progress)(int phase, int done, int total);
 } sync_cfg_t;
 
 typedef struct {
