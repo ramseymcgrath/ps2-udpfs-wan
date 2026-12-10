@@ -39,6 +39,8 @@ router's DHCP log shows whether the PS2 got an address at all.
 | `manifest serial ... is older than ... (replayed?)` | the server's manifest has a lower serial than the PS2 already has. Re-run mkmanifest (serials always grow) |
 | `manifest sha256 mismatch` | a file changed while it was being read. Run mkmanifest again. The server reopens files that were replaced on disk |
 | `UDPFS: bad server=..., finding the server by broadcast` | `udpfs_server` is neither an address nor a valid host name, or its port is wrong. Fix the value in `nhddl.yaml` |
+| a game folder symlinked in from another drive is missing or won't open | symlinks can't leave `-fsroot` by default. Bind-mount the folder instead, or start the server with `-follow-symlinks` |
+| a v1 console outside the LAN gets no answer, server logs `ignoring <ip>: v1 serves local network clients only` | v1 only answers local addresses. Use `-v2` (or `-v1-allow-public` if you really need v1) |
 | a game boots from USB or HDD but not from udpfs | it may be short on IOP RAM for the 768 KiB read-ahead. Add `cfg: udpfs-ra0` to its `nhddl/<ISO name>.yaml` |
 
 ## Server
