@@ -77,7 +77,7 @@ func (c *Connection) handleOpen(addr *net.UDPAddr, payload []byte) int {
 
 	if !isDir {
 		// Retrieve cached file handle if peer was reset and tries to open the same file again
-		if h, ok := c.lookupHandle(path, flag); ok {
+		if h, ok := c.lookupHandle(path, flag); ok && c.owners.owns(h, clientIP(addr)) {
 			if c.verbose {
 				log.Printf("[%s]: reusing file handle %d for %s (mode %x)", addr, h, path, flag)
 			}
@@ -87,7 +87,9 @@ func (c *Connection) handleOpen(addr *net.UDPAddr, payload []byte) int {
 	}
 
 	// Else, open the file
-	handle, stat, err := c.fs.Open(path, flag, isDir)
+	handle, stat, err := c.owners.open(clientIP(addr), func() (int32, StatInfo, error) {
+		return c.fs.Open(path, flag, isDir)
+	})
 	if err != nil {
 		errCode := -errToErrno(err)
 		c.SendOpenReply(addr, errCode, stat)
@@ -111,12 +113,16 @@ func (c *Connection) handleClose(addr *net.UDPAddr, payload []byte) int {
 		return -EINVAL
 	}
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
-
 	if handle == BlockDeviceHandle {
 		c.SendCloseReply(addr, handle)
 		return int(handle)
 	}
-	if err := c.fs.Close(handle); err != nil {
+	owned, err := c.owners.closeOwned(handle, clientIP(addr), c.fs.Close)
+	if !owned {
+		c.SendCloseReply(addr, -EBADF)
+		return -EBADF
+	}
+	if err != nil {
 		errCode := -errToErrno(err)
 		c.SendCloseReply(addr, errCode)
 		return int(errCode)
@@ -135,6 +141,10 @@ func (c *Connection) handleRead(addr *net.UDPAddr, payload []byte) int {
 		return -EINVAL
 	}
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendReadResult(addr, -EBADF, nil)
+		return -EBADF
+	}
 	size := binary.LittleEndian.Uint32(payload[8:12])
 
 	c.Lock()
@@ -156,6 +166,10 @@ func (c *Connection) handleWriteReq(addr *net.UDPAddr, payload []byte) int {
 		return 0
 	}
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendWriteDone(addr, -EBADF)
+		return -EBADF
+	}
 	if size := binary.LittleEndian.Uint32(payload[8:12]); size > MaxWriteTransaction {
 		c.SendWriteDone(addr, -EFBIG)
 		return -EFBIG
@@ -216,6 +230,10 @@ func (c *Connection) handleWriteData(addr *net.UDPAddr, payload []byte) int {
 		c.SendACK(addr, true)
 		return EBADF
 	}
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendWriteDone(addr, -EBADF)
+		return -EBADF
+	}
 
 	chunkNr := binary.LittleEndian.Uint16(payload[2:4])
 	chunkSize := binary.LittleEndian.Uint16(payload[4:6])
@@ -252,6 +270,10 @@ func (c *Connection) handleLseek(addr *net.UDPAddr, payload []byte) int {
 		return -1
 	}
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendLseekReply(addr, -1)
+		return -1
+	}
 	offsetLo := binary.LittleEndian.Uint32(payload[8:12])
 	offsetHi := binary.LittleEndian.Uint32(payload[12:16])
 	offset := int64(offsetHi)<<32 | int64(offsetLo)
@@ -273,6 +295,10 @@ func (c *Connection) handleDread(addr *net.UDPAddr, payload []byte) int {
 		return -EINVAL
 	}
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendDreadReply(addr, -EBADF, "", StatInfo{})
+		return -EBADF
+	}
 
 	ok, name, stat, err := c.fs.Dread(handle)
 	if err != nil {
@@ -381,6 +407,10 @@ func (c *Connection) handleBread(addr *net.UDPAddr, payload []byte) int {
 	}
 	sectorCount := binary.LittleEndian.Uint16(payload[2:4])
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendReadResult(addr, -EBADF, nil)
+		return -EBADF
+	}
 	sectorNrLo := binary.LittleEndian.Uint32(payload[8:12])
 	sectorNrHi := binary.LittleEndian.Uint32(payload[12:16])
 	sectorNr := int64(sectorNrHi)<<32 | int64(sectorNrLo)
@@ -405,6 +435,10 @@ func (c *Connection) handleBwriteReq(addr *net.UDPAddr, payload []byte) int {
 	}
 	sectorCount := binary.LittleEndian.Uint16(payload[2:4])
 	handle := int32(binary.LittleEndian.Uint32(payload[4:8]))
+	if !c.owners.owns(handle, clientIP(addr)) {
+		c.SendWriteDone(addr, -EBADF)
+		return -EBADF
+	}
 	sectorNrLo := binary.LittleEndian.Uint32(payload[8:12])
 	sectorNrHi := binary.LittleEndian.Uint32(payload[12:16])
 	sectorNr := int64(sectorNrHi)<<32 | int64(sectorNrLo)
