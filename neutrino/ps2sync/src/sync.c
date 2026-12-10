@@ -537,8 +537,12 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
     memset(st, 0, sizeof(st));
 
     /* 1. stage */
+    if (cfg->progress)
+        cfg->progress(0, 0, m->count);
     for (i = 0; i < m->count; i++) {
         int r = stage_one(cfg, &m->e[i], &st[i]);
+        if (cfg->progress)
+            cfg->progress(0, i + 1, m->count);
         if (r == 0)
             staged++;
         else if (r == 1)
@@ -571,12 +575,16 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
     }
     journal_path(cfg, jp);
     cfg->log("All %d changed file(s) staged and checked, swapping them in\n", staged);
+    if (cfg->progress)
+        cfg->progress(1, 0, staged);
     for (i = 0; i < m->count; i++) {
         if (st[i].st != ST_STAGED)
             continue;
         if (commit_one(cfg, res, &m->e[i], &st[i]) == 0) {
             st[i].st = ST_DONE;
             res->ok++;
+            if (cfg->progress)
+                cfg->progress(1, res->ok, staged);
             continue;
         }
         /* keep the old set: undo the files already swapped, drop the rest */

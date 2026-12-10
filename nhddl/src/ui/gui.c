@@ -1,4 +1,5 @@
 #include "common.h"
+#include "devices/devices.h"
 #include "dprintf.h"
 #include "neutrino.h"
 #include "options.h"
@@ -15,6 +16,7 @@
 #include <ps2sdkapi.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #define DIV_ROUND(n, d) (n + (d - 1)) / d
 
@@ -51,6 +53,40 @@ static int coverArtY1;
 static const int keepoutArea = 20;
 static const int headerHeight = 20 + keepoutArea;
 static const int footerHeight = 40 + keepoutArea;
+
+// Title list text: unselected titles a little dimmer than the selected one
+static const uint64_t TitleColor = GS_SETREG_RGBA(0x68, 0x6C, 0x74, 0x80);
+
+// UDPFS status for the title list, read once when the list opens.
+// Empty when UDPFS is not in use or its module does not answer.
+static char netServer[64];
+static char netPS2Address[16];
+
+static void initNetStatus() {
+  char spec[UDPFS_LEASE_SPEC_LEN];
+  netServer[0] = '\0';
+  netPS2Address[0] = '\0';
+  if (!(LAUNCHER_OPTIONS.mode & MODE_UDPFS) || udpfsGetAddressSpec(spec) < 0)
+    return;
+  spec[strcspn(spec, ",")] = '\0';
+  strlcpy(netPS2Address, spec, sizeof(netPS2Address));
+  strlcpy(netServer, LAUNCHER_OPTIONS.udpfsServer[0] ? LAUNCHER_OPTIONS.udpfsServer : "LAN server", sizeof(netServer));
+}
+
+// Draws the header and footer bands: a dark strip with a thin accent line
+// facing the content. Lines are 2 pixels high so they hold still on
+// interlaced TVs.
+static void drawBands(int headerBottom, int footerTop) {
+  drawRect(0, 0, gsGlobal->Width, headerBottom, 0, PanelColor);
+  drawRect(0, headerBottom, gsGlobal->Width, headerBottom + 2, 0, AccentDimColor);
+  drawRect(0, footerTop, gsGlobal->Width, gsGlobal->Height, 0, PanelColor);
+  drawRect(0, footerTop - 2, gsGlobal->Width, footerTop, 0, AccentDimColor);
+}
+
+// Bands for the title options and argument list screens (two-line header)
+static void drawOptionsBands() {
+  drawBands(headerHeight + getFontLineHeight() + 4, gsGlobal->Height - footerHeight - getFontLineHeight() / 2 - 6);
+}
 
 void initVMode(GSGLOBAL *gsGlobal) {
   switch (LAUNCHER_OPTIONS.vmode) {
@@ -208,13 +244,14 @@ int uiLoop(TargetList *titles) {
 
   // Load cover art
   isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+  initNetStatus();
 
   // Main UI loop
   int frameCount = 0;
   int prevInput = 0;
   int input = 0;
   while (1) {
-    gsKit_clear(gsGlobal, BGColor);
+    drawBackground();
     gsKit_TexManager_nextFrame(gsGlobal);
 
     // Reload target if index has changed
@@ -323,9 +360,18 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   // Draw header and footer
   int titleY = headerHeight;
   int baseX = keepoutArea + 10;
-  drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, "Title List");
-  snprintf(lineBuffer, 255, "Page %d/%d\nTitle %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
-  drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+  int headerY = headerHeight - getFontLineHeight();
+  drawBands(headerHeight + 4, gsGlobal->Height - footerHeight + getFontLineHeight() / 2 + 2);
+  drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, TextBrightColor, ALIGN_HCENTER, "Title List");
+  snprintf(lineBuffer, 255, "Page %d/%d   %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
+  drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+
+  // UDPFS status: a green light and the server the titles come from
+  if (netServer[0]) {
+    int ledY = headerY + (getFontLineHeight() - 8) / 2;
+    drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, StatusOkColor);
+    drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
+  }
 
   drawTitleListFooter(baseX);
 
@@ -346,21 +392,28 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Draw title ID for selected title
     if (selectedTitleIdx == curTitle->idx) {
       // Draw title ID and device type under the cover art
-      drawTextWindow(coverArtX1,
-                     drawTextWindow(coverArtX1, coverArtY2 + 5, coverArtX2, 0, 0, FontMainColor, ALIGN_HCENTER,
-                                    curTitle->id), // Use y coordinate return by title ID drawing function as an argument
-                     coverArtX2, 0, 0, FontMainColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
+      int infoY = drawTextWindow(coverArtX1, coverArtY2 + 8, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, curTitle->id);
+      infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextAccentColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
+      if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
+        snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
+        drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+      }
+
+      // Selection bar with an accent edge behind the title name
+      drawRect(baseX - 8, titleY, coverArtX1 - 16, titleY + getFontLineHeight(), 0, SelectBarColor);
+      drawRect(baseX - 8, titleY, baseX - 5, titleY + getFontLineHeight(), 0, AccentColor);
     }
 
     // Draw title name
-    titleY = drawText(baseX, titleY, 0, coverArtX1 - 5, 0, ((selectedTitleIdx == curTitle->idx) ? ColorSelected : FontMainColor), curTitle->name);
+    titleY = drawText(baseX, titleY, 0, coverArtX1 - 24, 0, ((selectedTitleIdx == curTitle->idx) ? TextBrightColor : TitleColor), curTitle->name);
 
   next:
     curTitle = curTitle->next;
   }
 
-  // Draw cover art placeholder/frame
-  gsKit_prim_sprite(gsGlobal, coverArtX1 - 2, coverArtY1 - 2, coverArtX2 + 2, coverArtY2 + 2, 1, FontMainColor);
+  // Draw cover art shadow and frame
+  drawRect(coverArtX1 + 4, coverArtY1 + 6, coverArtX2 + 8, coverArtY2 + 10, 1, ShadowColor);
+  drawRect(coverArtX1 - 2, coverArtY1 - 2, coverArtX2 + 2, coverArtY2 + 2, 1, AccentDimColor);
 
   // Draw cover art if it exists
   if (selectedTitleCover != NULL) {
@@ -423,7 +476,8 @@ int uiTitleOptionsLoop(Target *target) {
   int baseX = keepoutArea + 10;
   int i = 0;
   while (1) {
-    gsKit_clear(gsGlobal, BGColor);
+    drawBackground();
+    drawOptionsBands();
 
     // Draw header
     snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
@@ -494,7 +548,8 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
 
   Argument *curArgument = titleArguments->first;
   while (1) {
-    gsKit_clear(gsGlobal, BGColor);
+    drawBackground();
+    drawOptionsBands();
     int baseX = keepoutArea + 10;
 
     // Draw header
@@ -588,11 +643,19 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
     arguments = loadLaunchArgumentLists(target);
   }
 
-  gsKit_clear(gsGlobal, BGColor);
+  drawBackground();
 
-  // Draw screen with GameID and title parameters
-  snprintf(lineBuffer, 255, "Launching\n%s\n%s\n\n%s", target->name, target->id, target->fullPath);
-  drawTextWindow(0, 0, gsGlobal->Width, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, lineBuffer);
+  // Draw a card with the title and its path
+  int lh = getFontLineHeight();
+  int cardX1 = keepoutArea + 30, cardX2 = gsGlobal->Width - keepoutArea - 30;
+  int cardY1 = gsGlobal->Height / 2 - 3 * lh, cardY2 = gsGlobal->Height / 2 + 3 * lh;
+  drawRect(cardX1 + 6, cardY1 + 8, cardX2 + 6, cardY2 + 8, 0, ShadowColor);
+  drawRect(cardX1, cardY1, cardX2, cardY2, 0, PanelColor);
+  drawRect(cardX1, cardY1, cardX2, cardY1 + 3, 0, AccentColor);
+  drawTextWindow(cardX1, cardY1 + lh / 2, cardX2, 0, 0, TextAccentColor, ALIGN_HCENTER, "Launching");
+  snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
+  drawTextWindow(cardX1 + 10, cardY1 + 2 * lh, cardX2 - 10, 0, 0, TextBrightColor, ALIGN_HCENTER, lineBuffer);
+  drawTextWindow(cardX1 + 10, cardY2 - 3 * lh / 2, cardX2 - 10, 0, 0, HeaderTextColor, ALIGN_HCENTER, target->fullPath);
   drawGameID(target->id);
 
   gsKit_queue_exec(gsGlobal);
@@ -706,10 +769,14 @@ void uiSplashThread() {
   // Draw logo and version
   gsKit_mode_switch(gsGlobal, GS_PERSISTENT);
   gsKit_TexManager_nextFrame(gsGlobal);
-  gsKit_clear(gsGlobal, BGColor);
+  drawBackground();
   drawLogo((gsGlobal->Width - getLogoWidth()) / 2, gsGlobal->Height / 4, 2);
   drawTextWindow(0, (gsGlobal->Height / 4 + getLogoHeight() + 10), gsGlobal->Width, 0, 0, GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80), ALIGN_HCENTER,
                  GIT_VERSION);
+  // Accent line under the version lines, and a band behind the log
+  int splashLineY = gsGlobal->Height / 4 + getLogoHeight() + 2 * getFontLineHeight() + 18;
+  drawRect(gsGlobal->Width / 2 - 90, splashLineY, gsGlobal->Width / 2 + 90, splashLineY + 2, 0, AccentDimColor);
+  drawRect(0, gsGlobal->Height - footerHeight - getFontLineHeight() * 3 - 8, gsGlobal->Width, gsGlobal->Height - footerHeight + 8, 0, PanelColor);
   gsKit_mode_switch(gsGlobal, GS_ONESHOT);
 
   drawGameID("NHDDL");
