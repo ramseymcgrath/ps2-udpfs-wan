@@ -46,10 +46,12 @@ int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t o
   return 0;
 }
 
-// Copies src to dst through dst.tmp, so a cut-off copy never looks like a card
+// Copies src to dst. udpfs has no rename, so an empty dst.part marks a copy
+// in progress: it is made first and removed last, and a card with a marker
+// next to it is copied again (see cardReady)
 static int copyCard(const char *src, const char *dst, vmcProgressFunc progress) {
-  char tmp[PATH_MAX + 1];
-  if (snprintf(tmp, sizeof(tmp), "%s.tmp", dst) >= (int)sizeof(tmp))
+  char part[PATH_MAX + 1];
+  if (snprintf(part, sizeof(part), "%s.part", dst) >= (int)sizeof(part))
     return -ENAMETOOLONG;
 
   int in = open(src, O_RDONLY);
@@ -62,9 +64,17 @@ static int copyCard(const char *src, const char *dst, vmcProgressFunc progress) 
     return -EIO;
   }
 
-  int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC);
+  int marker = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (marker < 0) {
+    close(in);
+    return marker;
+  }
+  close(marker);
+
+  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (out < 0) {
     close(in);
+    remove(part);
     return out;
   }
 
@@ -79,9 +89,13 @@ static int copyCard(const char *src, const char *dst, vmcProgressFunc progress) 
       ret = n < 0 ? n : -EIO;
       break;
     }
-    if (write(out, buf, n) != n) {
-      ret = -EIO;
-      break;
+    for (int off = 0; off < n;) {
+      int w = write(out, buf + off, n - off);
+      if (w <= 0) {
+        ret = w < 0 ? w : -EIO;
+        break;
+      }
+      off += w;
     }
     done += n;
   }
@@ -90,15 +104,26 @@ static int copyCard(const char *src, const char *dst, vmcProgressFunc progress) 
   if (close(out) < 0 && !ret)
     ret = -EIO;
 
-  if (!ret && rename(tmp, dst))
-    ret = -EIO;
   if (ret) {
-    remove(tmp);
+    remove(dst);
+    remove(part);
     return ret;
   }
+  if (remove(part))
+    DPRINTF("WARN: failed to remove %s\n", part);
   if (progress)
     progress(total, total);
   return 0;
+}
+
+// A card is ready when it exists without a copy-in-progress marker
+static int cardReady(const char *path) {
+  char part[PATH_MAX + 1];
+  if (access(path, F_OK))
+    return 0;
+  if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
+    return 1;
+  return access(part, F_OK) != 0;
 }
 
 void prepareVMCArguments(Target *target, ArgumentList *arguments, vmcProgressFunc progress) {
@@ -128,7 +153,7 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments, vmcProgressFun
     DPRINTF("WARN: no per-game card path for %s\n", target->id);
     return;
   }
-  if (access(path, F_OK)) {
+  if (!cardReady(path)) {
     DPRINTF("Creating %s from %s\n", path, mc0->value);
     int res = copyCard(mc0->value, path, progress);
     if (res) {
