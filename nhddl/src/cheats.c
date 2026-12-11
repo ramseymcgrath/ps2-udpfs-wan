@@ -140,6 +140,7 @@ static int parseCheats(CheatList *list, char *text) {
     }
     c->firstCode = list->codeTotal;
     c->isMaster = isMasterName(line);
+    c->isDefault = !c->isMaster && containsWord(line, "widescreen");
   }
 
   for (int i = 0; i < list->total; i++)
@@ -207,6 +208,19 @@ void applyCheatSelection(CheatList *list, const char *selection) {
       p = sep + 1;
     }
   }
+}
+
+void applyDefaultCheats(CheatList *list) {
+  for (int i = 0; i < list->total; i++)
+    if (list->cheats[i].isDefault && !list->cheats[i].isHeader)
+      list->cheats[i].enabled = 1;
+}
+
+int hasDefaultCheats(CheatList *list) {
+  for (int i = 0; i < list->total; i++)
+    if (list->cheats[i].isDefault && !list->cheats[i].isHeader)
+      return 1;
+  return 0;
 }
 
 char *getCheatSelection(CheatList *list) {
@@ -296,13 +310,14 @@ int writeCheatConfig(CheatList *list, const char *path) {
 }
 
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath) {
+  // Without a cheat setting for the title, the defaults apply
   Argument *arg = getArgument(arguments, CHEAT_ARGUMENT);
-  if (!arg)
-    return;
-  int wanted = !arg->isDisabled && arg->value && arg->value[0];
-  arg->isDisabled = 1; // never passed to Neutrino as is
-  if (!wanted)
-    return;
+  if (arg) {
+    int wanted = !arg->isDisabled && arg->value && arg->value[0];
+    arg->isDisabled = 1; // never passed to Neutrino as is
+    if (!wanted)
+      return;
+  }
 
   Argument *cfg = getArgument(arguments, "cfg");
   if (cfg && !cfg->isDisabled) {
@@ -315,7 +330,10 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
     DPRINTF("WARN: no cheat file for %s\n", target->id);
     return;
   }
-  applyCheatSelection(&list, arg->value);
+  if (arg)
+    applyCheatSelection(&list, arg->value);
+  else
+    applyDefaultCheats(&list);
 
   // Neutrino reads -cfg files from config/ next to neutrino.elf, or from
   // the folder itself in the flat layout

@@ -18,6 +18,7 @@ typedef struct {
   int codeCount;
   int isHeader; // a name without codes, shown as a section heading
   int isMaster; // applied whenever any cheat is on
+  int isDefault; // on for titles without a cheat setting (widescreen patches)
   int enabled;
 } Cheat;
 
@@ -35,6 +36,9 @@ void freeCheats(CheatList *list);
 
 // Enables the cheats named in a '|'-separated list
 void applyCheatSelection(CheatList *list, const char *selection);
+// Enables the cheats that are on by default, for titles without a setting
+void applyDefaultCheats(CheatList *list);
+int hasDefaultCheats(CheatList *list);
 // Returns the enabled cheats as a '|'-separated list, or NULL if none are on.
 // The caller frees it
 char *getCheatSelection(CheatList *list);
