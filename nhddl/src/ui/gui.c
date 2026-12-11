@@ -1,3 +1,4 @@
+#include "cheats.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "dprintf.h"
@@ -29,6 +30,7 @@ void closeUI();
 int uiLoop(TargetList *titles);
 int uiTitleOptionsLoop(Target *title);
 int uiArgumentListLoop(Target *target, ArgumentList *titleArguments);
+int uiCheatListLoop(Target *target, ArgumentList *titleArguments);
 void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover);
 void uiLaunchTitle(Target *target, ArgumentList *arguments);
 void drawGameID(const char *game_id);
@@ -742,8 +744,8 @@ int uiTitleOptionsLoop(Target *target) {
     // Process user inputs
     input = waitForInput(-1);
     if (input & (PAD_L1 | PAD_R1)) {
-      // Show full argument list
-      if ((res = uiArgumentListLoop(target, titleArguments)))
+      // L1 shows the full argument list, R1 the cheats
+      if ((res = (input & PAD_R1) ? uiCheatListLoop(target, titleArguments) : uiArgumentListLoop(target, titleArguments)))
         goto exit;
 
       // Re-parse arguments
@@ -877,6 +879,152 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
       curArgument = (curArgument->next) ? curArgument->next : titleArguments->first;
     }
   }
+}
+
+// Stores the chosen cheats in the title's arguments
+static void storeCheatSelection(CheatList *cheats, ArgumentList *titleArguments) {
+  char *selection = getCheatSelection(cheats);
+  Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
+  if (!arg && !selection)
+    return;
+  if (!arg)
+    arg = insertArgument(titleArguments, CHEAT_ARGUMENT, "");
+  free(arg->value);
+  arg->value = selection ? selection : strdup("");
+  arg->isDisabled = !selection;
+  arg->isGlobal = 0;
+}
+
+// Lists the title's cheats from CHEATS/<ID>.cht and toggles them.
+// Returns -1 if error occurs, 1 if parent needs to exit to title list
+int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
+  CheatList cheats;
+  int loaded = !loadCheats(&cheats, target);
+  if (loaded) {
+    Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
+    if (arg && !arg->isDisabled)
+      applyCheatSelection(&cheats, arg->value);
+  }
+
+  // Only cheats with codes can be selected; headings and mastercodes can't
+  int selected = -1;
+  for (int i = 0; loaded && (i < cheats.total); i++)
+    if (!cheats.cheats[i].isHeader && !cheats.cheats[i].isMaster) {
+      selected = i;
+      break;
+    }
+
+  int res = 0;
+  int baseX = keepoutArea + 10;
+  int lh = getFontLineHeight();
+  const char *notice = NULL;
+  while (1) {
+    drawBackground();
+    drawOptionsBands();
+
+    snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
+    drawTextWindow(baseX, headerHeight - lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+    drawTextWindow(baseX, headerHeight + 1.5 * lh, gsGlobal->Width - baseX, 0, 0, FontMainColor, ALIGN_HCENTER, "Cheats");
+    drawTitleOptionsFooter(baseX);
+
+    int startY = headerHeight + 2.5 * lh;
+    if (selected < 0) {
+      snprintf(lineBuffer, 255, loaded ? "No cheats to choose for this title" : "No cheats for this title\nAdd them as CHEATS/%s.cht", target->id);
+      drawTextWindow(baseX, startY + lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+    } else {
+      int maxRows = (gsGlobal->Height - startY - footerHeight - lh / 2) / lh;
+      int curPage = selected / maxRows;
+      int codes, hooks;
+      countCheatCodes(&cheats, &codes, &hooks);
+      snprintf(lineBuffer, 255, "%s   Codes %d/%d   Page %d/%d", notice ? notice : "", codes, CHEAT_MAX_CODES, curPage + 1,
+               DIV_ROUND(cheats.total, maxRows));
+      startY = drawTextWindow(baseX, startY - lh, gsGlobal->Width - baseX, 0, 0, notice ? TextAccentColor : HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+
+      for (int i = curPage * maxRows; (i < cheats.total) && (i < (curPage + 1) * maxRows); i++) {
+        Cheat *c = &cheats.cheats[i];
+        if (c->isHeader) {
+          startY = drawText(baseX, startY, 0, gsGlobal->Width - baseX, 0, TextAccentColor, c->name);
+          continue;
+        }
+        if (c->isMaster) {
+          snprintf(lineBuffer, 255, "%s (always on)", c->name);
+          startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0, TitleColor, lineBuffer);
+          continue;
+        }
+        if (c->enabled)
+          drawIconWindow(baseX, startY, 20, startY + lh, 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
+        startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0,
+                          (i == selected) ? ColorSelected : FontMainColor, c->name);
+      }
+    }
+
+    gsKit_queue_exec(gsGlobal);
+    gsKit_finish();
+    gsKit_sync_flip(gsGlobal);
+
+    int input = waitForInput(-1);
+    notice = NULL;
+    if (input & (PAD_L1 | PAD_R1)) {
+      if (loaded)
+        storeCheatSelection(&cheats, titleArguments);
+      break;
+    } else if (input & PAD_SQUARE) {
+      // Launch title without saving arguments
+      if (loaded) {
+        storeCheatSelection(&cheats, titleArguments);
+        freeCheats(&cheats);
+      }
+      uiLaunchTitle(target, titleArguments);
+      return -1; // If this was somehow reached, something went terribly wrong
+    } else if (input & PAD_START) {
+      if (loaded)
+        storeCheatSelection(&cheats, titleArguments);
+      updateTitleLaunchArguments(target, titleArguments);
+      res = 1;
+      break;
+    } else if (input & PAD_TRIANGLE) {
+      res = 1;
+      break;
+    }
+    if (selected < 0)
+      continue;
+
+    int step = 0, jump = 0;
+    if (input & PAD_UP)
+      step = -1;
+    else if (input & PAD_DOWN)
+      step = 1;
+    else if (input & PAD_LEFT)
+      step = -1, jump = 10;
+    else if (input & PAD_RIGHT)
+      step = 1, jump = 10;
+
+    if (input & (PAD_CROSS | PAD_CIRCLE)) {
+      Cheat *c = &cheats.cheats[selected];
+      c->enabled = !c->enabled;
+      int codes, hooks;
+      countCheatCodes(&cheats, &codes, &hooks);
+      if ((codes > CHEAT_MAX_CODES) || (hooks > CHEAT_MAX_HOOKS)) {
+        c->enabled = 0;
+        notice = "Too many codes";
+      }
+    } else if (step) {
+      // Move to the next selectable cheat, wrapping around; left and right
+      // move ten at a time
+      int moves = jump ? jump : 1;
+      int i = selected;
+      while (moves) {
+        i = (i + step + cheats.total) % cheats.total;
+        if (!cheats.cheats[i].isHeader && !cheats.cheats[i].isMaster) {
+          selected = i;
+          moves--;
+        }
+      }
+    }
+  }
+  if (loaded)
+    freeCheats(&cheats);
+  return res;
 }
 
 // Displays Game ID and launches the title
