@@ -33,6 +33,8 @@ void udpfs_core_exit(void);
 
 /* Query connection status (returns 1 if connected, 0 otherwise) */
 int udpfs_core_is_connected(void);
+/* Smoothed RTT and retransmits of the session (0 before the first connect) */
+void udpfs_core_get_rtt(uint32_t *srtt_ms, uint32_t *retx);
 
 /* Open file or directory
  * is_dir: 1 to open as directory, 0 for file

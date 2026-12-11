@@ -23,6 +23,15 @@ typedef struct {
   uint32_t ip, mask, router, server, lease_s, flags, dns;
 } udpfsNetcfg;
 
+// Mirrors UDPFS_DEVCTL_GET_STATS and udpfs_live_stats_t
+#define UDPFS_DEVCTL_GET_STATS 0x5502
+
+int udpfsGetLinkStats(udpfsLinkStats *stats) {
+  memset(stats, 0, sizeof(*stats));
+  int r = fileXioDevctl(udpfsMountpoint, UDPFS_DEVCTL_GET_STATS, NULL, 0, stats, sizeof(*stats));
+  return (r < 0) ? r : 0;
+}
+
 // If ministack leased its address with DHCP, writes it to addr (16 bytes) and returns 0.
 // Returns -ENOENT for a static address, or the devctl error (e.g. with a udpfs_ioman
 // that does not support it).

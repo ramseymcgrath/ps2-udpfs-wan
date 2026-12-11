@@ -244,6 +244,11 @@ void udpfs_core_exit(void)
     }
 }
 
+void udpfs_core_get_rtt(uint32_t *srtt_ms, uint32_t *retx)
+{
+    udprdma_get_rtt(g_socket, srtt_ms, retx);
+}
+
 int udpfs_core_is_connected(void)
 {
     return udprdma_is_connected(g_socket);

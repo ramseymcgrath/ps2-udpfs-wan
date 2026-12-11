@@ -10,6 +10,7 @@
 #include <io_common.h>
 #include <stdio.h>
 #include <string.h>
+#include <thbase.h>
 
 #include "main.h"
 #include "udpfs_core.h"
@@ -149,11 +150,25 @@ static int udpfs_close(iomanX_iop_file_t *f)
     return 0;
 }
 
+/* For UDPFS_DEVCTL_GET_STATS: bytes read and time spent reading them */
+static uint32_t g_rd_bytes, g_rd_us;
+
+static uint32_t now_us(void)
+{
+    iop_sys_clock_t clk;
+    u32 sec, usec;
+
+    GetSystemTime(&clk);
+    SysClock2USec(&clk, &sec, &usec);
+    return sec * 1000000u + usec;
+}
+
 static int udpfs_read(iomanX_iop_file_t *f, void *buffer, int size)
 {
     int fd_idx;
     int32_t server_handle;
     int ret;
+    uint32_t start;
 
     ret = _validate_fd(f, &fd_idx, &server_handle);
     if (ret < 0)
@@ -162,7 +177,13 @@ static int udpfs_read(iomanX_iop_file_t *f, void *buffer, int size)
     M_DEBUG("%s(fd=%d, %d bytes)\n", __FUNCTION__, fd_idx, size);
 
     /* Delegate to core */
-    return udpfs_core_read(server_handle, buffer, size);
+    start = now_us();
+    ret = udpfs_core_read(server_handle, buffer, size);
+    if (ret > 0) {
+        g_rd_bytes += (uint32_t)ret;
+        g_rd_us += now_us() - start;
+    }
+    return ret;
 }
 
 static int udpfs_write(iomanX_iop_file_t *f, void *buffer, int size)
@@ -331,6 +352,17 @@ static int udpfs_devctl(iomanX_iop_file_t *f, const char *name, int cmd, void *a
         if (buf == NULL || buflen < MS_NETCFG_V1_SIZE)
             return -EINVAL;
         memcpy(buf, ms_get_netcfg(), buflen < sizeof(ms_netcfg_t) ? buflen : sizeof(ms_netcfg_t));
+        return 0;
+    }
+    if (cmd == UDPFS_DEVCTL_GET_STATS) {
+        udpfs_live_stats_t st;
+        if (buf == NULL)
+            return -EINVAL;
+        st.connected = udpfs_core_is_connected() ? 1 : 0;
+        udpfs_core_get_rtt(&st.srtt_ms, &st.retx);
+        st.rd_bytes = g_rd_bytes;
+        st.rd_us = g_rd_us;
+        memcpy(buf, &st, buflen < sizeof(st) ? buflen : sizeof(st));
         return 0;
     }
     return -EIO;
