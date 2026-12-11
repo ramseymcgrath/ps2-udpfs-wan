@@ -37,10 +37,12 @@ void closeUISplashThread();
 
 GSGLOBAL *gsGlobal;
 static GSTEXTURE *coverTexture;
-// Cover art loads only once the selection has stayed put this many frames.
-// Held D-pad repeats every 8 (PAL) or 10 (NTSC) frames, so scrolling never
-// waits on a cover load
-#define COVER_SETTLE_FRAMES 12
+// Cover art loads once the selection has stayed put this many frames. Held
+// up/down repeats slower than this (0.3 s), so each title's cover still shows
+// while scrolling. Held L1/R1 pages faster and skips the covers in between
+#define COVER_SETTLE_FRAMES 6
+#define SCROLL_REPEAT_NTSC 18
+#define SCROLL_REPEAT_PAL 15
 static int coverPending; // selection moved, cover not loaded yet
 static int coverFresh;   // a cover just loaded, start its slide-in
 static char lineBuffer[255];
@@ -447,10 +449,13 @@ int uiLoop(TargetList *titles) {
     else
       input = pollInput();
 
+    // Handle input only every Nth frame unless it changes. Paging keeps the
+    // original 8 (PAL) or 10 (NTSC) frames, a held up/down steps slower
+    int scrolling = input & (PAD_UP | PAD_DOWN);
     if (gsGlobal->Mode == GS_MODE_PAL)
-      frameCount = (frameCount + 1) % 8; // Handle input only every 8th frame unless it changes
+      frameCount = (frameCount + 1) % (scrolling ? SCROLL_REPEAT_PAL : 8);
     else
-      frameCount = (frameCount + 1) % 10; // Handle input only every 10th frame unless it changes
+      frameCount = (frameCount + 1) % (scrolling ? SCROLL_REPEAT_NTSC : 10);
 
     if (frameCount && (input == prevInput))
       continue;
@@ -566,7 +571,7 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   if ((barY < 0) || (curPage != lastPage))
     barY = targetY;
   else
-    barY += (targetY - barY) * 0.35f;
+    barY += (targetY - barY) * 0.2f;
   if ((barY - targetY < 0.5f) && (targetY - barY < 0.5f))
     barY = targetY;
   lastPage = curPage;
