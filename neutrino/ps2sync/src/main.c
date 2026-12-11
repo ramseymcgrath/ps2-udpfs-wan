@@ -189,10 +189,10 @@ static void draw_progress(void)
     fill = g_prog_done * BAR_CELLS / g_prog_total;
     scr_setXY(0, BAR_ROW);
     scr_setfontcolor(C_TEXT);
-    scr_printf(" %-9s %3d/%-3d ", g_prog_phase ? "Swapping" : "Checking", g_prog_done, g_prog_total);
+    scr_printf(" %-9s %3d/%-3d ", g_prog_phase == 2 ? "Covers" : g_prog_phase ? "Swapping" : "Checking", g_prog_done, g_prog_total);
     memset(buf, ' ', BAR_CELLS);
     buf[fill] = '\0';
-    scr_setbgcolor(g_prog_phase ? C_CYAN : C_GREEN);
+    scr_setbgcolor(g_prog_phase == 2 ? C_YELLOW : g_prog_phase ? C_CYAN : C_GREEN);
     scr_printf("%s", buf);
     buf[fill] = ' ';
     buf[BAR_CELLS - fill] = '\0';
@@ -743,6 +743,16 @@ int main(int argc, char *argv[])
     logf_("\n");
     if (res.run_id)
         logf_("Backups of replaced files: %s/%04d\n", bak_root, res.run_id);
+    if (r == 0) {
+        /* Cover art: the index came in with the verified set; the PNGs go to
+         * <drive>/ART where NHDDL looks first. A failure here is only a warning. */
+        static char idx_path[64], art_dir[16];
+        sync_result_t cres;
+        snprintf(idx_path, sizeof(idx_path), "%s/covers.idx", dst_root);
+        snprintf(art_dir, sizeof(art_dir), "%s/ART", g_dev);
+        if (sync_covers(&cfg, idx_path, "udpfs:/ART", art_dir, &cres) < 0)
+            logf_("WARNING: %d cover(s) failed, they are retried next run\n", cres.fail);
+    }
     logf_("%s\n", r == 0 ? "RESULT: ALL GOOD" : "RESULT: FAILURES - see FAIL lines");
     g_exit_code = r == 0 ? 0 : 1;
     finish();
