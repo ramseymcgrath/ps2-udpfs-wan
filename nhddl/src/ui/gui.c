@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <timer.h>
 
 #define DIV_ROUND(n, d) (n + (d - 1)) / d
 
@@ -43,6 +44,13 @@ static GSTEXTURE *coverTexture;
 #define COVER_SETTLE_FRAMES 6
 #define SCROLL_REPEAT_NTSC 18
 #define SCROLL_REPEAT_PAL 15
+// Server cover reads are timed. When they average over COVER_SLOW_MS, covers
+// that aren't in memory or on the HDD only load once the selection has also
+// waited out a full scroll step, so a held D-pad never stalls on the server.
+// Reads after stopping keep the average current, so it recovers on its own
+#define COVER_SLOW_MS 80
+#define COVER_NET_WAIT_FRAMES SCROLL_REPEAT_NTSC
+static int coverNetMs = -1; // running average, -1 until the first read
 static int coverPending; // selection moved, cover not loaded yet
 static int coverFresh;   // a cover just loaded, start its slide-in
 static char lineBuffer[255];
@@ -277,8 +285,12 @@ static int readCoverPNG(GSTEXTURE *tex, const char *mountpoint, const char *titl
   return gsKit_texture_png(gsGlobal, tex, lineBuffer);
 }
 
-// Returns the cache entry for a title, reading the cover if it isn't cached
-static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *titleID) {
+static int coverNetSlow() { return coverNetMs > COVER_SLOW_MS; }
+
+// Returns the cache entry for a title, reading the cover if it isn't cached.
+// With allowNet unset, a cover that would come from the server isn't read and
+// NULL is returned
+static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *titleID, int allowNet) {
   CoverCacheEntry *e = findCover(titleID);
   if (e) {
     e->used = ++coverClock;
@@ -302,7 +314,14 @@ static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *ti
       if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint)
         res = readCoverPNG(&e->tex, deviceModeMap[i].mountpoint, titleID);
   }
-  if (res != 0)
+  if ((res != 0) && (device->mode == MODE_UDPFS)) {
+    if (!allowNet)
+      return NULL; // e was freed above and stays a free slot
+    u64 start = GetTimerSystemTime();
+    res = readCoverPNG(&e->tex, device->mountpoint, titleID);
+    int ms = (int)((GetTimerSystemTime() - start) / (kBUSCLK / 1000));
+    coverNetMs = (coverNetMs < 0) ? ms : (coverNetMs * 3 + ms) / 4;
+  } else if (res != 0)
     res = readCoverPNG(&e->tex, device->mountpoint, titleID);
   if (res != 0) {
     memset(&e->tex, 0, sizeof(e->tex));
@@ -313,9 +332,12 @@ static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *ti
   return e;
 }
 
-// Points the cover texture at a title's cover and uploads it
-int loadCoverArt(struct DeviceMapEntry *device, char *titleID) {
-  CoverCacheEntry *e = fetchCover(device, titleID);
+// Points the cover texture at a title's cover and uploads it. Returns -1 when
+// the title has no cover and -2 when it needs the server and allowNet is unset
+int loadCoverArt(struct DeviceMapEntry *device, char *titleID, int allowNet) {
+  CoverCacheEntry *e = fetchCover(device, titleID, allowNet);
+  if (!e)
+    return -2;
   gsKit_TexManager_invalidate(gsGlobal, coverTexture);
   if (e->missing) {
     coverTexture->Mem = NULL;
@@ -365,6 +387,7 @@ int uiLoop(TargetList *titles) {
   int isCoverUninitialized = 1;
   int coverSettle = 0;
   int prefetched = 0;
+  int coverNetWait = 0;
   int selectedTitleIdx = 0;
   int maxTitlesPerPage = (gsGlobal->Height - (headerHeight + footerHeight)) / getFontLineHeight();
   Target *curTarget = titles->first;
@@ -393,7 +416,7 @@ int uiLoop(TargetList *titles) {
   free(lastTitle);
 
   // Load cover art
-  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
   initNetStatus();
 
   // Main UI loop
@@ -411,25 +434,33 @@ int uiLoop(TargetList *titles) {
       prefetched = 0;
       if (findCover(curTarget->id)) {
         // Cached: only an upload, no reason to wait
-        isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+        isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
         coverPending = 0;
         coverSettle = 0;
       } else {
         isCoverUninitialized = 1;
         coverPending = 1;
         coverSettle = COVER_SETTLE_FRAMES;
+        coverNetWait = 0;
       }
     }
     if (coverSettle && !--coverSettle) {
-      isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
-      coverPending = 0;
+      int res = loadCoverArt(curTarget->device, curTarget->id, !coverNetSlow() || coverNetWait);
+      if (res == -2) {
+        // Server is slow and the cover isn't on the HDD: wait out a scroll step
+        coverSettle = COVER_NET_WAIT_FRAMES;
+        coverNetWait = 1;
+      } else {
+        isCoverUninitialized = res;
+        coverPending = 0;
+      }
     } else if (!coverSettle && !input && (prefetched < 2) && (titles->total > 2)) {
       // Nothing pressed and the cover is up: read the next and previous
       // titles' covers, one per frame, so stepping to them is instant
       int idx = (prefetched == 0) ? (selectedTitleIdx + 1) % titles->total : (selectedTitleIdx - 1 + titles->total) % titles->total;
       Target *t = getTargetByIdx(titles, idx);
       if (t)
-        fetchCover(t->device, t->id);
+        fetchCover(t->device, t->id, !coverNetSlow());
       prefetched++;
     }
 
@@ -549,12 +580,14 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   snprintf(lineBuffer, 255, "Page %d/%d   %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
   drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
 
-  // UDPFS status: a green light and the server the titles come from
+  // UDPFS status: a status light and the server the titles come from
   if (netServer[0]) {
     int ledY = headerY + (getFontLineHeight() - 8) / 2;
     int glow = pulse(120, 0x50);
-    drawRect(baseX - 3, ledY - 3, baseX + 11, ledY + 11, 0, GS_SETREG_RGBA(0x30, 0xD0, 0x60, 0x08 + glow / 4));
-    drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, GS_SETREG_RGBA(0x30, 0xA0 + glow, 0x60, 0x80));
+    // Amber while server cover reads are slow
+    int red = coverNetSlow() ? 0xD0 : 0x30;
+    drawRect(baseX - 3, ledY - 3, baseX + 11, ledY + 11, 0, GS_SETREG_RGBA(red, 0xD0, 0x60 - red / 4, 0x08 + glow / 4));
+    drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, GS_SETREG_RGBA(red, 0xA0 + glow, 0x60 - red / 4, 0x80));
     drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
   }
 
