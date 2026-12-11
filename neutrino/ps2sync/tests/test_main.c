@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/clock.h"
 #include "../src/hmac.h"
 #include "../src/manifest.h"
 #include "../src/sha256.h"
@@ -289,6 +290,83 @@ static void test_sync_full(void)
     CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
     CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.run_id == 4);
     CHECK(exists("mass0:/neutrino-bak/0004/config/bsd-udpfs.toml"));
+}
+
+/* progress: phase 0 counts every manifest file, phase 1 each swapped one */
+static int g_prog_calls[2], g_prog_last[2][2];
+static void tprogress(int phase, int done, int total)
+{
+    g_prog_calls[phase]++;
+    g_prog_last[phase][0] = done;
+    g_prog_last[phase][1] = total;
+}
+
+static void test_sync_progress(void)
+{
+    sync_result_t r;
+    setup(0);
+    g_cfg.progress = tprogress;
+    memset(g_prog_calls, 0, sizeof(g_prog_calls));
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.ok == 3);
+    CHECK(g_prog_calls[0] == 4 && g_prog_last[0][0] == 3 && g_prog_last[0][1] == 3);
+    CHECK(g_prog_calls[1] == 4 && g_prog_last[1][0] == 3 && g_prog_last[1][1] == 3);
+    /* nothing changed: no swap phase */
+    memset(g_prog_calls, 0, sizeof(g_prog_calls));
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.skip == 3);
+    CHECK(g_prog_calls[0] == 4 && g_prog_calls[1] == 0);
+    g_cfg.progress = NULL;
+}
+
+static void cover_line(char *idx, const char *data, const char *name)
+{
+    uint8_t h[32];
+    char hx[65], line[160];
+    sha256(data, strlen(data), h);
+    sha256_hex(h, hx);
+    snprintf(line, sizeof(line), "%s %s\n", hx, name);
+    strcat(idx, line);
+}
+
+static void test_sync_covers(void)
+{
+    char idx[1024] = "# covers\n";
+    sync_result_t r;
+    ff_node_t *n;
+
+    setup(0);
+    /* no index published: nothing to do */
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == 0 && r.ok == 0);
+
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_202.65_COV.png", "AAA", 3);
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_207.51_COV.png", "BBB", 3);
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_212.82_COV.png", "CCC", 3);
+    fakefs_put(&g_fs, "mass0:/ART/SLUS_207.51_COV.png", "old", 3); /* already cached */
+    cover_line(idx, "AAA", "SLUS_202.65_COV.png");
+    cover_line(idx, "BBB", "SLUS_207.51_COV.png");
+    cover_line(idx, "XXX", "SLUS_212.82_COV.png"); /* server copy does not match */
+    cover_line(idx, "AAA", "../neutrino/nhddl-v2.elf"); /* must never be written */
+    fakefs_put(&g_fs, "mass0:/neutrino/covers.idx", idx, (uint32_t)strlen(idx));
+
+    /* dry run: counts only */
+    g_cfg.dry_run = 1;
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
+    CHECK(r.would == 2 && r.skip == 1 && r.fail == 1 && !exists("mass0:/ART/SLUS_202.65_COV.png"));
+    g_cfg.dry_run = 0;
+
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
+    CHECK(r.ok == 1 && r.skip == 1 && r.fail == 2);
+    n = fakefs_get(&g_fs, "mass0:/ART/SLUS_202.65_COV.png");
+    CHECK(n && n->len == 3 && memcmp(n->data, "AAA", 3) == 0);
+    CHECK(!exists("mass0:/ART/SLUS_212.82_COV.png") && count_tmp() == 0);
+    CHECK(dst_is("nhddl-v2.elf", "") == 0 && !exists("mass0:/neutrino/nhddl-v2.elf"));
+    n = fakefs_get(&g_fs, "mass0:/ART/SLUS_207.51_COV.png");
+    CHECK(n && memcmp(n->data, "old", 3) == 0); /* trusted by name, left alone */
+
+    /* next run: the copied one is skipped without a fetch */
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_202.65_COV.png", "ZZZ", 3);
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
+    CHECK(r.ok == 0 && r.skip == 2 && r.fail == 2);
 }
 
 static void test_sync_fresh_drive(void)
@@ -781,6 +859,34 @@ static void test_yamlcfg(void)
     CHECK(yget("a: 1\na: 2\n", "a", v, sizeof(v)) == 1 && !strcmp(v, "2")); /* last wins */
 }
 
+static void test_clock(void)
+{
+    /* 2026-12-11 16:39:39 UTC = 2026-12-12 01:39:39 JST */
+    const unsigned char now[8] = {0, 39, 39, 16, 11, 12, 2026 & 0xff, 2026 >> 8};
+    unsigned char rtc[8];
+    long long t = clock_mtime_to_unix(now);
+    CHECK(t == 1797007179LL);
+    CHECK(clock_unix_to_rtc(t, rtc) == 0);
+    CHECK(rtc[1] == 0x39 && rtc[2] == 0x39 && rtc[3] == 0x01 && rtc[5] == 0x12 && rtc[6] == 0x12 && rtc[7] == 0x26);
+    CHECK(clock_rtc_to_unix(rtc) == t);
+    /* New Year's Eve in UTC is already January 1st in Japan */
+    {
+        const unsigned char nye[8] = {0, 0, 30, 20, 31, 12, 2026 & 0xff, 2026 >> 8};
+        CHECK(clock_unix_to_rtc(clock_mtime_to_unix(nye), rtc) == 0);
+        CHECK(rtc[3] == 0x05 && rtc[5] == 0x01 && rtc[6] == 0x01 && rtc[7] == 0x27);
+    }
+    /* Leap day, and rejects */
+    {
+        const unsigned char leap[8] = {0, 0, 0, 12, 29, 2, 2028 & 0xff, 2028 >> 8};
+        const unsigned char bad[8] = {0, 0, 0, 12, 29, 2, 2027 & 0xff, 2027 >> 8};
+        const unsigned char badbcd[8] = {0, 0x5a, 0, 0, 0, 0x01, 0x01, 0x26};
+        CHECK(clock_mtime_to_unix(leap) > 0);
+        CHECK(clock_mtime_to_unix(bad) == -1);
+        CHECK(clock_rtc_to_unix(badbcd) == -1);
+        CHECK(clock_unix_to_rtc(0, rtc) == -1); /* 1970 */
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && strcmp(argv[1], "-m") == 0)
@@ -795,12 +901,15 @@ int main(int argc, char **argv)
     test_decide();
     test_sync_full();
     test_sync_fresh_drive();
+    test_sync_progress();
+    test_sync_covers();
     test_sync_dry();
     test_sync_failures();
     test_hmac();
     test_sync_signed();
     test_sync_recover();
     test_sync_serial();
+    test_clock();
     fakefs_free(&g_fs);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -71,6 +71,18 @@ void closeFont() {
   return;
 }
 
+// Fills the screen with the background gradient
+void drawBackground() {
+  // gsKit_clear also resets the Z buffer. Without it, the cover art and logo
+  // (drawn at a higher Z) keep winning the depth test and never get painted over.
+  gsKit_clear(gsGlobal, BGBottomColor);
+  gsKit_prim_quad_gouraud(gsGlobal, 0, 0, gsGlobal->Width, 0, 0, gsGlobal->Height, gsGlobal->Width, gsGlobal->Height, 0, BGTopColor, BGTopColor,
+                          BGBottomColor, BGBottomColor);
+}
+
+// Draws a filled rectangle; alpha below 0x80 blends with what is behind it
+void drawRect(float x1, float y1, float x2, float y2, int z, uint64_t color) { gsKit_prim_sprite(gsGlobal, x1, y1, x2, y2, z, color); }
+
 // Returns icon height
 int getIconHeight(IconType iconType) { return ICONS[iconType].height; }
 

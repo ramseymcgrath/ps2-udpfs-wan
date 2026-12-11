@@ -123,6 +123,8 @@ int udprdma_call(udprdma_socket_t *s, const void *app_hdr, uint32_t app_hdr_size
  * server, UDP 18194, in ONE datagram built here (never through
  * printf/udptty, never from _ist). */
 void udprdma_stats_tick(udprdma_socket_t *s);
+/* Smoothed RTT and retransmit count, for a status line (any thread) */
+void udprdma_get_rtt(udprdma_socket_t *s, uint32_t *srtt_ms, uint32_t *retx);
 
 /* Optional hook for the application layer's keys (rd, rdkb, hit, miss, pf,
  * stallmax, ring, ringsz, mem): called on the network thread each tick with

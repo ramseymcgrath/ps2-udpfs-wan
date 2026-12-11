@@ -1,3 +1,4 @@
+#include "cheats.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "devices/init.h"
@@ -144,6 +145,9 @@ void launchTitle(Target *target, ArgumentList *arguments) {
     if (hasKey)
       appendArgument(arguments, newArgument("key", LAUNCHER_OPTIONS.udpfsKey));
   }
+
+  // Turn the chosen cheats into a Neutrino config (adds -cfg)
+  prepareCheatArguments(target, arguments, NEUTRINO_ELF_PATH);
 
   // Assemble argv
   char **argv = malloc(((arguments->total) + 1) * sizeof(char *));

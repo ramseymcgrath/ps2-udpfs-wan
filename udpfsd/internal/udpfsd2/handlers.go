@@ -3,7 +3,9 @@ package udpfsd2
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/pcm720/udpfsd/udpfs"
 )
@@ -14,6 +16,17 @@ import (
 const MaxRead = 1 << 20
 
 var le = binary.LittleEndian
+
+// NowPath is a reserved name whose GETSTAT reply carries the server's
+// current UTC time in mtime (and ctime/atime). It isn't a real file and
+// doesn't show up in directory listings. ps2sync uses it to set the PS2
+// clock
+const NowPath = ".udpfs-now"
+
+func nowStat() udpfs.StatInfo {
+	t := udpfs.EncodeTime(time.Now().UTC())
+	return udpfs.StatInfo{Mode: udpfs.FIO_S_IFREG, Ctime: t, Atime: t, Mtime: t}
+}
 
 // reply is one UDPFS reply: the fixed struct goes in the v2 app header,
 // the variable part (file bytes, DREAD name) in the message data.
@@ -236,6 +249,9 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		path, ok := pathAt(withPath(), 4)
 		if !ok {
 			return errReply(t, -udpfs.EINVAL)
+		}
+		if strings.TrimLeft(path, "/") == NowPath {
+			return reply{hdr: udpfs.PackGetstatReply(0, nowStat())}
 		}
 		st, err := fsys.Getstat(path)
 		if err != nil {

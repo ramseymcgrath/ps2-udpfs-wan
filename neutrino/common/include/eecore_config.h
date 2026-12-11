@@ -66,6 +66,11 @@ struct ee_core_data
 
     void *ModStorageStart;
     void *ModStorageEnd;
+    // Kernel code the loader patched (sbvpp_replace_eeload and
+    // sbvpp_patch_user_mem_clear), or NULL. ee_core restores it before it
+    // hands the console back to OSDSYS
+    void *EELoadPatch;
+    void *UserMemPatch;
     // Checksums for modules at: 0x95000 - 0xb5000 = 128KiB
     uint32_t mod_checksum_4k[EEC_MOD_CHECKSUM_COUNT];
 } __attribute__((packed, aligned(4)));

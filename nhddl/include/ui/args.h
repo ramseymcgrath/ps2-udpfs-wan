@@ -8,6 +8,7 @@ typedef enum {
   ACTION_CHANGED,       // Input has changed
   ACTION_NEXT_ARGUMENT, // Switch to the next argument in chain
   ACTION_PREV_ARGUMENT, // Switch to the previous argument in chain
+  ACTION_OPEN_CHEATS,   // Open the cheat list
 } ActionType;
 
 struct NeutrinoArgument;

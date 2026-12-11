@@ -16,6 +16,18 @@ static const uint64_t HeaderTextColor = GS_SETREG_RGBA(0x60, 0x60, 0x60, 0x80);
 static const uint64_t WarnTextColor = GS_SETREG_RGBA(0x60, 0x60, 0x00, 0x80);
 static const uint64_t ErrorTextColor = GS_SETREG_RGBA(0x60, 0x00, 0x00, 0x80);
 
+// Shapes (untextured, so 0xFF is full brightness; 0x80 alpha is opaque)
+static const uint64_t BGTopColor = GS_SETREG_RGBA(0x16, 0x1E, 0x34, 0x80);
+static const uint64_t BGBottomColor = GS_SETREG_RGBA(0x03, 0x04, 0x0A, 0x80);
+static const uint64_t PanelColor = GS_SETREG_RGBA(0x00, 0x00, 0x00, 0x50);
+static const uint64_t AccentColor = GS_SETREG_RGBA(0x00, 0x8C, 0xC8, 0x80);
+static const uint64_t AccentDimColor = GS_SETREG_RGBA(0x00, 0x46, 0x64, 0x80);
+static const uint64_t ShadowColor = GS_SETREG_RGBA(0x00, 0x00, 0x00, 0x40);
+static const uint64_t StatusOkColor = GS_SETREG_RGBA(0x30, 0xD0, 0x60, 0x80);
+// Text (textured: 0x80 is the font's own white)
+static const uint64_t TextBrightColor = GS_SETREG_RGBA(0x80, 0x80, 0x80, 0x80);
+static const uint64_t TextAccentColor = GS_SETREG_RGBA(0x30, 0x70, 0x80, 0x80);
+
 // Initialized in gui.c
 extern GSGLOBAL *gsGlobal;
 
@@ -40,6 +52,12 @@ typedef enum {
   ICON_START,
   ICON_ENABLED,
 } IconType;
+
+// Fills the screen with the background gradient
+void drawBackground();
+
+// Draws a filled rectangle; alpha below 0x80 blends with what is behind it
+void drawRect(float x1, float y1, float x2, float y2, int z, uint64_t color);
 
 // Initializes and uploads graphics resources to GS VRAM
 int initGraphics();

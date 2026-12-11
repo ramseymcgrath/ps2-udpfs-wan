@@ -38,6 +38,7 @@
 #include <iopcontrol.h>
 #include <iopheap.h>
 #include <kernel.h>
+#include <libcdvd.h>
 #include <libpad.h>
 #include <loadfile.h>
 #include <sbv_patches.h>
@@ -48,6 +49,7 @@
 #include <string.h>
 
 #include "../../common/include/ministack_netcfg.h"
+#include "clock.h"
 #include "hmac.h"
 #include "manifest.h"
 #include "sync.h"
@@ -67,23 +69,247 @@ IRX(ata_bd) IRX(smap) IRX(ministack) IRX(udpfs_ioman)
 
 /* ---- logging: screen + printf ---- */
 #define SCR_ROWS   26 /* rows used before scrolling */
+#define SCR_COLS   80 /* libdebug wraps here */
+#define BAR_ROW    27 /* progress bar, below the log */
+#define BAR_CELLS  40
 #define KEEP_LINES 12 /* lines kept on screen when scrolling */
 static char g_lines[KEEP_LINES][96];
 static int g_nlines;
 static char g_early[6144]; /* lines printed before udptty existed */
 static int g_tty_up;
 
+/* libdebug colors are 0x00BBGGRR */
+#define C_BLACK  0x000000
+#define C_TEXT   0xd0d0d0
+#define C_DIM    0x808080
+#define C_RED    0x5050ff
+#define C_GREEN  0x50e050
+#define C_YELLOW 0x40d0ff
+#define C_CYAN   0xffd040
+#define C_HEADER 0xa04010 /* header bar */
+#define C_TRACK  0x383838 /* empty part of the progress bar */
+#define C_BTN_X  0xe8b27c
+#define C_BTN_O  0x6666ff
+#define C_BTN_TR 0xa0e040
+
+static const char *g_mode = ""; /* right side of the header: SYNC, DRY RUN */
+static int g_prog_phase = -1, g_prog_done, g_prog_total;
+
+/* One full-width row of fg on bg, text centered or (center = 0) left. */
+static void scr_band(u32 fg, u32 bg, const char *left, const char *right, int center)
+{
+    char row[SCR_COLS + 1];
+    size_t n = strlen(left), rn = strlen(right);
+    memset(row, ' ', SCR_COLS);
+    row[SCR_COLS] = '\0';
+    if (n > SCR_COLS)
+        n = SCR_COLS;
+    memcpy(row + (center ? (SCR_COLS - n) / 2 : 0), left, n);
+    if (rn && rn + n < SCR_COLS)
+        memcpy(row + SCR_COLS - rn - 1, right, rn);
+    scr_setfontcolor(fg);
+    scr_setbgcolor(bg);
+    scr_printf("%s", row); /* 80 columns: libdebug moves to the next row itself */
+    scr_setbgcolor(C_BLACK);
+    scr_setfontcolor(C_TEXT);
+}
+
+static void draw_header(const char *note)
+{
+    char left[64];
+    snprintf(left, sizeof(left), " ps2sync %s   NEUTRINO-V2 -> HDD neutrino/", PS2SYNC_REV);
+    scr_band(0xffffff, C_HEADER, left, note && note[0] ? note : g_mode, 0);
+    scr_printf("\n");
+}
+
+/* Big block-letter PS2SYNC with a cyan-to-blue gradient and a drop shadow,
+ * the version and what it does beside it, then a header-colored rule. */
+static void draw_logo(void)
+{
+    static const char font[6][5][5] = {
+        {"####", "#..#", "####", "#...", "#..."}, /* P */
+        {"####", "#...", "####", "...#", "####"}, /* S */
+        {"####", "...#", "####", "#...", "####"}, /* 2 */
+        {"#..#", "#..#", ".##.", ".##.", ".##."}, /* Y */
+        {"#..#", "##.#", "#.##", "#..#", "#..#"}, /* N */
+        {"####", "#...", "#...", "#...", "####"}, /* C */
+    };
+    static const char word[] = "PS2SYNC", glyphs[] = "PS2YNC";
+    static const u32 row_color[5] = {0xffe8a0, 0xffd070, 0xf0b040, 0xe09020, 0xc07010};
+    enum { W = 7 * 5 };
+    char bm[5][W];
+    char rev[40];
+    int r, x, c, i;
+
+    for (r = 0; r < 5; r++)
+        for (i = 0; word[i]; i++) {
+            const char *g = font[strchr(glyphs, word[i]) - glyphs][r];
+            for (c = 0; c < 5; c++)
+                bm[r][i * 5 + c] = c < 4 && g[c] == '#';
+        }
+    snprintf(rev, sizeof(rev), "ps2sync %s", PS2SYNC_REV);
+    for (r = 0; r < 5; r++) {
+        scr_printf("  ");
+        for (x = 0; x < W; x++) {
+            u32 col = C_BLACK;
+            if (bm[r][x])
+                col = row_color[r];
+            else if (r > 0 && x > 0 && bm[r - 1][x - 1])
+                col = 0x401808; /* shadow */
+            scr_setbgcolor(col);
+            scr_printf(" ");
+        }
+        scr_setbgcolor(C_BLACK);
+        scr_printf("   ");
+        switch (r) {
+        case 1:
+            scr_setfontcolor(0xffffff);
+            scr_printf("%.38s", rev);
+            break;
+        case 2:
+            scr_setfontcolor(C_DIM);
+            scr_printf("verified updates from udpfs");
+            break;
+        case 3:
+            scr_setfontcolor(C_DIM);
+            scr_printf("NEUTRINO-V2 -> HDD neutrino/");
+            break;
+        }
+        scr_setfontcolor(C_TEXT);
+        scr_printf("\n");
+    }
+    scr_band(0xffffff, C_HEADER, "", g_mode, 0);
+    scr_printf("\n");
+}
+
+static void draw_progress(void)
+{
+    char buf[BAR_CELLS + 1];
+    int x = scr_getX(), y = scr_getY(), fill;
+    if (g_prog_phase < 0 || g_prog_total <= 0)
+        return;
+    fill = g_prog_done * BAR_CELLS / g_prog_total;
+    scr_setXY(0, BAR_ROW);
+    scr_setfontcolor(C_TEXT);
+    scr_printf(" %-9s %3d/%-3d ", g_prog_phase == 2 ? "Covers" : g_prog_phase ? "Swapping" : "Checking", g_prog_done, g_prog_total);
+    memset(buf, ' ', BAR_CELLS);
+    buf[fill] = '\0';
+    scr_setbgcolor(g_prog_phase == 2 ? C_YELLOW : g_prog_phase ? C_CYAN : C_GREEN);
+    scr_printf("%s", buf);
+    buf[fill] = ' ';
+    buf[BAR_CELLS - fill] = '\0';
+    scr_setbgcolor(C_TRACK);
+    scr_printf("%s", buf);
+    scr_setbgcolor(C_BLACK);
+    scr_setXY(x, y);
+}
+
+static void on_progress(int phase, int done, int total)
+{
+    g_prog_phase = phase;
+    g_prog_done = done;
+    g_prog_total = total;
+    draw_progress();
+}
+
+static u32 line_color(const char *s)
+{
+    int indented = s[0] == ' ';
+    while (*s == ' ' || *s == '\n')
+        s++;
+    if (!strncmp(s, "FAIL", 4) || !strncmp(s, "ERROR", 5) || !strncmp(s, "FATAL", 5) || !strncmp(s, "UNDO", 4) ||
+        strstr(s, "FAILED"))
+        return C_RED;
+    if (!strncmp(s, "WARNING", 7) || !strncmp(s, "Nothing", 7) || !strncmp(s, "Old set kept", 12) ||
+        !strncmp(s, "No controller", 13) || !strncmp(s, "SELECT held", 11) || strstr(s, "NOT RESIDENT"))
+        return C_YELLOW;
+    if (!strncmp(s, "OK ", 3) || !strncmp(s, "NEW ", 4) || !strncmp(s, "Manifest OK", 11) ||
+        !strncmp(s, "Manifest signature OK", 21) || !strncmp(s, "RECOVER ", 8) || !strncmp(s, "Recovered", 9))
+        return C_GREEN;
+    if (!strncmp(s, "COPY", 4))
+        return C_CYAN;
+    if (!strncmp(s, "SKIP", 4) || indented)
+        return C_DIM;
+    return C_TEXT;
+}
+
+/* Button names (X, O, TRIANGLE) in their pad colors, the rest in fg. */
+static void scr_buttons(const char *s, u32 fg)
+{
+    char word[16];
+    while (*s) {
+        size_t n = strcspn(s, " .\n");
+        if (n == 0) {
+            scr_setfontcolor(fg);
+            scr_printf("%c", *s++);
+            continue;
+        }
+        if (n < sizeof(word)) {
+            memcpy(word, s, n);
+            word[n] = '\0';
+        } else {
+            word[0] = '\0';
+        }
+        if (!strcmp(word, "X"))
+            scr_setfontcolor(C_BTN_X);
+        else if (!strcmp(word, "O"))
+            scr_setfontcolor(C_BTN_O);
+        else if (!strcmp(word, "TRIANGLE"))
+            scr_setfontcolor(C_BTN_TR);
+        else
+            scr_setfontcolor(fg);
+        scr_printf("%.*s", (int)n, s);
+        s += n;
+    }
+    scr_setfontcolor(C_TEXT);
+}
+
+/* Draws one logged line: a colored band for RESULT lines, pad colors on
+ * the prompts, otherwise colored by what the line says. */
+static void scr_put(const char *s)
+{
+    const char *t = s;
+    while (*t == '\n') {
+        scr_printf("\n");
+        t++;
+    }
+    if (!strncmp(t, "RESULT: ", 8)) {
+        char text[SCR_COLS];
+        size_t n = strcspn(t + 8, "\n");
+        if (n > sizeof(text) - 1)
+            n = sizeof(text) - 1;
+        memcpy(text, t + 8, n);
+        text[n] = '\0';
+        if (scr_getX())
+            scr_printf("\n");
+        if (!strncmp(text, "ALL GOOD", 8))
+            scr_band(C_BLACK, C_GREEN, text, "", 1);
+        else
+            scr_band(0xffffff, 0x2020c0, text, "", 1);
+        return;
+    }
+    if (!strncmp(t, "X = ", 4) || !strncmp(t, "Press X", 7)) {
+        scr_buttons(t, C_TEXT);
+        return;
+    }
+    scr_setfontcolor(line_color(t));
+    scr_printf("%s", t);
+    scr_setfontcolor(C_TEXT);
+}
+
 static void scr_line(const char *s)
 {
     if (scr_getY() >= SCR_ROWS) {
         int i, first = g_nlines > KEEP_LINES ? g_nlines - KEEP_LINES : 0;
+        scr_setbgcolor(C_BLACK);
         scr_clear();
         scr_setXY(0, 0);
-        scr_printf(" ps2sync %s (scrolled; full log on udptty)\n", PS2SYNC_REV);
+        draw_header("scrolled, full log on udptty");
         for (i = first; i < g_nlines; i++)
-            scr_printf("%s", g_lines[i % KEEP_LINES]);
+            scr_put(g_lines[i % KEEP_LINES]);
+        draw_progress();
     }
-    scr_printf("%s", s);
+    scr_put(s);
     {
         char *d = g_lines[g_nlines % KEEP_LINES];
         size_t n = strlen(s);
@@ -257,6 +483,43 @@ static void boot_next(void)
 
 static char g_dev[8] = "mass0:"; /* the drive synced to */
 
+/* Sets the PS2 clock from the udpfs server's, when they differ by more than
+ * a few seconds. The server reports its UTC time on the reserved path
+ * /.udpfs-now; an older server doesn't, and the clock is left alone */
+static void sync_clock(void)
+{
+    iox_stat_t st;
+    sceCdCLOCK rtc;
+    unsigned char want[8];
+    long long now, was;
+
+    if (fileXioGetStat("udpfs:/.udpfs-now", &st) < 0 || (now = clock_mtime_to_unix(st.mtime)) < 0) {
+        logf_("Clock: server doesn't report its time, left alone\n");
+        return;
+    }
+    if (!sceCdInit(SCECdINoD) || !sceCdReadClock(&rtc)) {
+        logf_("Clock: can't read the PS2 clock\n");
+        return;
+    }
+    was = clock_rtc_to_unix((const unsigned char *)&rtc);
+    if (was >= 0 && was - now <= 2 && now - was <= 2)
+        return;
+    if (clock_unix_to_rtc(now, want) < 0) {
+        logf_("Clock: server time out of range, left alone\n");
+        return;
+    }
+    memcpy(&rtc, want, sizeof(rtc));
+    if (!sceCdWriteClock(&rtc) || rtc.stat) {
+        logf_("Clock: setting the PS2 clock failed\n");
+        return;
+    }
+    if (was < 0)
+        logf_("Clock: set from the server (it was invalid)\n");
+    else
+        logf_("Clock: set from the server (it was %lld s %s)\n", was > now ? was - now : now - was,
+              was > now ? "fast" : "slow");
+}
+
 static void finish(void)
 {
     fileXioSync(g_dev, 0);
@@ -389,6 +652,7 @@ int main(int argc, char *argv[])
 
     init_scr();
     scr_setCursor(0);
+    draw_logo();
     logf_("ps2sync %s - verified copy NEUTRINO-V2 -> HDD neutrino/\n", PS2SYNC_REV);
     logf_("Resetting IOP, loading embedded modules:\n");
     iop_reset();
@@ -504,9 +768,14 @@ int main(int argc, char *argv[])
         dry = (b & PAD_CIRCLE) ? 1 : 0;
     }
     cfg.dry_run = dry;
+    if (!dry)
+        sync_clock();
 
     scr_clear();
     scr_setXY(0, 0);
+    g_mode = dry ? "DRY RUN" : "SYNC";
+    draw_logo();
+    cfg.progress = on_progress;
     logf_("ps2sync %s %s: %s -> %s\n", PS2SYNC_REV, dry ? "DRY RUN" : "SYNC", SRC_ROOT, dst_root);
     r = sync_run(&cfg, &m, &res);
     logf_("\n%d ok / %d skip / %d fail", res.ok, res.skip, res.fail);
@@ -515,6 +784,16 @@ int main(int argc, char *argv[])
     logf_("\n");
     if (res.run_id)
         logf_("Backups of replaced files: %s/%04d\n", bak_root, res.run_id);
+    if (r == 0) {
+        /* Cover art: the index came in with the verified set; the PNGs go to
+         * <drive>/ART where NHDDL looks first. A failure here is only a warning. */
+        static char idx_path[64], art_dir[16];
+        sync_result_t cres;
+        snprintf(idx_path, sizeof(idx_path), "%s/covers.idx", dst_root);
+        snprintf(art_dir, sizeof(art_dir), "%s/ART", g_dev);
+        if (sync_covers(&cfg, idx_path, "udpfs:/ART", art_dir, &cres) < 0)
+            logf_("WARNING: %d cover(s) failed, they are retried next run\n", cres.fail);
+    }
     logf_("%s\n", r == 0 ? "RESULT: ALL GOOD" : "RESULT: FAILURES - see FAIL lines");
     g_exit_code = r == 0 ? 0 : 1;
     finish();

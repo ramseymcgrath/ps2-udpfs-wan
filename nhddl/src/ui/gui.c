@@ -1,4 +1,6 @@
+#include "cheats.h"
 #include "common.h"
+#include "devices/devices.h"
 #include "dprintf.h"
 #include "neutrino.h"
 #include "options.h"
@@ -15,6 +17,8 @@
 #include <ps2sdkapi.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <timer.h>
 
 #define DIV_ROUND(n, d) (n + (d - 1)) / d
 
@@ -26,6 +30,7 @@ void closeUI();
 int uiLoop(TargetList *titles);
 int uiTitleOptionsLoop(Target *title);
 int uiArgumentListLoop(Target *target, ArgumentList *titleArguments);
+int uiCheatListLoop(Target *target, ArgumentList *titleArguments);
 void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover);
 void uiLaunchTitle(Target *target, ArgumentList *arguments);
 void drawGameID(const char *game_id);
@@ -35,6 +40,21 @@ void closeUISplashThread();
 
 GSGLOBAL *gsGlobal;
 static GSTEXTURE *coverTexture;
+// Cover art loads once the selection has stayed put this many frames. Held
+// up/down repeats slower than this (0.3 s), so each title's cover still shows
+// while scrolling. Held L1/R1 pages faster and skips the covers in between
+#define COVER_SETTLE_FRAMES 6
+#define SCROLL_REPEAT_NTSC 18
+#define SCROLL_REPEAT_PAL 15
+// Server cover reads are timed. When they average over COVER_SLOW_MS, covers
+// that aren't in memory or on the HDD only load once the selection has also
+// waited out a full scroll step, so a held D-pad never stalls on the server.
+// Reads after stopping keep the average current, so it recovers on its own
+#define COVER_SLOW_MS 80
+#define COVER_NET_WAIT_FRAMES SCROLL_REPEAT_NTSC
+static int coverNetMs = -1; // running average, -1 until the first read
+static int coverPending; // selection moved, cover not loaded yet
+static int coverFresh;   // a cover just loaded, start its slide-in
 static char lineBuffer[255];
 
 // Path relative to storage device mountpoint.
@@ -51,6 +71,138 @@ static int coverArtY1;
 static const int keepoutArea = 20;
 static const int headerHeight = 20 + keepoutArea;
 static const int footerHeight = 40 + keepoutArea;
+
+// Title list text: unselected titles a little dimmer than the selected one
+static const uint64_t TitleColor = GS_SETREG_RGBA(0x68, 0x6C, 0x74, 0x80);
+
+// UDPFS status for the title list, read once when the list opens.
+// Empty when UDPFS is not in use or its module does not answer.
+static char netServer[64];
+static char netPS2Address[16];
+// Round trip and read speed to the UDPFS server, refreshed by updateNetSpeed
+static char netSpeed[32];
+
+// Reads udpfs_ioman's counters. Speed is bytes over the time spent reading
+// them, so idle time doesn't count; it holds the last value until at least
+// 32 KB more has been read
+static void updateNetSpeed() {
+  static udpfsLinkStats last;
+  static int haveLast;
+  static char speed[16];
+  udpfsLinkStats now;
+  if (!netServer[0] || udpfsGetLinkStats(&now)) {
+    netSpeed[0] = '\0';
+    return;
+  }
+  if (haveLast) {
+    uint32_t bytes = now.rd_bytes - last.rd_bytes, us = now.rd_us - last.rd_us;
+    if (bytes < 32 * 1024 || !us)
+      goto show; // keep the previous sample until there is enough new data
+    uint32_t kbps = (uint32_t)(((uint64_t)bytes * 1000000u / us) / 1024u);
+    if (kbps >= 1024)
+      snprintf(speed, sizeof(speed), "%lu.%lu MB/s", (unsigned long)(kbps / 1024), (unsigned long)(kbps % 1024 * 10 / 1024));
+    else
+      snprintf(speed, sizeof(speed), "%lu KB/s", (unsigned long)kbps);
+  }
+  last = now;
+  haveLast = 1;
+show:
+  if (!now.connected)
+    snprintf(netSpeed, sizeof(netSpeed), "Reconnecting");
+  else if (speed[0])
+    snprintf(netSpeed, sizeof(netSpeed), "%lu ms  %s", (unsigned long)now.srtt_ms, speed);
+  else
+    snprintf(netSpeed, sizeof(netSpeed), "%lu ms", (unsigned long)now.srtt_ms);
+}
+
+static void initNetStatus() {
+  char spec[UDPFS_LEASE_SPEC_LEN];
+  netServer[0] = '\0';
+  netPS2Address[0] = '\0';
+  if (!(LAUNCHER_OPTIONS.mode & MODE_UDPFS) || udpfsGetAddressSpec(spec) < 0)
+    return;
+  spec[strcspn(spec, ",")] = '\0';
+  strlcpy(netPS2Address, spec, sizeof(netPS2Address));
+  strlcpy(netServer, LAUNCHER_OPTIONS.udpfsServer[0] ? LAUNCHER_OPTIONS.udpfsServer : "LAN server", sizeof(netServer));
+}
+
+//
+// Motion: drifting particles, a light sweep, the sliding selection bar
+// and the cover art easing in. Only the title list animates; it is
+// redrawn every frame anyway.
+//
+#define PARTICLE_COUNT 28
+static struct {
+  float x, y, speed;
+  uint8_t size, glow;
+} particles[PARTICLE_COUNT];
+static uint32_t rngState = 0x2468ACE1;
+static unsigned int animFrame;
+
+static uint32_t nextRandom() {
+  rngState = rngState * 1664525u + 1013904223u;
+  return rngState >> 8;
+}
+
+static void initParticles() {
+  for (int i = 0; i < PARTICLE_COUNT; i++) {
+    particles[i].x = nextRandom() % gsGlobal->Width;
+    particles[i].y = nextRandom() % gsGlobal->Height;
+    particles[i].size = 2 + nextRandom() % 4;
+    // Bigger ones are nearer: faster and brighter
+    particles[i].speed = 0.1f + particles[i].size * 0.12f;
+    particles[i].glow = 0x08 + particles[i].size * 4 + nextRandom() % 8;
+  }
+}
+
+// Triangle wave from 0 up to amplitude and back, over period frames
+static int pulse(int period, int amplitude) {
+  int t = animFrame % period;
+  int half = period / 2;
+  return ((t < half) ? t : period - t) * amplitude / half;
+}
+
+static void drawParticles(int move) {
+  for (int i = 0; i < PARTICLE_COUNT; i++) {
+    if (move) {
+      particles[i].y -= particles[i].speed;
+      if (particles[i].y < -particles[i].size) {
+        particles[i].y = gsGlobal->Height;
+        particles[i].x = nextRandom() % gsGlobal->Width;
+      }
+    }
+    float x = particles[i].x, y = particles[i].y;
+    drawRect(x, y, x + particles[i].size, y + particles[i].size, 0, GS_SETREG_RGBA(0x50, 0xB0, 0xFF, particles[i].glow));
+  }
+}
+
+// A wide, slanted band of light that crosses the screen every ~15 seconds
+static void drawLightSweep() {
+  const int width = 220, slant = 160;
+  int span = gsGlobal->Width + width + slant;
+  float x = (float)((animFrame * 3 / 4) % span) - width - slant;
+  uint64_t clear = GS_SETREG_RGBA(0x40, 0x90, 0xFF, 0x00);
+  uint64_t lit = GS_SETREG_RGBA(0x40, 0x90, 0xFF, 0x0C);
+  float h = gsGlobal->Height;
+  // Two quads: fade in to the middle, fade out after it
+  gsKit_prim_quad_gouraud(gsGlobal, x + slant, 0, x + slant + width / 2, 0, x, h, x + width / 2, h, 0, clear, lit, clear, lit);
+  gsKit_prim_quad_gouraud(gsGlobal, x + slant + width / 2, 0, x + slant + width, 0, x + width / 2, h, x + width, h, 0, lit, clear, lit, clear);
+}
+
+// Draws the header and footer bands: a dark strip with a thin accent line
+// facing the content. Lines are 2 pixels high so they hold still on
+// interlaced TVs.
+static void drawBands(int headerBottom, int footerTop) {
+  drawRect(0, 0, gsGlobal->Width, headerBottom, 0, PanelColor);
+  drawRect(0, headerBottom, gsGlobal->Width, headerBottom + 2, 0, AccentDimColor);
+  drawRect(0, footerTop, gsGlobal->Width, gsGlobal->Height, 0, PanelColor);
+  drawRect(0, footerTop - 2, gsGlobal->Width, footerTop, 0, AccentDimColor);
+}
+
+// Bands for the title options and argument list screens (two-line header)
+static void drawOptionsBands() {
+  drawBands(headerHeight + getFontLineHeight() + 4, gsGlobal->Height - footerHeight - getFontLineHeight() / 2 - 6);
+}
 
 void initVMode(GSGLOBAL *gsGlobal) {
   switch (LAUNCHER_OPTIONS.vmode) {
@@ -117,6 +269,7 @@ int uiInit() {
   gsKit_set_test(gsGlobal, GS_ATEST_ON);
   gsKit_mode_switch(gsGlobal, GS_ONESHOT);
   gsKit_clear(gsGlobal, BGColor);
+  initParticles();
 
   // Initialize resources
   if (initGraphics()) {
@@ -135,23 +288,110 @@ int uiInit() {
   return 0;
 }
 
-// Invalidates currently loaded texture and loads a new one
-int loadCoverArt(struct DeviceMapEntry *device, char *titleID) {
+// Decoded covers stay in EE memory, so going back to a title never touches
+// the disk or the network again. A 140x200 cover is 84-112 KB, so the cache
+// tops out around 3.5 MB. Titles without a cover are cached too, so a miss
+// isn't fetched from the server again
+#define COVER_CACHE_SIZE 32
+typedef struct {
+  char id[16];
+  GSTEXTURE tex; // Mem and Clut belong to the cache
+  int missing;
+  unsigned int used; // 0 marks a free slot
+} CoverCacheEntry;
+static CoverCacheEntry coverCache[COVER_CACHE_SIZE];
+static unsigned int coverClock;
+
+static CoverCacheEntry *findCover(const char *titleID) {
+  for (int i = 0; i < COVER_CACHE_SIZE; i++)
+    if (coverCache[i].used && !strncmp(coverCache[i].id, titleID, sizeof(coverCache[i].id)))
+      return &coverCache[i];
+  return NULL;
+}
+
+static void freeCover(CoverCacheEntry *e) {
+  free(e->tex.Mem);
+  free(e->tex.Clut);
+  memset(e, 0, sizeof(*e));
+}
+
+static int readCoverPNG(GSTEXTURE *tex, const char *mountpoint, const char *titleID) {
+  memset(tex, 0, sizeof(*tex));
+  tex->Delayed = 1;
+  snprintf(lineBuffer, 255, "%s%s/%s_COV.png", mountpoint, artPath, titleID);
+  return gsKit_texture_png(gsGlobal, tex, lineBuffer);
+}
+
+static int coverNetSlow() { return coverNetMs > COVER_SLOW_MS; }
+
+// Returns the cache entry for a title, reading the cover if it isn't cached.
+// With allowNet unset, a cover that would come from the server isn't read and
+// NULL is returned
+static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *titleID, int allowNet) {
+  CoverCacheEntry *e = findCover(titleID);
+  if (e) {
+    e->used = ++coverClock;
+    return e;
+  }
+  // Take a free slot or the least recently used one
+  e = &coverCache[0];
+  for (int i = 1; (i < COVER_CACHE_SIZE) && e->used; i++)
+    if (coverCache[i].used < e->used)
+      e = &coverCache[i];
+  freeCover(e);
+
   if (device->metadev) { // Fallback to metadata device
     device = device->metadev;
   }
-  // Reuse line buffer for building texture path
-  // Append cover art path to the mountpoint
-  snprintf(lineBuffer, 255, "%s%s/%s_COV.png", device->mountpoint, artPath, titleID);
-  // Upload new texture
+  int res = -1;
+  // UDPFS titles: try the copy ps2sync caches in the HDD's ART folder first,
+  // then fall back to the server
+  if (device->mode == MODE_UDPFS) {
+    for (int i = 0; (res != 0) && (i < MAX_DEVICES); i++)
+      if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint)
+        res = readCoverPNG(&e->tex, deviceModeMap[i].mountpoint, titleID);
+  }
+  if ((res != 0) && (device->mode == MODE_UDPFS)) {
+    if (!allowNet)
+      return NULL; // e was freed above and stays a free slot
+    u64 start = GetTimerSystemTime();
+    res = readCoverPNG(&e->tex, device->mountpoint, titleID);
+    int ms = (int)((GetTimerSystemTime() - start) / (kBUSCLK / 1000));
+    coverNetMs = (coverNetMs < 0) ? ms : (coverNetMs * 3 + ms) / 4;
+  } else if (res != 0)
+    res = readCoverPNG(&e->tex, device->mountpoint, titleID);
+  if (res != 0) {
+    memset(&e->tex, 0, sizeof(e->tex));
+    e->missing = 1;
+  }
+  strncpy(e->id, titleID, sizeof(e->id) - 1);
+  e->used = ++coverClock;
+  return e;
+}
+
+// Points the cover texture at a title's cover and uploads it. Returns -1 when
+// the title has no cover and -2 when it needs the server and allowNet is unset
+int loadCoverArt(struct DeviceMapEntry *device, char *titleID, int allowNet) {
+  CoverCacheEntry *e = fetchCover(device, titleID, allowNet);
+  if (!e)
+    return -2;
   gsKit_TexManager_invalidate(gsGlobal, coverTexture);
-  if (gsKit_texture_png(gsGlobal, coverTexture, lineBuffer)) {
+  if (e->missing) {
+    coverTexture->Mem = NULL;
+    coverTexture->Clut = NULL;
     return -1;
   }
+  coverTexture->Width = e->tex.Width;
+  coverTexture->Height = e->tex.Height;
+  coverTexture->PSM = e->tex.PSM;
+  coverTexture->ClutPSM = e->tex.ClutPSM;
+  coverTexture->TBW = e->tex.TBW;
+  coverTexture->Mem = e->tex.Mem;
+  coverTexture->Clut = e->tex.Clut;
+  coverTexture->Filter = e->tex.Filter;
+  coverTexture->ClutStorageMode = e->tex.ClutStorageMode;
+  coverFresh = 1;
   gsKit_TexManager_bind(gsGlobal, coverTexture);
-  // Free memory after the texture has been uploaded
-  free(coverTexture->Mem);
-  coverTexture->Mem = NULL;
   return 0;
 }
 
@@ -160,6 +400,9 @@ void closeUI() {
   gsKit_vram_clear(gsGlobal);
   closeFont();
   free(coverTexture);
+  coverTexture = NULL;
+  for (int i = 0; i < COVER_CACHE_SIZE; i++)
+    freeCover(&coverCache[i]);
   gsKit_deinit_global(gsGlobal);
 }
 
@@ -179,6 +422,9 @@ int uiLoop(TargetList *titles) {
   initPad();
 
   int isCoverUninitialized = 1;
+  int coverSettle = 0;
+  int prefetched = 0;
+  int coverNetWait = 0;
   int selectedTitleIdx = 0;
   int maxTitlesPerPage = (gsGlobal->Height - (headerHeight + footerHeight)) / getFontLineHeight();
   Target *curTarget = titles->first;
@@ -207,20 +453,60 @@ int uiLoop(TargetList *titles) {
   free(lastTitle);
 
   // Load cover art
-  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
+  initNetStatus();
+  updateNetSpeed();
+  int netFrame = 0;
 
   // Main UI loop
   int frameCount = 0;
   int prevInput = 0;
   int input = 0;
   while (1) {
-    gsKit_clear(gsGlobal, BGColor);
+    drawBackground();
     gsKit_TexManager_nextFrame(gsGlobal);
 
-    // Reload target if index has changed
+    // Network numbers twice a second: a devctl, no network traffic
+    if (++netFrame >= 30) {
+      netFrame = 0;
+      updateNetSpeed();
+    }
+
+    // Reload target if index has changed. The old cover is dropped right
+    // away and the new one loads after the selection settles
     if (curTarget->idx != selectedTitleIdx) {
       curTarget = getTargetByIdx(titles, selectedTitleIdx);
-      isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+      prefetched = 0;
+      if (findCover(curTarget->id)) {
+        // Cached: only an upload, no reason to wait
+        isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
+        coverPending = 0;
+        coverSettle = 0;
+      } else {
+        isCoverUninitialized = 1;
+        coverPending = 1;
+        coverSettle = COVER_SETTLE_FRAMES;
+        coverNetWait = 0;
+      }
+    }
+    if (coverSettle && !--coverSettle) {
+      int res = loadCoverArt(curTarget->device, curTarget->id, !coverNetSlow() || coverNetWait);
+      if (res == -2) {
+        // Server is slow and the cover isn't on the HDD: wait out a scroll step
+        coverSettle = COVER_NET_WAIT_FRAMES;
+        coverNetWait = 1;
+      } else {
+        isCoverUninitialized = res;
+        coverPending = 0;
+      }
+    } else if (!coverSettle && !input && (prefetched < 2) && (titles->total > 2)) {
+      // Nothing pressed and the cover is up: read the next and previous
+      // titles' covers, one per frame, so stepping to them is instant
+      int idx = (prefetched == 0) ? (selectedTitleIdx + 1) % titles->total : (selectedTitleIdx - 1 + titles->total) % titles->total;
+      Target *t = getTargetByIdx(titles, idx);
+      if (t)
+        fetchCover(t->device, t->id, !coverNetSlow());
+      prefetched++;
     }
 
     // Draw title list
@@ -239,10 +525,13 @@ int uiLoop(TargetList *titles) {
     else
       input = pollInput();
 
+    // Handle input only every Nth frame unless it changes. Paging keeps the
+    // original 8 (PAL) or 10 (NTSC) frames, a held up/down steps slower
+    int scrolling = input & (PAD_UP | PAD_DOWN);
     if (gsGlobal->Mode == GS_MODE_PAL)
-      frameCount = (frameCount + 1) % 8; // Handle input only every 8th frame unless it changes
+      frameCount = (frameCount + 1) % (scrolling ? SCROLL_REPEAT_PAL : 8);
     else
-      frameCount = (frameCount + 1) % 10; // Handle input only every 10th frame unless it changes
+      frameCount = (frameCount + 1) % (scrolling ? SCROLL_REPEAT_NTSC : 10);
 
     if (frameCount && (input == prevInput))
       continue;
@@ -318,14 +607,34 @@ void drawTitleListFooter(int baseX) {
 
 // Draws title list
 void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover) {
+  static float barY = -1;
+  static int lastPage = -1, coverSlide;
   int curPage = selectedTitleIdx / maxTitlesPerPage;
+  int lh = getFontLineHeight();
+  animFrame++;
+
+  drawLightSweep();
+  drawParticles(1);
 
   // Draw header and footer
   int titleY = headerHeight;
   int baseX = keepoutArea + 10;
-  drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, "Title List");
-  snprintf(lineBuffer, 255, "Page %d/%d\nTitle %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
-  drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+  int headerY = headerHeight - getFontLineHeight();
+  drawBands(headerHeight + 4, gsGlobal->Height - footerHeight + getFontLineHeight() / 2 + 2);
+  drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, TextBrightColor, ALIGN_HCENTER, "Title List");
+  snprintf(lineBuffer, 255, "Page %d/%d   %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
+  drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+
+  // UDPFS status: a status light and the server the titles come from
+  if (netServer[0]) {
+    int ledY = headerY + (getFontLineHeight() - 8) / 2;
+    int glow = pulse(120, 0x50);
+    // Amber while server cover reads are slow
+    int red = coverNetSlow() ? 0xD0 : 0x30;
+    drawRect(baseX - 3, ledY - 3, baseX + 11, ledY + 11, 0, GS_SETREG_RGBA(red, 0xD0, 0x60 - red / 4, 0x08 + glow / 4));
+    drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, GS_SETREG_RGBA(red, 0xA0 + glow, 0x60 - red / 4, 0x80));
+    drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
+  }
 
   drawTitleListFooter(baseX);
 
@@ -333,6 +642,33 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   Target *curTitle = titles->first;
 
   titleY += getFontLineHeight() / 2;
+
+  // Selection bar: slides to the selected title, fades out to the right,
+  // and its accent edge breathes
+  float targetY = titleY + (selectedTitleIdx - curPage * maxTitlesPerPage) * lh;
+  if ((barY < 0) || (curPage != lastPage))
+    barY = targetY;
+  else
+    barY += (targetY - barY) * 0.2f;
+  if ((barY - targetY < 0.5f) && (targetY - barY < 0.5f))
+    barY = targetY;
+  lastPage = curPage;
+  {
+    float x1 = baseX - 8, x2 = coverArtX1 - 16;
+    uint64_t left = GS_SETREG_RGBA(0x00, 0x60, 0x98, 0x70), right = GS_SETREG_RGBA(0x00, 0x60, 0x98, 0x08);
+    int edge = pulse(90, 0x40);
+    gsKit_prim_quad_gouraud(gsGlobal, x1, barY, x2, barY, x1, barY + lh, x2, barY + lh, 0, left, right, left, right);
+    drawRect(x1, barY, x1 + 3, barY + lh, 0, GS_SETREG_RGBA(0x00, 0x80 + edge, 0xB0 + edge, 0x80));
+  }
+
+  // Cover art eases in from the right once it has loaded
+  if (coverFresh)
+    coverSlide = 18;
+  else
+    coverSlide = coverSlide * 3 / 4;
+  coverFresh = 0;
+  int cx1 = coverArtX1 + coverSlide, cx2 = coverArtX2 + coverSlide;
+
   while (curTitle != NULL) {
     // Do not display titles before the current page
     if (curTitle->idx < maxTitlesPerPage * curPage) {
@@ -346,21 +682,26 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Draw title ID for selected title
     if (selectedTitleIdx == curTitle->idx) {
       // Draw title ID and device type under the cover art
-      drawTextWindow(coverArtX1,
-                     drawTextWindow(coverArtX1, coverArtY2 + 5, coverArtX2, 0, 0, FontMainColor, ALIGN_HCENTER,
-                                    curTitle->id), // Use y coordinate return by title ID drawing function as an argument
-                     coverArtX2, 0, 0, FontMainColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
+      int infoY = drawTextWindow(coverArtX1, coverArtY2 + 8, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, curTitle->id);
+      infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextAccentColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
+      if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
+        snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
+        infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+      }
+      if ((curTitle->device->mode == MODE_UDPFS) && netSpeed[0])
+        drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
     }
 
     // Draw title name
-    titleY = drawText(baseX, titleY, 0, coverArtX1 - 5, 0, ((selectedTitleIdx == curTitle->idx) ? ColorSelected : FontMainColor), curTitle->name);
+    titleY = drawText(baseX, titleY, 0, coverArtX1 - 24, 0, ((selectedTitleIdx == curTitle->idx) ? TextBrightColor : TitleColor), curTitle->name);
 
   next:
     curTitle = curTitle->next;
   }
 
-  // Draw cover art placeholder/frame
-  gsKit_prim_sprite(gsGlobal, coverArtX1 - 2, coverArtY1 - 2, coverArtX2 + 2, coverArtY2 + 2, 1, FontMainColor);
+  // Draw cover art shadow and frame
+  drawRect(cx1 + 4, coverArtY1 + 6, cx2 + 8, coverArtY2 + 10, 1, ShadowColor);
+  drawRect(cx1 - 2, coverArtY1 - 2, cx2 + 2, coverArtY2 + 2, 1, AccentDimColor);
 
   // Draw cover art if it exists
   if (selectedTitleCover != NULL) {
@@ -368,12 +709,14 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Some PNGs require inverted alpha channel value to display properly
     // Since cover art has nothing to blend, we can bypass the issue altogether
     gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
-    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, coverArtX1, coverArtY1, 0.0f, 0.0f, coverArtX2, coverArtY2, selectedTitleCover->Width,
+    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, cx1, coverArtY1, 0.0f, 0.0f, cx2, coverArtY2, selectedTitleCover->Width,
                               selectedTitleCover->Height, 2, FontMainColor);
     gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
   } else {
-    gsKit_prim_sprite(gsGlobal, coverArtX1, coverArtY1, coverArtX2, coverArtY2, 1, BGColor);
-    drawTextWindow(coverArtX1, coverArtY1, coverArtX2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
+    gsKit_prim_sprite(gsGlobal, cx1, coverArtY1, cx2, coverArtY2, 1, BGColor);
+    // Leave the frame empty while scrolling rather than flash "No cover art"
+    if (!coverPending)
+      drawTextWindow(cx1, coverArtY1, cx2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
   }
 }
 
@@ -423,7 +766,8 @@ int uiTitleOptionsLoop(Target *target) {
   int baseX = keepoutArea + 10;
   int i = 0;
   while (1) {
-    gsKit_clear(gsGlobal, BGColor);
+    drawBackground();
+    drawOptionsBands();
 
     // Draw header
     snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
@@ -445,8 +789,8 @@ int uiTitleOptionsLoop(Target *target) {
     // Process user inputs
     input = waitForInput(-1);
     if (input & (PAD_L1 | PAD_R1)) {
-      // Show full argument list
-      if ((res = uiArgumentListLoop(target, titleArguments)))
+      // L1 shows the full argument list, R1 the cheats
+      if ((res = (input & PAD_R1) ? uiCheatListLoop(target, titleArguments) : uiArgumentListLoop(target, titleArguments)))
         goto exit;
 
       // Re-parse arguments
@@ -477,6 +821,12 @@ int uiTitleOptionsLoop(Target *target) {
         if (activeArgumentIdx > 0)
           activeArgumentIdx--;
         break;
+      case ACTION_OPEN_CHEATS:
+        if ((res = uiCheatListLoop(target, titleArguments)))
+          goto exit;
+        for (i = 0; i < uiArgumentsTotal; i++)
+          uiArguments[i].parse(&uiArguments[i], titleArguments);
+        break;
       default:
       }
     }
@@ -494,7 +844,8 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
 
   Argument *curArgument = titleArguments->first;
   while (1) {
-    gsKit_clear(gsGlobal, BGColor);
+    drawBackground();
+    drawOptionsBands();
     int baseX = keepoutArea + 10;
 
     // Draw header
@@ -581,6 +932,155 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
   }
 }
 
+// Stores the chosen cheats in the title's arguments
+static void storeCheatSelection(CheatList *cheats, ArgumentList *titleArguments) {
+  char *selection = getCheatSelection(cheats);
+  Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
+  // With nothing chosen, still save "off" if defaults would turn cheats on
+  if (!arg && !selection && !hasDefaultCheats(cheats))
+    return;
+  if (!arg)
+    arg = insertArgument(titleArguments, CHEAT_ARGUMENT, "");
+  free(arg->value);
+  arg->value = selection ? selection : strdup("");
+  arg->isDisabled = !selection;
+  arg->isGlobal = 0;
+}
+
+// Lists the title's cheats from CHEATS/<ID>.cht and toggles them.
+// Returns -1 if error occurs, 1 if parent needs to exit to title list
+int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
+  CheatList cheats;
+  int loaded = !loadCheats(&cheats, target);
+  if (loaded) {
+    Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
+    if (!arg)
+      applyDefaultCheats(&cheats);
+    else if (!arg->isDisabled)
+      applyCheatSelection(&cheats, arg->value);
+  }
+
+  // Only cheats with codes can be selected; headings and mastercodes can't
+  int selected = -1;
+  for (int i = 0; loaded && (i < cheats.total); i++)
+    if (!cheats.cheats[i].isHeader && !cheats.cheats[i].isMaster) {
+      selected = i;
+      break;
+    }
+
+  int res = 0;
+  int baseX = keepoutArea + 10;
+  int lh = getFontLineHeight();
+  const char *notice = NULL;
+  while (1) {
+    drawBackground();
+    drawOptionsBands();
+
+    snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
+    drawTextWindow(baseX, headerHeight - lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+    drawTextWindow(baseX, headerHeight + 1.5 * lh, gsGlobal->Width - baseX, 0, 0, FontMainColor, ALIGN_HCENTER, "Cheats");
+    drawTitleOptionsFooter(baseX);
+
+    int startY = headerHeight + 2.5 * lh;
+    if (selected < 0) {
+      snprintf(lineBuffer, 255, loaded ? "No cheats to choose for this title" : "No cheats for this title\nAdd them as CHEATS/%s.cht", target->id);
+      drawTextWindow(baseX, startY + lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+    } else {
+      int maxRows = (gsGlobal->Height - startY - footerHeight - lh / 2) / lh;
+      int curPage = selected / maxRows;
+      int codes, hooks;
+      countCheatCodes(&cheats, &codes, &hooks);
+      snprintf(lineBuffer, 255, "%s   Codes %d/%d   Page %d/%d", notice ? notice : "", codes, CHEAT_MAX_CODES, curPage + 1,
+               DIV_ROUND(cheats.total, maxRows));
+      startY = drawTextWindow(baseX, startY - lh, gsGlobal->Width - baseX, 0, 0, notice ? TextAccentColor : HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+
+      for (int i = curPage * maxRows; (i < cheats.total) && (i < (curPage + 1) * maxRows); i++) {
+        Cheat *c = &cheats.cheats[i];
+        if (c->isHeader) {
+          startY = drawText(baseX, startY, 0, gsGlobal->Width - baseX, 0, TextAccentColor, c->name);
+          continue;
+        }
+        if (c->isMaster) {
+          snprintf(lineBuffer, 255, "%s (always on)", c->name);
+          startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0, TitleColor, lineBuffer);
+          continue;
+        }
+        if (c->enabled)
+          drawIconWindow(baseX, startY, 20, startY + lh, 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
+        startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0,
+                          (i == selected) ? ColorSelected : FontMainColor, c->name);
+      }
+    }
+
+    gsKit_queue_exec(gsGlobal);
+    gsKit_finish();
+    gsKit_sync_flip(gsGlobal);
+
+    int input = waitForInput(-1);
+    notice = NULL;
+    if (input & (PAD_L1 | PAD_R1)) {
+      if (loaded)
+        storeCheatSelection(&cheats, titleArguments);
+      break;
+    } else if (input & PAD_SQUARE) {
+      // Launch title without saving arguments
+      if (loaded) {
+        storeCheatSelection(&cheats, titleArguments);
+        freeCheats(&cheats);
+      }
+      uiLaunchTitle(target, titleArguments);
+      return -1; // If this was somehow reached, something went terribly wrong
+    } else if (input & PAD_START) {
+      if (loaded)
+        storeCheatSelection(&cheats, titleArguments);
+      updateTitleLaunchArguments(target, titleArguments);
+      res = 1;
+      break;
+    } else if (input & PAD_TRIANGLE) {
+      res = 1;
+      break;
+    }
+    if (selected < 0)
+      continue;
+
+    int step = 0, jump = 0;
+    if (input & PAD_UP)
+      step = -1;
+    else if (input & PAD_DOWN)
+      step = 1;
+    else if (input & PAD_LEFT)
+      step = -1, jump = 10;
+    else if (input & PAD_RIGHT)
+      step = 1, jump = 10;
+
+    if (input & (PAD_CROSS | PAD_CIRCLE)) {
+      Cheat *c = &cheats.cheats[selected];
+      c->enabled = !c->enabled;
+      int codes, hooks;
+      countCheatCodes(&cheats, &codes, &hooks);
+      if ((codes > CHEAT_MAX_CODES) || (hooks > CHEAT_MAX_HOOKS)) {
+        c->enabled = 0;
+        notice = "Too many codes";
+      }
+    } else if (step) {
+      // Move to the next selectable cheat, wrapping around; left and right
+      // move ten at a time
+      int moves = jump ? jump : 1;
+      int i = selected;
+      while (moves) {
+        i = (i + step + cheats.total) % cheats.total;
+        if (!cheats.cheats[i].isHeader && !cheats.cheats[i].isMaster) {
+          selected = i;
+          moves--;
+        }
+      }
+    }
+  }
+  if (loaded)
+    freeCheats(&cheats);
+  return res;
+}
+
 // Displays Game ID and launches the title
 void uiLaunchTitle(Target *target, ArgumentList *arguments) {
   // Initialize arugments if not set
@@ -588,11 +1088,19 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
     arguments = loadLaunchArgumentLists(target);
   }
 
-  gsKit_clear(gsGlobal, BGColor);
+  drawBackground();
 
-  // Draw screen with GameID and title parameters
-  snprintf(lineBuffer, 255, "Launching\n%s\n%s\n\n%s", target->name, target->id, target->fullPath);
-  drawTextWindow(0, 0, gsGlobal->Width, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, lineBuffer);
+  // Draw a card with the title and its path
+  int lh = getFontLineHeight();
+  int cardX1 = keepoutArea + 30, cardX2 = gsGlobal->Width - keepoutArea - 30;
+  int cardY1 = gsGlobal->Height / 2 - 3 * lh, cardY2 = gsGlobal->Height / 2 + 3 * lh;
+  drawRect(cardX1 + 6, cardY1 + 8, cardX2 + 6, cardY2 + 8, 0, ShadowColor);
+  drawRect(cardX1, cardY1, cardX2, cardY2, 0, PanelColor);
+  drawRect(cardX1, cardY1, cardX2, cardY1 + 3, 0, AccentColor);
+  drawTextWindow(cardX1, cardY1 + lh / 2, cardX2, 0, 0, TextAccentColor, ALIGN_HCENTER, "Launching");
+  snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
+  drawTextWindow(cardX1 + 10, cardY1 + 2 * lh, cardX2 - 10, 0, 0, TextBrightColor, ALIGN_HCENTER, lineBuffer);
+  drawTextWindow(cardX1 + 10, cardY2 - 3 * lh / 2, cardX2 - 10, 0, 0, HeaderTextColor, ALIGN_HCENTER, target->fullPath);
   drawGameID(target->id);
 
   gsKit_queue_exec(gsGlobal);
@@ -706,10 +1214,15 @@ void uiSplashThread() {
   // Draw logo and version
   gsKit_mode_switch(gsGlobal, GS_PERSISTENT);
   gsKit_TexManager_nextFrame(gsGlobal);
-  gsKit_clear(gsGlobal, BGColor);
+  drawBackground();
+  drawParticles(0);
   drawLogo((gsGlobal->Width - getLogoWidth()) / 2, gsGlobal->Height / 4, 2);
   drawTextWindow(0, (gsGlobal->Height / 4 + getLogoHeight() + 10), gsGlobal->Width, 0, 0, GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80), ALIGN_HCENTER,
                  GIT_VERSION);
+  // Accent line under the version lines, and a band behind the log
+  int splashLineY = gsGlobal->Height / 4 + getLogoHeight() + 2 * getFontLineHeight() + 18;
+  drawRect(gsGlobal->Width / 2 - 90, splashLineY, gsGlobal->Width / 2 + 90, splashLineY + 2, 0, AccentDimColor);
+  drawRect(0, gsGlobal->Height - footerHeight - getFontLineHeight() * 3 - 8, gsGlobal->Width, gsGlobal->Height - footerHeight + 8, 0, PanelColor);
   gsKit_mode_switch(gsGlobal, GS_ONESHOT);
 
   drawGameID("NHDDL");

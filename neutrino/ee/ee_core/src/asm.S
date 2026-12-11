@@ -32,6 +32,7 @@
 
 /* iopmgr.c */
 .extern New_SifSetDma
+.extern Reset_To_OSD
 
 .globl  Hook_SifSetDma
 .globl  CleanExecPS2
@@ -69,6 +70,51 @@ _SifSetDma:
  .ent    Hook_SifSetDma
 Hook_SifSetDma:
 
+    /*
+     * RESET button: with DEV9 powered, a tap raises a power-off request in
+     * the CDVD registers and nothing else happens (same test as OPL's
+     * padhook.c: NDIN & 0x20 and POFF & 0x04). Leave the syscall through
+     * _ResetTrap, like the IOP reboot trap below.
+     *
+     * Only for SifSetDma called from a thread. The kernel's dispatcher runs
+     * those with Status.EXL clear on its own stack, with the return address
+     * at 0x0008($sp). iSifSetDma from an interrupt handler keeps EXL set and
+     * the caller's stack, with another frame, and must pass through. The
+     * stack pointer is checked too: SifSetDma(NULL, 0) from ee_core records
+     * it once.
+     */
+    mfc0    $v0, $12
+    andi    $v0, $v0, 0x0002
+    bne     $v0, $zero, 5f
+    lui     $v0, %hi(g_poff_ksp)
+    lw      $v1, %lo(g_poff_ksp)($v0)
+    bne     $a0, $zero, 4f
+    nop
+    bne     $v1, $zero, 6f
+    nop
+    sw      $sp, %lo(g_poff_ksp)($v0)
+6:
+    jr      $ra
+    daddu   $v0, $zero, $zero
+4:
+    bne     $v1, $sp, 5f
+    lui     $a3, %hi(g_poff_armed)
+    lw      $v0, %lo(g_poff_armed)($a3)
+    beq     $v0, $zero, 5f
+    lui     $v1, 0xBF40
+    lbu     $v0, 0x2008($v1)
+    andi    $v0, $v0, 0x04
+    beq     $v0, $zero, 5f
+    lbu     $v0, 0x2005($v1)
+    andi    $v0, $v0, 0x20
+    beq     $v0, $zero, 5f
+    nop
+    /* one thread only: disarm before leaving */
+    sw      $zero, %lo(g_poff_armed)($a3)
+    la      $v1, _ResetTrap
+    jr      $ra
+    sw      $v1, 0x0008($sp)
+5:
     /* check ((SifDmaTransfer_t *)$a0)->attr == 0x44 */
     lw      $v1, 0x000c($a0)
     addiu   $v0, $zero, 0x44
@@ -106,6 +152,17 @@ Hook_SifSetDma:
     nop
 
 .end    Hook_SifSetDma
+
+/*
+ * _ResetTrap: entered instead of returning from SifSetDma. Runs in the
+ * game's thread on our own stack
+ */
+ .ent    _ResetTrap
+_ResetTrap:
+    la      $sp, _stack_end
+    j       Reset_To_OSD
+    nop
+.end    _ResetTrap
 
 .ent CleanExecPS2
 CleanExecPS2:

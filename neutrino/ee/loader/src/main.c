@@ -1306,6 +1306,11 @@ int main(int argc, char *argv[])
         pms += 1024;
     }
 
+    // Patch PS2 to use our "ee_core.elf" instead of EELOAD, and to not wipe
+    // our module buffer. ee_core gets the patch locations so it can undo them
+    sys.eecore.EELoadPatch  = sbvpp_replace_eeload((void *)((elf_header_t *)mod_ee_core.pData)->entry);
+    sys.eecore.UserMemPatch = sbvpp_patch_user_mem_clear(irxptr_end);
+
     // Copy settings to module memory
     *set_ee_core = sys.eecore;
 
@@ -1325,11 +1330,6 @@ int main(int argc, char *argv[])
         if (eph[i].memsz > eph[i].filesz)
             memset((uint8_t *)eph[i].vaddr + eph[i].filesz, 0, eph[i].memsz - eph[i].filesz);
     }
-
-    // Patch PS2 to use our "ee_core.elf" instead of EELOAD
-    sbvpp_replace_eeload((void *)eh->entry);
-    // Patch PS2 to not wipe our module buffer
-    sbvpp_patch_user_mem_clear(irxptr_end);
 
     //
     // Create EE_CORE argument string
