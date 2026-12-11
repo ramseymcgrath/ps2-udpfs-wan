@@ -15,6 +15,8 @@
 #include "asm.h"
 #include "util.h"
 #include "eecore_config.h"
+#include "cheat_api.h"
+#include "gsm_api.h"
 
 extern int _iop_reboot_count; // defined in libkernel (iopcontrol.c)
 
@@ -27,6 +29,8 @@ static int (*Old_SifGetReg)(u32 register_num);
 
 // Used by Hook_SifSetDma in asm.S
 u32 (*Old_SifSetDma)(SifDmaTransfer_t *sdd, s32 len);
+u32 g_poff_armed = 0;
+u32 g_poff_ksp = 0;
 
 int _SifExecModuleBuffer(const void *ptr, u32 size, u32 arg_len, const char *args, int *mod_res, int dontwait);
 
@@ -393,13 +397,147 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
 {
     struct _iop_reset_pkt *reset_pkt = (struct _iop_reset_pkt *)sdd->src;
 
+    // No power button trap while ee_core itself talks to the IOP
+    g_poff_armed = 0;
+
     New_Reset_Iop2(reset_pkt->arg, reset_pkt->arglen, 0);
 
     // Ignore EE still trying to complete the IOP reset
     set_reg_hook = 4;
     get_reg_hook = 1;
 
+    g_poff_armed = 1;
+
     return 1;
+}
+
+//---------------------------------------------------------------------------
+// RESET button tapped in game: restart the console through OSDSYS.
+//
+// On a console with an expansion bay, a tap doesn't reset while DEV9 is
+// powered. The mechacon raises a power-off request and leaves the rest to
+// software. This follows the reset path of OPL's in-game reset (padhook.c),
+// then undoes what the loader and ee_core changed in the kernel, so OSDSYS
+// boots as it does after a normal reset.
+//
+// Entered from _ResetTrap (asm.S) in the game's thread, on ee_core's stack.
+#define CDVD_R_SCMD ((volatile u8 *)0xBF402016)
+#define CDVD_R_SDIN ((volatile u8 *)0xBF402017)
+#define CDVD_R_SDOUT ((volatile u8 *)0xBF402018)
+#define EE_D_CHCR(ch) (*(vu32 *)(ch))
+#define EE_D_CTRL     (*(vu32 *)0x1000e000)
+#define EE_D_STAT     (*(vu32 *)0x1000e010)
+#define EE_D_ENABLER  (*(vu32 *)0x1000f520)
+#define EE_D_ENABLEW  (*(vu32 *)0x1000f590)
+#define EE_GS_CSR     (*(vu64 *)0x12001000)
+void Reset_To_OSD(void)
+{
+    static const u32 dma_chcr[] = {0x10008000, 0x10009000, 0x1000a000, 0x1000b000, 0x1000b400, 0x1000d000, 0x1000d400};
+    u32 dmaEnableR, perf;
+    int i, self;
+
+    g_poff_armed = 0;
+    // Shows that the tap was seen, if the restart then fails
+    *GS_REG_BGCOLOR = COLOR_LBLUE;
+
+    // Stop the game's threads before anything that can reschedule
+    DIntr();
+    self = GetThreadId();
+    for (i = 1; i < 256; i++) {
+        if (i != self)
+            SuspendThread(i);
+    }
+    ChangeThreadPriority(self, 0);
+
+    // Restore the SIF syscalls first: the hooks may still be waiting for the
+    // game to finish an IOP reset, and would stop on our own calls
+    set_reg_hook = 0;
+    get_reg_hook = 0;
+    SetSyscall(__NR_SifSetDma, Old_SifSetDma);
+    SetSyscall(__NR_SifSetReg, Old_SifSetReg);
+    SetSyscall(__NR_SifGetReg, Old_SifGetReg);
+
+    // Stop all DMA transfers except SIF0, SIF1 and SIF2 (channels 5, 6, 7)
+    asm volatile("sync.l\n");
+    dmaEnableR = EE_D_ENABLER;
+    EE_D_ENABLEW = dmaEnableR | 0x10000;
+    (void)EE_D_CTRL;
+    (void)EE_D_STAT;
+    for (i = 0; i < (int)(sizeof(dma_chcr) / sizeof(dma_chcr[0])); i++)
+        EE_D_CHCR(dma_chcr[i]) = 0;
+    EE_D_ENABLEW = dmaEnableR;
+    asm volatile("sync.l\n");
+
+    // Reset the GS and the EE peripherals
+    EE_GS_CSR = 0x100;
+    asm volatile("sync.l\n");
+    while (EE_GS_CSR & 0x100) {}
+    ResetEE(0x7F);
+    EIntr();
+
+    // Reboot the IOP without our modules
+    SifInitRpc(0);
+    while (!Reset_Iop("", 0)) {}
+
+    if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0))
+        DisableGSM();
+    if (eec.CheatList != NULL)
+        DisableCheats();
+
+    // Restore the kernel code the loader patched (see ee/loader/src/patch.c)
+    DIntr();
+    ee_kmode_enter();
+    if (eec.EELoadPatch != NULL) {
+        vu32 *p = (vu32 *)eec.EELoadPatch;
+        p[1] = 0x0240302D; /* daddu    a2, s2, zero */
+        p[2] = 0x8FA50014; /* lw       a1, 0x0014(sp) */
+        p[3] = 0x8C67000C; /* lw       a3, 0x000C(v1) */
+    }
+    if (eec.UserMemPatch != NULL) {
+        vu32 *p = (vu32 *)eec.UserMemPatch;
+        p[0] = 0x3c040008; /* lui      a0, 0x0008 */
+        p[2] = 0x34842000; /* ori      a0, a0, 0x2000 */
+    }
+    ee_kmode_exit();
+    EIntr();
+    FlushCache(WRITEBACK_DCACHE);
+    FlushCache(INVALIDATE_ICACHE);
+
+    // Stop an active performance counter
+    perf = GetCop0(25);
+    if (perf & 0x80000000) {
+        __asm__ __volatile__(
+            " mfc0  $3, $25;"
+            " lui   $2, 0x8000;"
+            " or    $3, $3, $2;"
+            " xor   $3, $3, $2;"
+            " mtc0  $3, $25;"
+            " sync.p;");
+    }
+
+    while (!SifIopSync()) {}
+
+    // Cancel the pending power-off (sceCdCancelPOffRdy: S-command 0x1B, no
+    // parameters, one status byte). Done now that our cdvdman is gone and the
+    // rebooted IOP is idle, so the command can't run into one of the IOP's.
+    // Same register sequence as cdvdman_writeSCmd, with bounded waits
+    ee_kmode_enter();
+    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
+    for (i = 0; (i < 0x100) && !(*CDVD_R_SDIN & 0x40); i++)
+        (void)*CDVD_R_SDOUT;
+    *CDVD_R_SCMD = 0x1B;
+    (void)*CDVD_R_SCMD;
+    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
+    for (i = 0; (i < 0x100) && !(*CDVD_R_SDIN & 0x40); i++)
+        (void)*CDVD_R_SDOUT;
+    ee_kmode_exit();
+
+    SifInitRpc(0);
+    SifExitRpc();
+
+    // Boot OSDSYS as after a reset. Exit() would ask for the browser
+    _ExecOSD(0, NULL);
+    for (;;) {}
 }
 
 //---------------------------------------------------------------------------
@@ -466,4 +604,7 @@ void Install_Kernel_Hooks(void)
 
     Old_SifGetReg = GetSyscallHandler(__NR_SifGetReg);
     SetSyscall(__NR_SifGetReg, &Hook_SifGetReg);
+
+    // Record the stack pointer Hook_SifSetDma sees for a call from a thread
+    SifSetDma(NULL, 0);
 }
