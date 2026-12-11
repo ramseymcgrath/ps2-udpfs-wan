@@ -1,4 +1,5 @@
 #include "cheats.h"
+#include "vmc.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "dprintf.h"
@@ -1081,13 +1082,9 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
   return res;
 }
 
-// Displays Game ID and launches the title
-void uiLaunchTitle(Target *target, ArgumentList *arguments) {
-  // Initialize arugments if not set
-  if (arguments == NULL) {
-    arguments = loadLaunchArgumentLists(target);
-  }
-
+// Draws the launch card for target. status, when set, replaces the title's path
+static Target *launchingTarget;
+static void drawLaunchCard(Target *target, const char *status) {
   drawBackground();
 
   // Draw a card with the title and its path
@@ -1100,12 +1097,42 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
   drawTextWindow(cardX1, cardY1 + lh / 2, cardX2, 0, 0, TextAccentColor, ALIGN_HCENTER, "Launching");
   snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
   drawTextWindow(cardX1 + 10, cardY1 + 2 * lh, cardX2 - 10, 0, 0, TextBrightColor, ALIGN_HCENTER, lineBuffer);
-  drawTextWindow(cardX1 + 10, cardY2 - 3 * lh / 2, cardX2 - 10, 0, 0, HeaderTextColor, ALIGN_HCENTER, target->fullPath);
+  drawTextWindow(cardX1 + 10, cardY2 - 3 * lh / 2, cardX2 - 10, 0, 0, status ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER,
+                 status ? status : target->fullPath);
   drawGameID(target->id);
 
   gsKit_queue_exec(gsGlobal);
   gsKit_finish();
   gsKit_sync_flip(gsGlobal);
+}
+
+// Shows the progress of a new memory card's first copy, in 5% steps
+static void vmcProgress(size_t done, size_t total) {
+  static int lastStep = -1;
+  int step = total ? (int)((uint64_t)done * 20 / total) : 0;
+  if (done == 0)
+    lastStep = -1;
+  if (step == lastStep)
+    return;
+  lastStep = step;
+  char status[64];
+  snprintf(status, sizeof(status), "Creating this game's memory card... %d%%", step * 5);
+  drawLaunchCard(launchingTarget, status);
+}
+
+// Displays Game ID and launches the title
+void uiLaunchTitle(Target *target, ArgumentList *arguments) {
+  // Initialize arugments if not set
+  if (arguments == NULL) {
+    arguments = loadLaunchArgumentLists(target);
+  }
+
+  drawLaunchCard(target, NULL);
+
+  // Point mc0 at the title's own card, making it on first launch
+  launchingTarget = target;
+  prepareVMCArguments(target, arguments, vmcProgress);
+  drawLaunchCard(target, NULL);
 
   // Cleanup the UI and launch title
   closePad();

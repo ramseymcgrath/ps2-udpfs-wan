@@ -19,6 +19,7 @@ set(SOURCES
     src/target.c
     src/forwarder.c
     src/cheats.c
+    src/vmc.c
 
     # UI
     src/ui/gui.c
