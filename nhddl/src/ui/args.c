@@ -20,6 +20,12 @@ ActionType gsmInput(NeutrinoArgument *arg, int input);
 void gsmMarshal(NeutrinoArgument *arg, ArgumentList *list);
 void gsmParse(NeutrinoArgument *arg, ArgumentList *list);
 
+// Cheats entry: shows what's on and opens the cheat list
+int cheatsDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int maxWidth, int maxHeight);
+ActionType cheatsInput(NeutrinoArgument *arg, int input);
+void cheatsMarshal(NeutrinoArgument *arg, ArgumentList *list);
+void cheatsParse(NeutrinoArgument *arg, ArgumentList *list);
+
 // Generic handlers
 //
 // A simple one-value toggle
@@ -29,6 +35,14 @@ void toggleMarshal(NeutrinoArgument *arg, ArgumentList *list);
 void toggleParse(NeutrinoArgument *arg, ArgumentList *list);
 
 NeutrinoArgument uiArguments[] = {
+    {.name = "Cheats",
+     .arg = "cheats",
+     .activeElementIdx = 0,
+     .state = 0,
+     .draw = cheatsDraw,
+     .handleInput = cheatsInput,
+     .parse = cheatsParse,
+     .marshal = cheatsMarshal},
     {.name = "Compatibility modes",
      .arg = "gc",
      .activeElementIdx = 0,
@@ -427,6 +441,56 @@ fail:
 //
 // Generic toggle
 //
+//
+// Cheats
+//
+// state: 0 when the title has no cheat setting yet (widescreen patches are
+// on by default), 255 when cheats are off, otherwise the number chosen
+#define CHEATS_OFF 255
+int cheatsDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int maxWidth, int maxHeight) {
+  char line[64];
+  if (arg->state == 0)
+    snprintf(line, sizeof(line), "Cheats: default (widescreen if there is a patch)");
+  else if (arg->state == CHEATS_OFF)
+    snprintf(line, sizeof(line), "Cheats: off");
+  else
+    snprintf(line, sizeof(line), "Cheats: %d on", arg->state);
+  y = drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, ((isActive) ? ColorSelected : FontMainColor), line);
+  if (isActive)
+    y = drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, HeaderTextColor, "Press X to choose");
+  return y;
+}
+
+ActionType cheatsInput(NeutrinoArgument *arg, int input) {
+  if (input & (PAD_CROSS | PAD_CIRCLE))
+    return ACTION_OPEN_CHEATS;
+  else if (input & PAD_UP)
+    return ACTION_PREV_ARGUMENT;
+  else if (input & PAD_DOWN)
+    return ACTION_NEXT_ARGUMENT;
+  return ACTION_NONE;
+}
+
+// The cheat list stores its own argument
+void cheatsMarshal(NeutrinoArgument *arg, ArgumentList *list) {}
+
+void cheatsParse(NeutrinoArgument *arg, ArgumentList *list) {
+  Argument *larg = getArgument(list, arg->arg);
+  if (!larg) {
+    arg->state = 0;
+    return;
+  }
+  if (larg->isDisabled || !larg->value || !larg->value[0]) {
+    arg->state = CHEATS_OFF;
+    return;
+  }
+  int count = 1;
+  for (const char *p = larg->value; *p; p++)
+    if (*p == '|')
+      count++;
+  arg->state = (count < CHEATS_OFF) ? count : CHEATS_OFF - 1;
+}
+
 int toggleDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int maxWidth, int maxHeight) {
   // Draw argument
   if (arg->state)

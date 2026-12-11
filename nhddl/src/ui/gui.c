@@ -776,6 +776,12 @@ int uiTitleOptionsLoop(Target *target) {
         if (activeArgumentIdx > 0)
           activeArgumentIdx--;
         break;
+      case ACTION_OPEN_CHEATS:
+        if ((res = uiCheatListLoop(target, titleArguments)))
+          goto exit;
+        for (i = 0; i < uiArgumentsTotal; i++)
+          uiArguments[i].parse(&uiArguments[i], titleArguments);
+        break;
       default:
       }
     }
@@ -885,7 +891,8 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
 static void storeCheatSelection(CheatList *cheats, ArgumentList *titleArguments) {
   char *selection = getCheatSelection(cheats);
   Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
-  if (!arg && !selection)
+  // With nothing chosen, still save "off" if defaults would turn cheats on
+  if (!arg && !selection && !hasDefaultCheats(cheats))
     return;
   if (!arg)
     arg = insertArgument(titleArguments, CHEAT_ARGUMENT, "");
@@ -902,7 +909,9 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
   int loaded = !loadCheats(&cheats, target);
   if (loaded) {
     Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
-    if (arg && !arg->isDisabled)
+    if (!arg)
+      applyDefaultCheats(&cheats);
+    else if (!arg->isDisabled)
       applyCheatSelection(&cheats, arg->value);
   }
 
