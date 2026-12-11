@@ -75,6 +75,23 @@ int assembleArgv(ArgumentList *arguments, char **argv[]) {
   return argCount;
 }
 
+// Writes the arguments passed to Neutrino to nhddl/launch-args.txt on the
+// title's device, with the udpfs key hidden, so a launch that goes wrong can
+// be checked from the server
+static void writeLaunchArguments(Target *target, int argc, char **argv) {
+  if (!target->device || !target->device->mountpoint)
+    return;
+  char path[PATH_MAX];
+  buildConfigFilePath(path, target->device->mountpoint, "/launch-args.txt");
+  FILE *f = fopen(path, "w");
+  if (!f)
+    return;
+  fprintf(f, "%s (%s)\n", target->name, target->id);
+  for (int i = 0; i < argc; i++)
+    fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
+  fclose(f);
+}
+
 // Launches target, passing arguments to Neutrino.
 // Expects arguments to be initialized
 void launchTitle(Target *target, ArgumentList *arguments) {
@@ -152,6 +169,8 @@ void launchTitle(Target *target, ArgumentList *arguments) {
   // Assemble argv
   char **argv = malloc(((arguments->total) + 1) * sizeof(char *));
   int argCount = assembleArgv(arguments, &argv);
+
+  writeLaunchArguments(target, argCount, argv);
 
   DPRINTF("Launching %s (%s) with arguments:\n", target->name, target->id);
   for (int i = 0; i < argCount; i++) {
