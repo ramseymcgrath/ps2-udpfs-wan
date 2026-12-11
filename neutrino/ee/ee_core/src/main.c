@@ -45,6 +45,7 @@ int main(int argc, char **argv)
 
     isInit = 1;
     callcount++;
+    g_poff_armed = 0;
 
     //if (callcount == 1) {
         // 1st time the ee_core is started (from neutrino)
@@ -126,6 +127,7 @@ int main(int argc, char **argv)
             FlushCache(INVALIDATE_ICACHE);
 
             services_exit();
+            g_poff_armed = 1;
             CleanExecPS2((void *)elf.epc, (void *)elf.gp, argc, argv);
         }
 
