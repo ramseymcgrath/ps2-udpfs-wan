@@ -111,7 +111,7 @@ static void print_iop_args(int arg_len, const char *args)
 
 //---------------------------------------------------------------------------
 // Reset IOP. This function replaces SifIopReset from the PS2SDK
-static int Reset_Iop(const char *arg, int mode)
+static int Reset_Iop(const char *arg, int mode, int stop_sif0)
 {
     static SifCmdResetData_t reset_pkt __attribute__((aligned(64)));
     struct t_SifDmaTransfer dmat;
@@ -119,7 +119,11 @@ static int Reset_Iop(const char *arg, int mode)
 
     _iop_reboot_count++; // increment reboot counter to allow RPC clients to detect unbinding!
 
-    SifStopDma();
+    // Stopping SIF0 while a game still has IOP->EE transfers in flight leaves
+    // SIF0 unusable after the reboot (OPL ee_core/src/iopmgr.c Reset_Iop), so
+    // the RESET restart leaves it running
+    if (stop_sif0)
+        SifStopDma();
 
     for (arglen = 0; arg[arglen] != '\0'; arglen++)
         reset_pkt.arg[arglen] = arg[arglen];
@@ -349,7 +353,7 @@ void New_Reset_Iop2(const char *arg, int arglen, int eeload)
         // Reboot the IOP to base state
         DPRINTF("%s: reboot1: IOP to base state\n", __FUNCTION__);
         SifInitRpc(0);
-        while (!Reset_Iop("", 0)) {}
+        while (!Reset_Iop("", 0, 1)) {}
         while (!SifIopSync()) {}
         services_start();
         sbv_patch_enable_lmb();
@@ -440,8 +444,8 @@ void Reset_To_OSD(void)
     // The border color shows how far the restart got if it hangs:
     // red = cancelling the power-off, light blue = stopping the game,
     // magenta = starting SIF, yellow = IOP reset request, green = restoring
-    // the kernel, white = waiting for the IOP, blue = dropping our SIF
-    // handler, black = ExecOSD
+    // the kernel, white = waiting for the IOP, blue = reconnecting
+    // to the rebooted IOP, black = ExecOSD
     *GS_REG_BGCOLOR = COLOR_RED;
 
     // Cancel the power-off and clear its latched flag before the IOP reboots.
@@ -498,7 +502,7 @@ void Reset_To_OSD(void)
     *GS_REG_BGCOLOR = COLOR_MAGENTA;
     SifInitRpc(0);
     *GS_REG_BGCOLOR = COLOR_YELLOW;
-    while (!Reset_Iop("", 0)) {}
+    while (!Reset_Iop("", 0, 0)) {}
     *GS_REG_BGCOLOR = COLOR_GREEN;
 
     if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0))
@@ -540,10 +544,11 @@ void Reset_To_OSD(void)
     *GS_REG_BGCOLOR = COLOR_WHITE;
     while (!SifIopSync()) {}
 
-    // Drop our SIF0 handler. No SifInitRpc() here: after the reboot it waits
-    // for the IOP's RPC init and never returned on hardware, and nothing
-    // below needs RPC. EELOAD sets SIF up again for OSDSYS
+    // Reconnect to the rebooted IOP, as OPL's IGR does, then drop our SIF0
+    // handler. EELOAD sets SIF up again for OSDSYS. If this hangs, so would
+    // EELOAD
     *GS_REG_BGCOLOR = COLOR_BLUE;
+    SifInitRpc(0);
     SifExitRpc();
     *GS_REG_BGCOLOR = COLOR_BLACK;
 
