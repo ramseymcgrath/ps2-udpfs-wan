@@ -240,12 +240,25 @@ int loadCoverArt(struct DeviceMapEntry *device, char *titleID) {
   if (device->metadev) { // Fallback to metadata device
     device = device->metadev;
   }
-  // Reuse line buffer for building texture path
-  // Append cover art path to the mountpoint
-  snprintf(lineBuffer, 255, "%s%s/%s_COV.png", device->mountpoint, artPath, titleID);
-  // Upload new texture
   gsKit_TexManager_invalidate(gsGlobal, coverTexture);
-  if (gsKit_texture_png(gsGlobal, coverTexture, lineBuffer)) {
+  int res = -1;
+  // UDPFS titles: try the copy ps2sync caches in the HDD's ART folder first,
+  // then fall back to the server
+  if (device->mode == MODE_UDPFS) {
+    for (int i = 0; (res != 0) && (i < MAX_DEVICES); i++) {
+      if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint) {
+        snprintf(lineBuffer, 255, "%s%s/%s_COV.png", deviceModeMap[i].mountpoint, artPath, titleID);
+        res = gsKit_texture_png(gsGlobal, coverTexture, lineBuffer);
+      }
+    }
+  }
+  if (res != 0) {
+    // Reuse line buffer for building texture path
+    // Append cover art path to the mountpoint
+    snprintf(lineBuffer, 255, "%s%s/%s_COV.png", device->mountpoint, artPath, titleID);
+    res = gsKit_texture_png(gsGlobal, coverTexture, lineBuffer);
+  }
+  if (res != 0) {
     return -1;
   }
   gsKit_TexManager_bind(gsGlobal, coverTexture);

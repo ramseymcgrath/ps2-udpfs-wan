@@ -94,4 +94,14 @@ int sync_recover(const sync_cfg_t *cfg);
  */
 int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res);
 
+/* Cover art cache. index_path holds lines "<sha256 hex> <file name>" (it
+ * should be a file the manifest already verified). Every listed file that
+ * dst_dir does not have yet is fetched from src_dir, checked against its
+ * sha256 and written through a temp file. Existing files are trusted by
+ * name, so nothing is re-read or hashed on later runs. Progress phase 2.
+ * res: ok = copied, skip = already there, would = dry run, fail = bad.
+ * 0 = ok or no index, -1 = some failed. */
+int sync_covers(const sync_cfg_t *cfg, const char *index_path, const char *src_dir, const char *dst_dir,
+                sync_result_t *res);
+
 #endif

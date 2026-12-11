@@ -317,6 +317,57 @@ static void test_sync_progress(void)
     g_cfg.progress = NULL;
 }
 
+static void cover_line(char *idx, const char *data, const char *name)
+{
+    uint8_t h[32];
+    char hx[65], line[160];
+    sha256(data, strlen(data), h);
+    sha256_hex(h, hx);
+    snprintf(line, sizeof(line), "%s %s\n", hx, name);
+    strcat(idx, line);
+}
+
+static void test_sync_covers(void)
+{
+    char idx[1024] = "# covers\n";
+    sync_result_t r;
+    ff_node_t *n;
+
+    setup(0);
+    /* no index published: nothing to do */
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == 0 && r.ok == 0);
+
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_202.65_COV.png", "AAA", 3);
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_207.51_COV.png", "BBB", 3);
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_212.82_COV.png", "CCC", 3);
+    fakefs_put(&g_fs, "mass0:/ART/SLUS_207.51_COV.png", "old", 3); /* already cached */
+    cover_line(idx, "AAA", "SLUS_202.65_COV.png");
+    cover_line(idx, "BBB", "SLUS_207.51_COV.png");
+    cover_line(idx, "XXX", "SLUS_212.82_COV.png"); /* server copy does not match */
+    cover_line(idx, "AAA", "../neutrino/nhddl-v2.elf"); /* must never be written */
+    fakefs_put(&g_fs, "mass0:/neutrino/covers.idx", idx, (uint32_t)strlen(idx));
+
+    /* dry run: counts only */
+    g_cfg.dry_run = 1;
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
+    CHECK(r.would == 2 && r.skip == 1 && r.fail == 1 && !exists("mass0:/ART/SLUS_202.65_COV.png"));
+    g_cfg.dry_run = 0;
+
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
+    CHECK(r.ok == 1 && r.skip == 1 && r.fail == 2);
+    n = fakefs_get(&g_fs, "mass0:/ART/SLUS_202.65_COV.png");
+    CHECK(n && n->len == 3 && memcmp(n->data, "AAA", 3) == 0);
+    CHECK(!exists("mass0:/ART/SLUS_212.82_COV.png") && count_tmp() == 0);
+    CHECK(dst_is("nhddl-v2.elf", "") == 0 && !exists("mass0:/neutrino/nhddl-v2.elf"));
+    n = fakefs_get(&g_fs, "mass0:/ART/SLUS_207.51_COV.png");
+    CHECK(n && memcmp(n->data, "old", 3) == 0); /* trusted by name, left alone */
+
+    /* next run: the copied one is skipped without a fetch */
+    fakefs_put(&g_fs, "udpfs:/ART/SLUS_202.65_COV.png", "ZZZ", 3);
+    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
+    CHECK(r.ok == 0 && r.skip == 2 && r.fail == 2);
+}
+
 static void test_sync_fresh_drive(void)
 {
     sync_result_t r;
@@ -822,6 +873,7 @@ int main(int argc, char **argv)
     test_sync_full();
     test_sync_fresh_drive();
     test_sync_progress();
+    test_sync_covers();
     test_sync_dry();
     test_sync_failures();
     test_hmac();
