@@ -440,7 +440,7 @@ void Reset_To_OSD(void)
     // The border color shows how far the restart got if it hangs:
     // light blue = stopping the game, magenta = starting SIF, yellow = IOP
     // reset request, green = restoring the kernel, white = waiting for the
-    // IOP, red = cancelling the power-off, blue = SIF after reboot,
+    // IOP, red = cancelling the power-off, blue = dropping our SIF handler,
     // black = ExecOSD
     *GS_REG_BGCOLOR = COLOR_LBLUE;
 
@@ -541,8 +541,10 @@ void Reset_To_OSD(void)
         (void)*CDVD_R_SDOUT;
     ee_kmode_exit();
 
+    // Drop our SIF0 handler. No SifInitRpc() here: after the reboot it waits
+    // for the IOP's RPC init and never returned on hardware, and nothing
+    // below needs RPC. EELOAD sets SIF up again for OSDSYS
     *GS_REG_BGCOLOR = COLOR_BLUE;
-    SifInitRpc(0);
     SifExitRpc();
     *GS_REG_BGCOLOR = COLOR_BLACK;
 
