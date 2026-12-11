@@ -55,4 +55,11 @@ int udpfsGetDHCPAddress(char *addr);
 // Returns 0 for a DHCP lease, 1 for a static address, negative on error.
 int udpfsGetAddressSpec(char *spec);
 
+// Live link numbers from udpfs_ioman. Counters wrap: take deltas
+typedef struct {
+  uint32_t connected, srtt_ms, retx, rd_bytes, rd_us;
+} udpfsLinkStats;
+// Returns 0, or the devctl error (e.g. with an older udpfs_ioman)
+int udpfsGetLinkStats(udpfsLinkStats *stats);
+
 #endif

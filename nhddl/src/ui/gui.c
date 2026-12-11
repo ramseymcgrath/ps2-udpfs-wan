@@ -79,6 +79,41 @@ static const uint64_t TitleColor = GS_SETREG_RGBA(0x68, 0x6C, 0x74, 0x80);
 // Empty when UDPFS is not in use or its module does not answer.
 static char netServer[64];
 static char netPS2Address[16];
+// Round trip and read speed to the UDPFS server, refreshed by updateNetSpeed
+static char netSpeed[32];
+
+// Reads udpfs_ioman's counters. Speed is bytes over the time spent reading
+// them, so idle time doesn't count; it holds the last value until at least
+// 32 KB more has been read
+static void updateNetSpeed() {
+  static udpfsLinkStats last;
+  static int haveLast;
+  static char speed[16];
+  udpfsLinkStats now;
+  if (!netServer[0] || udpfsGetLinkStats(&now)) {
+    netSpeed[0] = '\0';
+    return;
+  }
+  if (haveLast) {
+    uint32_t bytes = now.rd_bytes - last.rd_bytes, us = now.rd_us - last.rd_us;
+    if (bytes < 32 * 1024 || !us)
+      goto show; // keep the previous sample until there is enough new data
+    uint32_t kbps = (uint32_t)(((uint64_t)bytes * 1000000u / us) / 1024u);
+    if (kbps >= 1024)
+      snprintf(speed, sizeof(speed), "%lu.%lu MB/s", (unsigned long)(kbps / 1024), (unsigned long)(kbps % 1024 * 10 / 1024));
+    else
+      snprintf(speed, sizeof(speed), "%lu KB/s", (unsigned long)kbps);
+  }
+  last = now;
+  haveLast = 1;
+show:
+  if (!now.connected)
+    snprintf(netSpeed, sizeof(netSpeed), "Reconnecting");
+  else if (speed[0])
+    snprintf(netSpeed, sizeof(netSpeed), "%lu ms  %s", (unsigned long)now.srtt_ms, speed);
+  else
+    snprintf(netSpeed, sizeof(netSpeed), "%lu ms", (unsigned long)now.srtt_ms);
+}
 
 static void initNetStatus() {
   char spec[UDPFS_LEASE_SPEC_LEN];
@@ -420,6 +455,8 @@ int uiLoop(TargetList *titles) {
   // Load cover art
   isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
   initNetStatus();
+  updateNetSpeed();
+  int netFrame = 0;
 
   // Main UI loop
   int frameCount = 0;
@@ -428,6 +465,12 @@ int uiLoop(TargetList *titles) {
   while (1) {
     drawBackground();
     gsKit_TexManager_nextFrame(gsGlobal);
+
+    // Network numbers twice a second: a devctl, no network traffic
+    if (++netFrame >= 30) {
+      netFrame = 0;
+      updateNetSpeed();
+    }
 
     // Reload target if index has changed. The old cover is dropped right
     // away and the new one loads after the selection settles
@@ -643,8 +686,10 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
       infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextAccentColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
       if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
         snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
-        drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+        infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
       }
+      if ((curTitle->device->mode == MODE_UDPFS) && netSpeed[0])
+        drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
     }
 
     // Draw title name

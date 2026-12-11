@@ -42,4 +42,17 @@ typedef struct
  * min(buflen, sizeof(ms_netcfg_t)) bytes are written */
 #define UDPFS_DEVCTL_GET_NETCFG 0x5501
 
+/* devctl on "udpfs:" (udpfs_ioman): live link numbers for a launcher's
+ * status line. buf = udpfs_live_stats_t; min(buflen, sizeof) bytes are
+ * written. Counters are free-running and wrap: take deltas */
+#define UDPFS_DEVCTL_GET_STATS 0x5502
+typedef struct
+{
+    uint32_t connected; /* 1 while a session is up */
+    uint32_t srtt_ms;   /* smoothed round-trip time */
+    uint32_t retx;      /* retransmitted packets */
+    uint32_t rd_bytes;  /* bytes returned by read() */
+    uint32_t rd_us;     /* microseconds spent inside read() */
+} udpfs_live_stats_t;
+
 #endif
