@@ -73,6 +73,9 @@ void closeFont() {
 
 // Fills the screen with the background gradient
 void drawBackground() {
+  // gsKit_clear also resets the Z buffer. Without it, the cover art and logo
+  // (drawn at a higher Z) keep winning the depth test and never get painted over.
+  gsKit_clear(gsGlobal, BGBottomColor);
   gsKit_prim_quad_gouraud(gsGlobal, 0, 0, gsGlobal->Width, 0, 0, gsGlobal->Height, gsGlobal->Width, gsGlobal->Height, 0, BGTopColor, BGTopColor,
                           BGBottomColor, BGBottomColor);
 }
