@@ -8,6 +8,7 @@ services:
     ports:
       - "62976:62976/udp"   # discovery (LAN broadcast). Broadcast needs network_mode: host
       - "62977:62977/udp"   # data, and HELLOs from the internet: forward this one
+      # - "127.0.0.1:8080:8080/tcp"   # admin web UI, from this machine only (needs HTTP_ADDR below)
     environment:
       FSROOT: /share
       PROTO: "2"
@@ -15,6 +16,8 @@ services:
       WRITABLE: "VMC,nhddl"   # the rest of the share is read-only
       # MAX_DEVICES: "4"            # the shared (*) key works for the first 4 consoles only
       # DEVICES_FILE: /state/devices   # where they are remembered (mount ./state:/state, writable by uid 1000)
+      # HTTP_ADDR: "0.0.0.0:8080"      # admin web UI; inside a container it must listen on all interfaces,
+      # HTTP_TOKEN: "<udpfsd -genkey>" # so it needs a token (at least 16 characters)
     volumes:
       - /path/to/games:/share
       - ./keys:/keys:ro       # ./keys/devices, see keys.example
