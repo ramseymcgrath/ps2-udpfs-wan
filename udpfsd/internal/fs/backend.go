@@ -44,6 +44,8 @@ type Backend struct {
 	// writable, when not nil, lists the host directories under fsRoot that
 	// may be changed; everything else under fsRoot is read-only.
 	writable []string
+	// vmcHistory is how many versions of each VMC card to keep (0 = off)
+	vmcHistory int
 }
 
 type BackendOptFunc func(s *Backend)
