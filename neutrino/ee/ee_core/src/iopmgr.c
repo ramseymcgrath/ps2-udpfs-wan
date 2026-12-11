@@ -442,11 +442,7 @@ void Reset_To_OSD(void)
     int i, self;
 
     g_poff_armed = 0;
-    // The border color shows how far the restart got if it hangs:
-    // light blue = stopping the game, magenta = starting SIF, yellow = IOP
-    // reset request, green = restoring the kernel, white = waiting for the
-    // IOP, red = cancelling the power-off, blue = reconnecting to the
-    // rebooted IOP, black = ExecOSD
+    // A light blue border shows the tap was seen, until OSDSYS takes over
     *GS_REG_BGCOLOR = COLOR_LBLUE;
 
     // Stop the game's threads before anything that can reschedule
@@ -485,11 +481,8 @@ void Reset_To_OSD(void)
     EIntr();
 
     // Reboot the IOP without our modules
-    *GS_REG_BGCOLOR = COLOR_MAGENTA;
     SifInitRpc(0);
-    *GS_REG_BGCOLOR = COLOR_YELLOW;
     while (!Reset_Iop("", 0, 0)) {}
-    *GS_REG_BGCOLOR = COLOR_GREEN;
 
     if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0))
         DisableGSM();
@@ -527,9 +520,7 @@ void Reset_To_OSD(void)
             " sync.p;");
     }
 
-    *GS_REG_BGCOLOR = COLOR_WHITE;
     while (!SifIopSync()) {}
-    *GS_REG_BGCOLOR = COLOR_RED;
 
     // Cancel the pending power-off (sceCdCancelPOffRdy: S-command 0x1B, no
     // parameters, one status byte). Done after the reboot so the command
@@ -552,10 +543,8 @@ void Reset_To_OSD(void)
     // Reconnect to the rebooted IOP, as OPL's IGR does, then drop our SIF0
     // handler. EELOAD sets SIF up again for OSDSYS. If this hangs, so would
     // EELOAD
-    *GS_REG_BGCOLOR = COLOR_BLUE;
     SifInitRpc(0);
     SifExitRpc();
-    *GS_REG_BGCOLOR = COLOR_BLACK;
 
     // Boot OSDSYS as after a reset. Exit() would ask for the browser
     _ExecOSD(0, NULL);
