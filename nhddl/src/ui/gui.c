@@ -241,37 +241,96 @@ int uiInit() {
   return 0;
 }
 
-// Invalidates currently loaded texture and loads a new one
-int loadCoverArt(struct DeviceMapEntry *device, char *titleID) {
+// Decoded covers stay in EE memory, so going back to a title never touches
+// the disk or the network again. A 140x200 cover is 84-112 KB, so the cache
+// tops out around 3.5 MB. Titles without a cover are cached too, so a miss
+// isn't fetched from the server again
+#define COVER_CACHE_SIZE 32
+typedef struct {
+  char id[16];
+  GSTEXTURE tex; // Mem and Clut belong to the cache
+  int missing;
+  unsigned int used; // 0 marks a free slot
+} CoverCacheEntry;
+static CoverCacheEntry coverCache[COVER_CACHE_SIZE];
+static unsigned int coverClock;
+
+static CoverCacheEntry *findCover(const char *titleID) {
+  for (int i = 0; i < COVER_CACHE_SIZE; i++)
+    if (coverCache[i].used && !strncmp(coverCache[i].id, titleID, sizeof(coverCache[i].id)))
+      return &coverCache[i];
+  return NULL;
+}
+
+static void freeCover(CoverCacheEntry *e) {
+  free(e->tex.Mem);
+  free(e->tex.Clut);
+  memset(e, 0, sizeof(*e));
+}
+
+static int readCoverPNG(GSTEXTURE *tex, const char *mountpoint, const char *titleID) {
+  memset(tex, 0, sizeof(*tex));
+  tex->Delayed = 1;
+  snprintf(lineBuffer, 255, "%s%s/%s_COV.png", mountpoint, artPath, titleID);
+  return gsKit_texture_png(gsGlobal, tex, lineBuffer);
+}
+
+// Returns the cache entry for a title, reading the cover if it isn't cached
+static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *titleID) {
+  CoverCacheEntry *e = findCover(titleID);
+  if (e) {
+    e->used = ++coverClock;
+    return e;
+  }
+  // Take a free slot or the least recently used one
+  e = &coverCache[0];
+  for (int i = 1; (i < COVER_CACHE_SIZE) && e->used; i++)
+    if (coverCache[i].used < e->used)
+      e = &coverCache[i];
+  freeCover(e);
+
   if (device->metadev) { // Fallback to metadata device
     device = device->metadev;
   }
-  gsKit_TexManager_invalidate(gsGlobal, coverTexture);
   int res = -1;
   // UDPFS titles: try the copy ps2sync caches in the HDD's ART folder first,
   // then fall back to the server
   if (device->mode == MODE_UDPFS) {
-    for (int i = 0; (res != 0) && (i < MAX_DEVICES); i++) {
-      if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint) {
-        snprintf(lineBuffer, 255, "%s%s/%s_COV.png", deviceModeMap[i].mountpoint, artPath, titleID);
-        res = gsKit_texture_png(gsGlobal, coverTexture, lineBuffer);
-      }
-    }
+    for (int i = 0; (res != 0) && (i < MAX_DEVICES); i++)
+      if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint)
+        res = readCoverPNG(&e->tex, deviceModeMap[i].mountpoint, titleID);
   }
+  if (res != 0)
+    res = readCoverPNG(&e->tex, device->mountpoint, titleID);
   if (res != 0) {
-    // Reuse line buffer for building texture path
-    // Append cover art path to the mountpoint
-    snprintf(lineBuffer, 255, "%s%s/%s_COV.png", device->mountpoint, artPath, titleID);
-    res = gsKit_texture_png(gsGlobal, coverTexture, lineBuffer);
+    memset(&e->tex, 0, sizeof(e->tex));
+    e->missing = 1;
   }
-  if (res != 0) {
+  strncpy(e->id, titleID, sizeof(e->id) - 1);
+  e->used = ++coverClock;
+  return e;
+}
+
+// Points the cover texture at a title's cover and uploads it
+int loadCoverArt(struct DeviceMapEntry *device, char *titleID) {
+  CoverCacheEntry *e = fetchCover(device, titleID);
+  gsKit_TexManager_invalidate(gsGlobal, coverTexture);
+  if (e->missing) {
+    coverTexture->Mem = NULL;
+    coverTexture->Clut = NULL;
     return -1;
   }
+  coverTexture->Width = e->tex.Width;
+  coverTexture->Height = e->tex.Height;
+  coverTexture->PSM = e->tex.PSM;
+  coverTexture->ClutPSM = e->tex.ClutPSM;
+  coverTexture->TBW = e->tex.TBW;
+  coverTexture->Mem = e->tex.Mem;
+  coverTexture->Clut = e->tex.Clut;
+  coverTexture->Filter = e->tex.Filter;
+  coverTexture->ClutStorageMode = e->tex.ClutStorageMode;
   coverFresh = 1;
   gsKit_TexManager_bind(gsGlobal, coverTexture);
-  // Free memory after the texture has been uploaded
-  free(coverTexture->Mem);
-  coverTexture->Mem = NULL;
   return 0;
 }
 
@@ -280,6 +339,9 @@ void closeUI() {
   gsKit_vram_clear(gsGlobal);
   closeFont();
   free(coverTexture);
+  coverTexture = NULL;
+  for (int i = 0; i < COVER_CACHE_SIZE; i++)
+    freeCover(&coverCache[i]);
   gsKit_deinit_global(gsGlobal);
 }
 
@@ -300,6 +362,7 @@ int uiLoop(TargetList *titles) {
 
   int isCoverUninitialized = 1;
   int coverSettle = 0;
+  int prefetched = 0;
   int selectedTitleIdx = 0;
   int maxTitlesPerPage = (gsGlobal->Height - (headerHeight + footerHeight)) / getFontLineHeight();
   Target *curTarget = titles->first;
@@ -343,13 +406,29 @@ int uiLoop(TargetList *titles) {
     // away and the new one loads after the selection settles
     if (curTarget->idx != selectedTitleIdx) {
       curTarget = getTargetByIdx(titles, selectedTitleIdx);
-      isCoverUninitialized = 1;
-      coverPending = 1;
-      coverSettle = COVER_SETTLE_FRAMES;
+      prefetched = 0;
+      if (findCover(curTarget->id)) {
+        // Cached: only an upload, no reason to wait
+        isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+        coverPending = 0;
+        coverSettle = 0;
+      } else {
+        isCoverUninitialized = 1;
+        coverPending = 1;
+        coverSettle = COVER_SETTLE_FRAMES;
+      }
     }
     if (coverSettle && !--coverSettle) {
       isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
       coverPending = 0;
+    } else if (!coverSettle && !input && (prefetched < 2) && (titles->total > 2)) {
+      // Nothing pressed and the cover is up: read the next and previous
+      // titles' covers, one per frame, so stepping to them is instant
+      int idx = (prefetched == 0) ? (selectedTitleIdx + 1) % titles->total : (selectedTitleIdx - 1 + titles->total) % titles->total;
+      Target *t = getTargetByIdx(titles, idx);
+      if (t)
+        fetchCover(t->device, t->id);
+      prefetched++;
     }
 
     // Draw title list
