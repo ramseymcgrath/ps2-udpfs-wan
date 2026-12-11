@@ -859,3 +859,23 @@ func TestSettleConfirmHonorsDialTimeout(t *testing.T) {
 		t.Fatal("dial hung past DialTimeout (settle confirm unbounded)")
 	}
 }
+
+func TestGetstatNow(t *testing.T) {
+	e := newEnv(t, Config{})
+	c := dial(t, e.srv.DiscoveryAddr().String(), 0x1004, udpfs2client.Options{})
+	hdr := []byte{byte(udpfs.MsgGetstatReq), 0, 0, 0}
+	before := time.Now().UTC().Add(-time.Second)
+	rh, _, err := c.Raw(hdr, append([]byte("/"+NowPath), 0, 0, 0, 0), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now().UTC().Add(time.Second)
+	if len(rh) < 48 || udpfs.MsgType(rh[0]) != udpfs.MsgGetstatReply || le.Uint32(rh[4:]) != 0 {
+		t.Fatalf("bad reply %x", rh)
+	}
+	m := rh[40:48]
+	got := time.Date(int(m[6])|int(m[7])<<8, time.Month(m[5]), int(m[4]), int(m[3]), int(m[2]), int(m[1]), 0, time.UTC)
+	if got.Before(before.Truncate(time.Second)) || got.After(after) {
+		t.Fatalf("now = %v, want between %v and %v", got, before, after)
+	}
+}
