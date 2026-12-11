@@ -360,6 +360,14 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
       return;
   }
 
+#ifndef NHDDL_APPLY_CHEATS
+  // Games hang on a black screen before Neutrino reaches the network when
+  // cheats are passed to it, so they are kept in the title settings but not
+  // applied until that is fixed. Build with -DNHDDL_APPLY_CHEATS to apply them
+  DPRINTF("WARN: cheats are turned off in this build\n");
+  return;
+#endif
+
   Argument *cfg = getArgument(arguments, "cfg");
   if (cfg && !cfg->isDisabled) {
     DPRINTF("WARN: cfg is already set, cheats are not applied\n");
