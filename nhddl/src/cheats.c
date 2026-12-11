@@ -315,7 +315,9 @@ int writeCheatConfig(CheatList *list, const char *path) {
   FILE *f = fopen(path, "wb");
   if (!f)
     return -EIO;
-  fputs("# Written by NHDDL at launch: the cheats chosen for this title\ncheats = [\n", f);
+  // Neutrino reads the list from the eecore table (loader config.c,
+  // load_config_eecore), like compat.toml's eecore.cheats
+  fputs("# Written by NHDDL at launch: the cheats chosen for this title\n[eecore]\ncheats = [\n", f);
   int written = 0, codes = 0, hooks = 0;
   static uint32_t pairs[CHEAT_MAX_CODES * 2];
   // Mastercodes first, then the chosen cheats, all within the engine limits
