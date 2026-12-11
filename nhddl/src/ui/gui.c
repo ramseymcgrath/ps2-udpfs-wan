@@ -73,6 +73,69 @@ static void initNetStatus() {
   strlcpy(netServer, LAUNCHER_OPTIONS.udpfsServer[0] ? LAUNCHER_OPTIONS.udpfsServer : "LAN server", sizeof(netServer));
 }
 
+//
+// Motion: drifting particles, a light sweep, the sliding selection bar
+// and the cover art easing in. Only the title list animates; it is
+// redrawn every frame anyway.
+//
+#define PARTICLE_COUNT 28
+static struct {
+  float x, y, speed;
+  uint8_t size, glow;
+} particles[PARTICLE_COUNT];
+static uint32_t rngState = 0x2468ACE1;
+static unsigned int animFrame;
+
+static uint32_t nextRandom() {
+  rngState = rngState * 1664525u + 1013904223u;
+  return rngState >> 8;
+}
+
+static void initParticles() {
+  for (int i = 0; i < PARTICLE_COUNT; i++) {
+    particles[i].x = nextRandom() % gsGlobal->Width;
+    particles[i].y = nextRandom() % gsGlobal->Height;
+    particles[i].size = 2 + nextRandom() % 4;
+    // Bigger ones are nearer: faster and brighter
+    particles[i].speed = 0.1f + particles[i].size * 0.12f;
+    particles[i].glow = 0x08 + particles[i].size * 4 + nextRandom() % 8;
+  }
+}
+
+// Triangle wave from 0 up to amplitude and back, over period frames
+static int pulse(int period, int amplitude) {
+  int t = animFrame % period;
+  int half = period / 2;
+  return ((t < half) ? t : period - t) * amplitude / half;
+}
+
+static void drawParticles(int move) {
+  for (int i = 0; i < PARTICLE_COUNT; i++) {
+    if (move) {
+      particles[i].y -= particles[i].speed;
+      if (particles[i].y < -particles[i].size) {
+        particles[i].y = gsGlobal->Height;
+        particles[i].x = nextRandom() % gsGlobal->Width;
+      }
+    }
+    float x = particles[i].x, y = particles[i].y;
+    drawRect(x, y, x + particles[i].size, y + particles[i].size, 0, GS_SETREG_RGBA(0x50, 0xB0, 0xFF, particles[i].glow));
+  }
+}
+
+// A wide, slanted band of light that crosses the screen every ~15 seconds
+static void drawLightSweep() {
+  const int width = 220, slant = 160;
+  int span = gsGlobal->Width + width + slant;
+  float x = (float)((animFrame * 3 / 4) % span) - width - slant;
+  uint64_t clear = GS_SETREG_RGBA(0x40, 0x90, 0xFF, 0x00);
+  uint64_t lit = GS_SETREG_RGBA(0x40, 0x90, 0xFF, 0x0C);
+  float h = gsGlobal->Height;
+  // Two quads: fade in to the middle, fade out after it
+  gsKit_prim_quad_gouraud(gsGlobal, x + slant, 0, x + slant + width / 2, 0, x, h, x + width / 2, h, 0, clear, lit, clear, lit);
+  gsKit_prim_quad_gouraud(gsGlobal, x + slant + width / 2, 0, x + slant + width, 0, x + width / 2, h, x + width, h, 0, lit, clear, lit, clear);
+}
+
 // Draws the header and footer bands: a dark strip with a thin accent line
 // facing the content. Lines are 2 pixels high so they hold still on
 // interlaced TVs.
@@ -153,6 +216,7 @@ int uiInit() {
   gsKit_set_test(gsGlobal, GS_ATEST_ON);
   gsKit_mode_switch(gsGlobal, GS_ONESHOT);
   gsKit_clear(gsGlobal, BGColor);
+  initParticles();
 
   // Initialize resources
   if (initGraphics()) {
@@ -355,7 +419,14 @@ void drawTitleListFooter(int baseX) {
 
 // Draws title list
 void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover) {
+  static float barY = -1;
+  static int lastPage = -1, lastSelected = -1, coverSlide;
   int curPage = selectedTitleIdx / maxTitlesPerPage;
+  int lh = getFontLineHeight();
+  animFrame++;
+
+  drawLightSweep();
+  drawParticles(1);
 
   // Draw header and footer
   int titleY = headerHeight;
@@ -369,7 +440,9 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   // UDPFS status: a green light and the server the titles come from
   if (netServer[0]) {
     int ledY = headerY + (getFontLineHeight() - 8) / 2;
-    drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, StatusOkColor);
+    int glow = pulse(120, 0x50);
+    drawRect(baseX - 3, ledY - 3, baseX + 11, ledY + 11, 0, GS_SETREG_RGBA(0x30, 0xD0, 0x60, 0x08 + glow / 4));
+    drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, GS_SETREG_RGBA(0x30, 0xA0 + glow, 0x60, 0x80));
     drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
   }
 
@@ -379,6 +452,33 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   Target *curTitle = titles->first;
 
   titleY += getFontLineHeight() / 2;
+
+  // Selection bar: slides to the selected title, fades out to the right,
+  // and its accent edge breathes
+  float targetY = titleY + (selectedTitleIdx - curPage * maxTitlesPerPage) * lh;
+  if ((barY < 0) || (curPage != lastPage))
+    barY = targetY;
+  else
+    barY += (targetY - barY) * 0.35f;
+  if ((barY - targetY < 0.5f) && (targetY - barY < 0.5f))
+    barY = targetY;
+  lastPage = curPage;
+  {
+    float x1 = baseX - 8, x2 = coverArtX1 - 16;
+    uint64_t left = GS_SETREG_RGBA(0x00, 0x60, 0x98, 0x70), right = GS_SETREG_RGBA(0x00, 0x60, 0x98, 0x08);
+    int edge = pulse(90, 0x40);
+    gsKit_prim_quad_gouraud(gsGlobal, x1, barY, x2, barY, x1, barY + lh, x2, barY + lh, 0, left, right, left, right);
+    drawRect(x1, barY, x1 + 3, barY + lh, 0, GS_SETREG_RGBA(0x00, 0x80 + edge, 0xB0 + edge, 0x80));
+  }
+
+  // Cover art eases in from the right when the selection changes
+  if (selectedTitleIdx != lastSelected)
+    coverSlide = 18;
+  else
+    coverSlide = coverSlide * 3 / 4;
+  lastSelected = selectedTitleIdx;
+  int cx1 = coverArtX1 + coverSlide, cx2 = coverArtX2 + coverSlide;
+
   while (curTitle != NULL) {
     // Do not display titles before the current page
     if (curTitle->idx < maxTitlesPerPage * curPage) {
@@ -398,10 +498,6 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
         snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
         drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
       }
-
-      // Selection bar with an accent edge behind the title name
-      drawRect(baseX - 8, titleY, coverArtX1 - 16, titleY + getFontLineHeight(), 0, SelectBarColor);
-      drawRect(baseX - 8, titleY, baseX - 5, titleY + getFontLineHeight(), 0, AccentColor);
     }
 
     // Draw title name
@@ -412,8 +508,8 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   }
 
   // Draw cover art shadow and frame
-  drawRect(coverArtX1 + 4, coverArtY1 + 6, coverArtX2 + 8, coverArtY2 + 10, 1, ShadowColor);
-  drawRect(coverArtX1 - 2, coverArtY1 - 2, coverArtX2 + 2, coverArtY2 + 2, 1, AccentDimColor);
+  drawRect(cx1 + 4, coverArtY1 + 6, cx2 + 8, coverArtY2 + 10, 1, ShadowColor);
+  drawRect(cx1 - 2, coverArtY1 - 2, cx2 + 2, coverArtY2 + 2, 1, AccentDimColor);
 
   // Draw cover art if it exists
   if (selectedTitleCover != NULL) {
@@ -421,12 +517,12 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Some PNGs require inverted alpha channel value to display properly
     // Since cover art has nothing to blend, we can bypass the issue altogether
     gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
-    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, coverArtX1, coverArtY1, 0.0f, 0.0f, coverArtX2, coverArtY2, selectedTitleCover->Width,
+    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, cx1, coverArtY1, 0.0f, 0.0f, cx2, coverArtY2, selectedTitleCover->Width,
                               selectedTitleCover->Height, 2, FontMainColor);
     gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
   } else {
-    gsKit_prim_sprite(gsGlobal, coverArtX1, coverArtY1, coverArtX2, coverArtY2, 1, BGColor);
-    drawTextWindow(coverArtX1, coverArtY1, coverArtX2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
+    gsKit_prim_sprite(gsGlobal, cx1, coverArtY1, cx2, coverArtY2, 1, BGColor);
+    drawTextWindow(cx1, coverArtY1, cx2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
   }
 }
 
@@ -770,6 +866,7 @@ void uiSplashThread() {
   gsKit_mode_switch(gsGlobal, GS_PERSISTENT);
   gsKit_TexManager_nextFrame(gsGlobal);
   drawBackground();
+  drawParticles(0);
   drawLogo((gsGlobal->Width - getLogoWidth()) / 2, gsGlobal->Height / 4, 2);
   drawTextWindow(0, (gsGlobal->Height / 4 + getLogoHeight() + 10), gsGlobal->Width, 0, 0, GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80), ALIGN_HCENTER,
                  GIT_VERSION);

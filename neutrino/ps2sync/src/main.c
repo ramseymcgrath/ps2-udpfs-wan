@@ -120,6 +120,66 @@ static void draw_header(const char *note)
     scr_printf("\n");
 }
 
+/* Big block-letter PS2SYNC with a cyan-to-blue gradient and a drop shadow,
+ * the version and what it does beside it, then a header-colored rule. */
+static void draw_logo(void)
+{
+    static const char font[6][5][5] = {
+        {"####", "#..#", "####", "#...", "#..."}, /* P */
+        {"####", "#...", "####", "...#", "####"}, /* S */
+        {"####", "...#", "####", "#...", "####"}, /* 2 */
+        {"#..#", "#..#", ".##.", ".##.", ".##."}, /* Y */
+        {"#..#", "##.#", "#.##", "#..#", "#..#"}, /* N */
+        {"####", "#...", "#...", "#...", "####"}, /* C */
+    };
+    static const char word[] = "PS2SYNC", glyphs[] = "PS2YNC";
+    static const u32 row_color[5] = {0xffe8a0, 0xffd070, 0xf0b040, 0xe09020, 0xc07010};
+    enum { W = 7 * 5 };
+    char bm[5][W];
+    char rev[40];
+    int r, x, c, i;
+
+    for (r = 0; r < 5; r++)
+        for (i = 0; word[i]; i++) {
+            const char *g = font[strchr(glyphs, word[i]) - glyphs][r];
+            for (c = 0; c < 5; c++)
+                bm[r][i * 5 + c] = c < 4 && g[c] == '#';
+        }
+    snprintf(rev, sizeof(rev), "ps2sync %s", PS2SYNC_REV);
+    for (r = 0; r < 5; r++) {
+        scr_printf("  ");
+        for (x = 0; x < W; x++) {
+            u32 col = C_BLACK;
+            if (bm[r][x])
+                col = row_color[r];
+            else if (r > 0 && x > 0 && bm[r - 1][x - 1])
+                col = 0x401808; /* shadow */
+            scr_setbgcolor(col);
+            scr_printf(" ");
+        }
+        scr_setbgcolor(C_BLACK);
+        scr_printf("   ");
+        switch (r) {
+        case 1:
+            scr_setfontcolor(0xffffff);
+            scr_printf("%.38s", rev);
+            break;
+        case 2:
+            scr_setfontcolor(C_DIM);
+            scr_printf("verified updates from udpfs");
+            break;
+        case 3:
+            scr_setfontcolor(C_DIM);
+            scr_printf("NEUTRINO-V2 -> HDD neutrino/");
+            break;
+        }
+        scr_setfontcolor(C_TEXT);
+        scr_printf("\n");
+    }
+    scr_band(0xffffff, C_HEADER, "", g_mode, 0);
+    scr_printf("\n");
+}
+
 static void draw_progress(void)
 {
     char buf[BAR_CELLS + 1];
@@ -553,7 +613,7 @@ int main(int argc, char *argv[])
 
     init_scr();
     scr_setCursor(0);
-    draw_header(NULL);
+    draw_logo();
     logf_("ps2sync %s - verified copy NEUTRINO-V2 -> HDD neutrino/\n", PS2SYNC_REV);
     logf_("Resetting IOP, loading embedded modules:\n");
     iop_reset();
@@ -673,7 +733,7 @@ int main(int argc, char *argv[])
     scr_clear();
     scr_setXY(0, 0);
     g_mode = dry ? "DRY RUN" : "SYNC";
-    draw_header(NULL);
+    draw_logo();
     cfg.progress = on_progress;
     logf_("ps2sync %s %s: %s -> %s\n", PS2SYNC_REV, dry ? "DRY RUN" : "SYNC", SRC_ROOT, dst_root);
     r = sync_run(&cfg, &m, &res);
