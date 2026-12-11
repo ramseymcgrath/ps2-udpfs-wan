@@ -116,14 +116,24 @@ static int copyCard(const char *src, const char *dst, vmcProgressFunc progress) 
   return 0;
 }
 
+// access() and stat() don't report files reliably on udpfs, so a file
+// exists when it opens
+static int fileExists(const char *path) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return 0;
+  close(fd);
+  return 1;
+}
+
 // A card is ready when it exists without a copy-in-progress marker
 static int cardReady(const char *path) {
   char part[PATH_MAX + 1];
-  if (access(path, F_OK))
+  if (!fileExists(path))
     return 0;
   if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
     return 1;
-  return access(part, F_OK) != 0;
+  return !fileExists(part);
 }
 
 void prepareVMCArguments(Target *target, ArgumentList *arguments, vmcProgressFunc progress) {
