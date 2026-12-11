@@ -40,6 +40,9 @@ typedef struct {
      * must carry a valid MANIFEST.sig (HMAC, hmac.h) or nothing is synced:
      * the files' sha256 sums then all come from the key holder. */
     const uint8_t *key;
+    /* Optional: called as sync_run checks files (phase 0) and swaps the
+     * changed ones in (phase 1), with done of total so far. */
+    void (*progress)(int phase, int done, int total);
 } sync_cfg_t;
 
 typedef struct {
@@ -90,5 +93,15 @@ int sync_recover(const sync_cfg_t *cfg);
  * res->ok counts files replaced, res->fail files that stopped the run.
  */
 int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res);
+
+/* Cover art cache. index_path holds lines "<sha256 hex> <file name>" (it
+ * should be a file the manifest already verified). Every listed file that
+ * dst_dir does not have yet is fetched from src_dir, checked against its
+ * sha256 and written through a temp file. Existing files are trusted by
+ * name, so nothing is re-read or hashed on later runs. Progress phase 2.
+ * res: ok = copied, skip = already there, would = dry run, fail = bad.
+ * 0 = ok or no index, -1 = some failed. */
+int sync_covers(const sync_cfg_t *cfg, const char *index_path, const char *src_dir, const char *dst_dir,
+                sync_result_t *res);
 
 #endif

@@ -1,0 +1,370 @@
+// Per-title cheats: reads CHEATS/<title ID>.cht (OPL text format) and turns the
+// chosen cheats into a config for Neutrino's built-in cheat engine
+#include "cheats.h"
+#include "devices/devices.h"
+#include "dprintf.h"
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHEAT_FILE_MAX (1024 * 1024)
+// The selection is saved as one line in the title config, which is written
+// and read through PATH_MAX buffers
+#define CHEAT_SELECTION_MAX 900
+
+static const char cheatsPath[] = "/CHEATS";
+
+static char *readFile(const char *path, int *size) {
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return NULL;
+  char *buf = malloc(CHEAT_FILE_MAX + 1);
+  if (!buf) {
+    fclose(f);
+    return NULL;
+  }
+  int n = fread(buf, 1, CHEAT_FILE_MAX, f);
+  fclose(f);
+  if (n <= 0) {
+    free(buf);
+    return NULL;
+  }
+  buf[n] = '\0';
+  *size = n;
+  return buf;
+}
+
+static int isHex8(const char *s) {
+  for (int i = 0; i < 8; i++)
+    if (!isxdigit((int)s[i]))
+      return 0;
+  return 1;
+}
+
+// Case-insensitive substring search
+static int containsWord(const char *s, const char *word) {
+  size_t n = strlen(word);
+  for (; *s; s++)
+    if (!strncasecmp(s, word, n))
+      return 1;
+  return 0;
+}
+
+static int isMasterName(const char *name) {
+  return containsWord(name, "mastercode") || containsWord(name, "master code") || containsWord(name, "enable code") ||
+         containsWord(name, "must be on");
+}
+
+// Names go into a '|'-separated list in a file where '#' starts a comment
+static char *cleanName(const char *s) {
+  char *name = strdup(s);
+  char *w = name;
+  for (const char *r = s; *r; r++)
+    if ((*r != '|') && (*r != '#'))
+      *w++ = *r;
+  *w = '\0';
+  return name;
+}
+
+static int parseCheats(CheatList *list, char *text) {
+  int maxCheats = 64, maxCodes = 256;
+  list->cheats = calloc(maxCheats, sizeof(Cheat));
+  list->codes = malloc(maxCodes * 2 * sizeof(uint32_t));
+  if (!list->cheats || !list->codes)
+    return -ENOMEM;
+
+  char *save = NULL;
+  for (char *line = strtok_r(text, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
+    if ((unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB && (unsigned char)line[2] == 0xBF)
+      line += 3; // UTF-8 BOM
+    while (isspace((int)*line))
+      line++;
+    char *end = line + strlen(line);
+    while ((end > line) && isspace((int)end[-1]))
+      *--end = '\0';
+    if (!*line || (line[0] == '"') || !strncmp(line, "//", 2))
+      continue;
+
+    if ((end - line >= 17) && isHex8(line) && isspace((int)line[8])) {
+      char *val = line + 9;
+      while (isspace((int)*val))
+        val++;
+      if (isHex8(val)) {
+        if (!list->total)
+          continue; // codes before any name
+        if (list->codeTotal == maxCodes) {
+          maxCodes *= 2;
+          uint32_t *codes = realloc(list->codes, maxCodes * 2 * sizeof(uint32_t));
+          if (!codes)
+            return -ENOMEM;
+          list->codes = codes;
+        }
+        list->codes[list->codeTotal * 2] = strtoul(line, NULL, 16);
+        list->codes[list->codeTotal * 2 + 1] = strtoul(val, NULL, 16);
+        list->codeTotal++;
+        list->cheats[list->total - 1].codeCount++;
+        continue;
+      }
+    }
+
+    // A name starts a new cheat
+    if (list->total == maxCheats) {
+      maxCheats *= 2;
+      Cheat *cheats = realloc(list->cheats, maxCheats * sizeof(Cheat));
+      if (!cheats)
+        return -ENOMEM;
+      list->cheats = cheats;
+    }
+    Cheat *c = &list->cheats[list->total++];
+    memset(c, 0, sizeof(*c));
+    c->name = cleanName(line);
+    // The selection is saved by name, so a repeated name gets a number
+    int dup = 1;
+    size_t len = strlen(c->name);
+    for (int i = 0; i < list->total - 1; i++) {
+      const char *prev = list->cheats[i].name;
+      if (!strncmp(prev, c->name, len) && (!prev[len] || !strncmp(prev + len, " (", 2)))
+        dup++;
+    }
+    if (dup > 1) {
+      size_t n = strlen(c->name) + 16;
+      char *numbered = malloc(n);
+      if (!numbered)
+        return -ENOMEM;
+      snprintf(numbered, n, "%s (%d)", c->name, dup);
+      free(c->name);
+      c->name = numbered;
+    }
+    c->firstCode = list->codeTotal;
+    c->isMaster = isMasterName(line);
+    c->isDefault = !c->isMaster && containsWord(line, "widescreen");
+  }
+
+  for (int i = 0; i < list->total; i++)
+    list->cheats[i].isHeader = !list->cheats[i].codeCount;
+  return 0;
+}
+
+int loadCheats(CheatList *list, Target *target) {
+  memset(list, 0, sizeof(*list));
+  struct DeviceMapEntry *device = target->device->metadev ? target->device->metadev : target->device;
+  char path[PATH_MAX + 1];
+  char *text = NULL;
+  int size = 0;
+
+  // UDPFS titles: a copy on the HDD first, like cover art
+  if (device->mode == MODE_UDPFS) {
+    for (int i = 0; !text && (i < MAX_DEVICES); i++)
+      if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint) {
+        snprintf(path, sizeof(path), "%s%s/%s.cht", deviceModeMap[i].mountpoint, cheatsPath, target->id);
+        text = readFile(path, &size);
+      }
+  }
+  if (!text) {
+    snprintf(path, sizeof(path), "%s%s/%s.cht", device->mountpoint, cheatsPath, target->id);
+    text = readFile(path, &size);
+  }
+  if (!text)
+    return -ENOENT;
+
+  DPRINTF("Loading cheats from %s\n", path);
+  int res = parseCheats(list, text);
+  free(text);
+  if (res || !list->codeTotal) {
+    freeCheats(list);
+    return res ? res : -ENOENT;
+  }
+  return 0;
+}
+
+void freeCheats(CheatList *list) {
+  for (int i = 0; i < list->total; i++)
+    free(list->cheats[i].name);
+  free(list->cheats);
+  free(list->codes);
+  memset(list, 0, sizeof(*list));
+}
+
+void applyCheatSelection(CheatList *list, const char *selection) {
+  if (!selection)
+    return;
+  for (int i = 0; i < list->total; i++) {
+    Cheat *c = &list->cheats[i];
+    if (c->isHeader || c->isMaster)
+      continue;
+    size_t n = strlen(c->name);
+    for (const char *p = selection; *p;) {
+      const char *sep = strchr(p, '|');
+      size_t len = sep ? (size_t)(sep - p) : strlen(p);
+      if ((len == n) && !strncmp(p, c->name, n)) {
+        c->enabled = 1;
+        break;
+      }
+      if (!sep)
+        break;
+      p = sep + 1;
+    }
+  }
+}
+
+void applyDefaultCheats(CheatList *list) {
+  for (int i = 0; i < list->total; i++)
+    if (list->cheats[i].isDefault && !list->cheats[i].isHeader)
+      list->cheats[i].enabled = 1;
+}
+
+int hasDefaultCheats(CheatList *list) {
+  for (int i = 0; i < list->total; i++)
+    if (list->cheats[i].isDefault && !list->cheats[i].isHeader)
+      return 1;
+  return 0;
+}
+
+char *getCheatSelection(CheatList *list) {
+  char *out = calloc(1, CHEAT_SELECTION_MAX + 1);
+  if (!out)
+    return NULL;
+  size_t len = 0;
+  for (int i = 0; i < list->total; i++) {
+    Cheat *c = &list->cheats[i];
+    if (!c->enabled || c->isHeader || c->isMaster)
+      continue;
+    size_t n = strlen(c->name);
+    if (len + n + 1 > CHEAT_SELECTION_MAX) {
+      DPRINTF("WARN: cheat selection too long, dropping %s\n", c->name);
+      continue;
+    }
+    if (len)
+      out[len++] = '|';
+    memcpy(out + len, c->name, n);
+    len += n;
+  }
+  if (!len) {
+    free(out);
+    return NULL;
+  }
+  return out;
+}
+
+static int anyEnabled(CheatList *list) {
+  for (int i = 0; i < list->total; i++)
+    if (list->cheats[i].enabled && !list->cheats[i].isMaster)
+      return 1;
+  return 0;
+}
+
+static int isHook(uint32_t addr) { return (addr & 0xfe000000) == 0x90000000; }
+
+void countCheatCodes(CheatList *list, int *codes, int *hooks) {
+  *codes = *hooks = 0;
+  if (!anyEnabled(list))
+    return;
+  for (int i = 0; i < list->total; i++) {
+    Cheat *c = &list->cheats[i];
+    if (!c->isMaster && !c->enabled)
+      continue;
+    for (int j = 0; j < c->codeCount; j++) {
+      if (c->isMaster && isHook(list->codes[(c->firstCode + j) * 2]))
+        (*hooks)++;
+      else
+        (*codes)++;
+    }
+  }
+}
+
+int writeCheatConfig(CheatList *list, const char *path) {
+  if (!anyEnabled(list))
+    return 0;
+  FILE *f = fopen(path, "wb");
+  if (!f)
+    return -EIO;
+  fputs("# Written by NHDDL at launch: the cheats chosen for this title\ncheats = [\n", f);
+  int written = 0, codes = 0, hooks = 0;
+  // Mastercodes first, then the chosen cheats, all within the engine limits
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < list->total; i++) {
+      Cheat *c = &list->cheats[i];
+      if ((pass == 0) ? !c->isMaster : (c->isMaster || !c->enabled))
+        continue;
+      for (int j = 0; j < c->codeCount; j++) {
+        uint32_t addr = list->codes[(c->firstCode + j) * 2];
+        uint32_t val = list->codes[(c->firstCode + j) * 2 + 1];
+        int hook = c->isMaster && isHook(addr);
+        if (hook ? (hooks >= CHEAT_MAX_HOOKS) : (codes >= CHEAT_MAX_CODES)) {
+          DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
+          break;
+        }
+        hook ? hooks++ : codes++;
+        fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
+        written++;
+      }
+    }
+  }
+  fputs("]\n", f);
+  if (fclose(f))
+    return -EIO;
+  return written;
+}
+
+void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath) {
+  // Without a cheat setting for the title, the defaults apply
+  Argument *arg = getArgument(arguments, CHEAT_ARGUMENT);
+  if (arg) {
+    int wanted = !arg->isDisabled && arg->value && arg->value[0];
+    arg->isDisabled = 1; // never passed to Neutrino as is
+    if (!wanted)
+      return;
+  }
+
+  Argument *cfg = getArgument(arguments, "cfg");
+  if (cfg && !cfg->isDisabled) {
+    DPRINTF("WARN: cfg is already set, cheats are not applied\n");
+    return;
+  }
+
+  CheatList list;
+  if (loadCheats(&list, target)) {
+    DPRINTF("WARN: no cheat file for %s\n", target->id);
+    return;
+  }
+  if (arg)
+    applyCheatSelection(&list, arg->value);
+  else
+    applyDefaultCheats(&list);
+
+  // Neutrino reads -cfg files from config/ next to neutrino.elf, or from
+  // the folder itself in the flat layout
+  char path[PATH_MAX + 1];
+  strncpy(path, neutrinoPath, PATH_MAX);
+  path[PATH_MAX] = '\0';
+  char *slash = strrchr(path, '/');
+  if (!slash)
+    slash = strrchr(path, ':');
+  if (!slash) {
+    freeCheats(&list);
+    return;
+  }
+  slash[1] = '\0';
+  size_t dirLen = strlen(path);
+  strncat(path, "config/system.toml", PATH_MAX - dirLen);
+  int hasConfigDir = !access(path, F_OK);
+  path[dirLen] = '\0';
+  strncat(path, hasConfigDir ? "config/nhddl-cheats.toml" : "nhddl-cheats.toml", PATH_MAX - dirLen);
+
+  int res = writeCheatConfig(&list, path);
+  freeCheats(&list);
+  if (res <= 0) {
+    DPRINTF("WARN: failed to write %s: %d\n", path, res);
+    return;
+  }
+  DPRINTF("Wrote %d cheat codes to %s\n", res, path);
+  if (cfg) {
+    free(cfg->value);
+    cfg->value = strdup("nhddl-cheats");
+    cfg->isDisabled = 0;
+  } else
+    appendArgument(arguments, newArgument("cfg", "nhddl-cheats"));
+}

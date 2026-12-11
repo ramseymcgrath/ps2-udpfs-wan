@@ -1,7 +1,7 @@
 # Host unit tests (plain C, no PS2 SDK): make -C ps2sync/tests
 CC ?= cc
 CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
-SRCS = test_main.c fakefs.c ../src/sha256.c ../src/hmac.c ../src/manifest.c ../src/sync.c ../src/yamlcfg.c
+SRCS = test_main.c fakefs.c ../src/sha256.c ../src/hmac.c ../src/manifest.c ../src/sync.c ../src/yamlcfg.c ../src/clock.c
 
 all: run
 

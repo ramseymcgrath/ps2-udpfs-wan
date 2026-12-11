@@ -8,8 +8,8 @@ IRX_NAMES = iomanX fileXio sio2man padman dev9_ns bdm bdmfs_fatfs ata_bd smap mi
 
 EE_BIN = ps2sync_unpacked.elf
 EE_BIN_PACKED = ps2sync.elf
-EE_OBJS = obj/main.o obj/sync.o obj/hmac.o obj/manifest.o obj/sha256.o obj/vfs_ps2.o obj/yamlcfg.o $(IRX_NAMES:%=obj/%_irx.o)
-EE_LIBS = -lelf-loader -lfileXio -lpatches -lpad -ldebug -lkernel
+EE_OBJS = obj/main.o obj/sync.o obj/hmac.o obj/manifest.o obj/sha256.o obj/vfs_ps2.o obj/yamlcfg.o obj/clock.o $(IRX_NAMES:%=obj/%_irx.o)
+EE_LIBS = -lelf-loader -lcdvd -lfileXio -lpatches -lpad -ldebug -lkernel
 EE_CFLAGS += -Isrc -DPS2SYNC_REV=\"$(REV)\" -Wall -Wextra -Werror -Wno-unused-parameter
 EE_OPTFLAGS = -Os
 

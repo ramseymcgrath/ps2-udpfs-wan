@@ -612,6 +612,18 @@ int udprdma_call(udprdma_socket_t *s, const void *app_hdr, uint32_t app_hdr_size
     return r;
 }
 
+void udprdma_get_rtt(udprdma_socket_t *s, uint32_t *srtt_ms, uint32_t *retx)
+{
+    conn_stats_t cs;
+
+    *srtt_ms = *retx = 0;
+    if (s == NULL || !s->up.set)
+        return;
+    conn_get_stats(&s->c, &cs); /* takes the core lock */
+    *srtt_ms = cs.srtt_us / 1000u;
+    *retx = cs.retx;
+}
+
 void udprdma_set_stats_hook(udprdma_stats_hook_t fn, void *ctx)
 {
     g_stats_hook_ctx = ctx;
