@@ -258,6 +258,39 @@ static int anyEnabled(CheatList *list) {
 
 static int isHook(uint32_t addr) { return (addr & 0xfe000000) == 0x90000000; }
 
+// Neutrino's engine reads the code list up to the first 0x00000000 0x00000000
+// pair (ee_core cheat_api.c SetupCheats), so that pair can't be written as
+// is. It turns up as the second line of a type 4 serial write that writes
+// zeros, e.g. "40365860 00160001 / 00000000 00000000": those become one
+// type 2 32-bit write per address. Any other all-zero pair is dropped.
+// Returns how many address/value pairs code j of c turns into (written to
+// out when it isn't NULL, which needs room for CHEAT_MAX_CODES pairs: more
+// can't fit in the engine anyway), and sets
+// *used to the number of input pairs it took.
+static int expandCode(CheatList *list, Cheat *c, int j, uint32_t *out, int *used) {
+  uint32_t addr = list->codes[(c->firstCode + j) * 2];
+  uint32_t val = list->codes[(c->firstCode + j) * 2 + 1];
+  *used = 1;
+  if (!addr && !val)
+    return 0;
+  if ((addr >> 28) == 4 && j + 1 < c->codeCount && !list->codes[(c->firstCode + j + 1) * 2] &&
+      !list->codes[(c->firstCode + j + 1) * 2 + 1]) {
+    *used = 2;
+    uint32_t n = (val >> 16) > CHEAT_MAX_CODES ? CHEAT_MAX_CODES : (val >> 16), step = (val & 0xffff) * 4, a = addr & 0x0fffffff;
+    if (out)
+      for (uint32_t k = 0; k < n; k++) {
+        out[k * 2] = 0x20000000 | ((a + k * step) & 0x0fffffff);
+        out[k * 2 + 1] = 0;
+      }
+    return n;
+  }
+  if (out) {
+    out[0] = addr;
+    out[1] = val;
+  }
+  return 1;
+}
+
 void countCheatCodes(CheatList *list, int *codes, int *hooks) {
   *codes = *hooks = 0;
   if (!anyEnabled(list))
@@ -266,11 +299,12 @@ void countCheatCodes(CheatList *list, int *codes, int *hooks) {
     Cheat *c = &list->cheats[i];
     if (!c->isMaster && !c->enabled)
       continue;
-    for (int j = 0; j < c->codeCount; j++) {
+    for (int j = 0, used; j < c->codeCount; j += used) {
+      int n = expandCode(list, c, j, NULL, &used);
       if (c->isMaster && isHook(list->codes[(c->firstCode + j) * 2]))
-        (*hooks)++;
+        *hooks += n;
       else
-        (*codes)++;
+        *codes += n;
     }
   }
 }
@@ -283,23 +317,28 @@ int writeCheatConfig(CheatList *list, const char *path) {
     return -EIO;
   fputs("# Written by NHDDL at launch: the cheats chosen for this title\ncheats = [\n", f);
   int written = 0, codes = 0, hooks = 0;
+  static uint32_t pairs[CHEAT_MAX_CODES * 2];
   // Mastercodes first, then the chosen cheats, all within the engine limits
   for (int pass = 0; pass < 2; pass++) {
     for (int i = 0; i < list->total; i++) {
       Cheat *c = &list->cheats[i];
       if ((pass == 0) ? !c->isMaster : (c->isMaster || !c->enabled))
         continue;
-      for (int j = 0; j < c->codeCount; j++) {
-        uint32_t addr = list->codes[(c->firstCode + j) * 2];
-        uint32_t val = list->codes[(c->firstCode + j) * 2 + 1];
-        int hook = c->isMaster && isHook(addr);
-        if (hook ? (hooks >= CHEAT_MAX_HOOKS) : (codes >= CHEAT_MAX_CODES)) {
-          DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
-          break;
+      int full = 0;
+      for (int j = 0, used; j < c->codeCount && !full; j += used) {
+        int n = expandCode(list, c, j, pairs, &used);
+        for (int k = 0; k < n; k++) {
+          uint32_t addr = pairs[k * 2], val = pairs[k * 2 + 1];
+          int hook = c->isMaster && isHook(addr);
+          if (hook ? (hooks >= CHEAT_MAX_HOOKS) : (codes >= CHEAT_MAX_CODES)) {
+            DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
+            full = 1;
+            break;
+          }
+          hook ? hooks++ : codes++;
+          fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
+          written++;
         }
-        hook ? hooks++ : codes++;
-        fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
-        written++;
       }
     }
   }
