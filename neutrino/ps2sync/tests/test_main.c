@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/clock.h"
 #include "../src/hmac.h"
 #include "../src/manifest.h"
 #include "../src/sha256.h"
@@ -858,6 +859,34 @@ static void test_yamlcfg(void)
     CHECK(yget("a: 1\na: 2\n", "a", v, sizeof(v)) == 1 && !strcmp(v, "2")); /* last wins */
 }
 
+static void test_clock(void)
+{
+    /* 2026-12-11 16:39:39 UTC = 2026-12-12 01:39:39 JST */
+    const unsigned char now[8] = {0, 39, 39, 16, 11, 12, 2026 & 0xff, 2026 >> 8};
+    unsigned char rtc[8];
+    long long t = clock_mtime_to_unix(now);
+    CHECK(t == 1797007179LL);
+    CHECK(clock_unix_to_rtc(t, rtc) == 0);
+    CHECK(rtc[1] == 0x39 && rtc[2] == 0x39 && rtc[3] == 0x01 && rtc[5] == 0x12 && rtc[6] == 0x12 && rtc[7] == 0x26);
+    CHECK(clock_rtc_to_unix(rtc) == t);
+    /* New Year's Eve in UTC is already January 1st in Japan */
+    {
+        const unsigned char nye[8] = {0, 0, 30, 20, 31, 12, 2026 & 0xff, 2026 >> 8};
+        CHECK(clock_unix_to_rtc(clock_mtime_to_unix(nye), rtc) == 0);
+        CHECK(rtc[3] == 0x05 && rtc[5] == 0x01 && rtc[6] == 0x01 && rtc[7] == 0x27);
+    }
+    /* Leap day, and rejects */
+    {
+        const unsigned char leap[8] = {0, 0, 0, 12, 29, 2, 2028 & 0xff, 2028 >> 8};
+        const unsigned char bad[8] = {0, 0, 0, 12, 29, 2, 2027 & 0xff, 2027 >> 8};
+        const unsigned char badbcd[8] = {0, 0x5a, 0, 0, 0, 0x01, 0x01, 0x26};
+        CHECK(clock_mtime_to_unix(leap) > 0);
+        CHECK(clock_mtime_to_unix(bad) == -1);
+        CHECK(clock_rtc_to_unix(badbcd) == -1);
+        CHECK(clock_unix_to_rtc(0, rtc) == -1); /* 1970 */
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && strcmp(argv[1], "-m") == 0)
@@ -880,6 +909,7 @@ int main(int argc, char **argv)
     test_sync_signed();
     test_sync_recover();
     test_sync_serial();
+    test_clock();
     fakefs_free(&g_fs);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

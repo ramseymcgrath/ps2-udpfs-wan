@@ -38,6 +38,7 @@
 #include <iopcontrol.h>
 #include <iopheap.h>
 #include <kernel.h>
+#include <libcdvd.h>
 #include <libpad.h>
 #include <loadfile.h>
 #include <sbv_patches.h>
@@ -48,6 +49,7 @@
 #include <string.h>
 
 #include "../../common/include/ministack_netcfg.h"
+#include "clock.h"
 #include "hmac.h"
 #include "manifest.h"
 #include "sync.h"
@@ -481,6 +483,43 @@ static void boot_next(void)
 
 static char g_dev[8] = "mass0:"; /* the drive synced to */
 
+/* Sets the PS2 clock from the udpfs server's, when they differ by more than
+ * a few seconds. The server reports its UTC time on the reserved path
+ * /.udpfs-now; an older server doesn't, and the clock is left alone */
+static void sync_clock(void)
+{
+    iox_stat_t st;
+    sceCdCLOCK rtc;
+    unsigned char want[8];
+    long long now, was;
+
+    if (fileXioGetStat("udpfs:/.udpfs-now", &st) < 0 || (now = clock_mtime_to_unix(st.mtime)) < 0) {
+        logf_("Clock: server doesn't report its time, left alone\n");
+        return;
+    }
+    if (!sceCdInit(SCECdINoD) || !sceCdReadClock(&rtc)) {
+        logf_("Clock: can't read the PS2 clock\n");
+        return;
+    }
+    was = clock_rtc_to_unix((const unsigned char *)&rtc);
+    if (was >= 0 && was - now <= 2 && now - was <= 2)
+        return;
+    if (clock_unix_to_rtc(now, want) < 0) {
+        logf_("Clock: server time out of range, left alone\n");
+        return;
+    }
+    memcpy(&rtc, want, sizeof(rtc));
+    if (!sceCdWriteClock(&rtc) || rtc.stat) {
+        logf_("Clock: setting the PS2 clock failed\n");
+        return;
+    }
+    if (was < 0)
+        logf_("Clock: set from the server (it was invalid)\n");
+    else
+        logf_("Clock: set from the server (it was %lld s %s)\n", was > now ? was - now : now - was,
+              was > now ? "fast" : "slow");
+}
+
 static void finish(void)
 {
     fileXioSync(g_dev, 0);
@@ -729,6 +768,8 @@ int main(int argc, char *argv[])
         dry = (b & PAD_CIRCLE) ? 1 : 0;
     }
     cfg.dry_run = dry;
+    if (!dry)
+        sync_clock();
 
     scr_clear();
     scr_setXY(0, 0);
