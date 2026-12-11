@@ -37,6 +37,12 @@ void closeUISplashThread();
 
 GSGLOBAL *gsGlobal;
 static GSTEXTURE *coverTexture;
+// Cover art loads only once the selection has stayed put this many frames.
+// Held D-pad repeats every 8 (PAL) or 10 (NTSC) frames, so scrolling never
+// waits on a cover load
+#define COVER_SETTLE_FRAMES 12
+static int coverPending; // selection moved, cover not loaded yet
+static int coverFresh;   // a cover just loaded, start its slide-in
 static char lineBuffer[255];
 
 // Path relative to storage device mountpoint.
@@ -261,6 +267,7 @@ int loadCoverArt(struct DeviceMapEntry *device, char *titleID) {
   if (res != 0) {
     return -1;
   }
+  coverFresh = 1;
   gsKit_TexManager_bind(gsGlobal, coverTexture);
   // Free memory after the texture has been uploaded
   free(coverTexture->Mem);
@@ -292,6 +299,7 @@ int uiLoop(TargetList *titles) {
   initPad();
 
   int isCoverUninitialized = 1;
+  int coverSettle = 0;
   int selectedTitleIdx = 0;
   int maxTitlesPerPage = (gsGlobal->Height - (headerHeight + footerHeight)) / getFontLineHeight();
   Target *curTarget = titles->first;
@@ -331,10 +339,17 @@ int uiLoop(TargetList *titles) {
     drawBackground();
     gsKit_TexManager_nextFrame(gsGlobal);
 
-    // Reload target if index has changed
+    // Reload target if index has changed. The old cover is dropped right
+    // away and the new one loads after the selection settles
     if (curTarget->idx != selectedTitleIdx) {
       curTarget = getTargetByIdx(titles, selectedTitleIdx);
+      isCoverUninitialized = 1;
+      coverPending = 1;
+      coverSettle = COVER_SETTLE_FRAMES;
+    }
+    if (coverSettle && !--coverSettle) {
       isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id);
+      coverPending = 0;
     }
 
     // Draw title list
@@ -433,7 +448,7 @@ void drawTitleListFooter(int baseX) {
 // Draws title list
 void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover) {
   static float barY = -1;
-  static int lastPage = -1, lastSelected = -1, coverSlide;
+  static int lastPage = -1, coverSlide;
   int curPage = selectedTitleIdx / maxTitlesPerPage;
   int lh = getFontLineHeight();
   animFrame++;
@@ -484,12 +499,12 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     drawRect(x1, barY, x1 + 3, barY + lh, 0, GS_SETREG_RGBA(0x00, 0x80 + edge, 0xB0 + edge, 0x80));
   }
 
-  // Cover art eases in from the right when the selection changes
-  if (selectedTitleIdx != lastSelected)
+  // Cover art eases in from the right once it has loaded
+  if (coverFresh)
     coverSlide = 18;
   else
     coverSlide = coverSlide * 3 / 4;
-  lastSelected = selectedTitleIdx;
+  coverFresh = 0;
   int cx1 = coverArtX1 + coverSlide, cx2 = coverArtX2 + coverSlide;
 
   while (curTitle != NULL) {
@@ -535,7 +550,9 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
   } else {
     gsKit_prim_sprite(gsGlobal, cx1, coverArtY1, cx2, coverArtY2, 1, BGColor);
-    drawTextWindow(cx1, coverArtY1, cx2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
+    // Leave the frame empty while scrolling rather than flash "No cover art"
+    if (!coverPending)
+      drawTextWindow(cx1, coverArtY1, cx2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
   }
 }
 
