@@ -101,6 +101,27 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `NO_COMPRESSION` | `-no-compression` | Disable transparent decompression for CHD/CSO/ZSO (enabled by default) |
 | `COMPRESSION_CACHE_SIZE` | `-compression-cache-size` | Number of cached blocks per file (default: 32) |
 | `PEER_TIMEOUT` | `-peer-timeout` | Time before inactive peer gets removed in Go time.Duration format (default: 1h) |
+| `HTTP_ADDR` | `-http` | v2: TCP address for the admin web UI, e.g. `127.0.0.1:8080` (off when unset). Any address other than loopback needs a token |
+| `HTTP_TOKEN` | `-http-token` | v2: token the admin web UI asks for, at least 16 characters (`udpfsd -genkey` makes one). Prefer the environment variable: a flag shows in the process list |
+
+### Admin web UI and API
+
+With `-http`, udpfsd serves an admin page at `/` (see the
+[main README](../README.md#admin-web-ui)) and the JSON API it reads under
+`/api/v1`. With `-http-token`, API requests need `Authorization: Bearer <token>`.
+Without a token the server answers only on loopback, and only to requests
+whose `Host` is a loopback name.
+
+| Method and path | Returns |
+|---|---|
+| `GET /healthz` | `ok` (no token needed) |
+| `GET /api/v1/status` | Version, uptime, listen addresses and limits, counters, file settings, disk space |
+| `GET /api/v1/sessions` | Live sessions with state, address, device, RTT, congestion window, bytes sent and the games they have open |
+| `DELETE /api/v1/sessions/{id}` | Closes a session and its handles (204, or 404 if it is gone) |
+| `GET /api/v1/library` | Disc images under `DVD/` and `CD/`, memory cards under `VMC/`, and which sessions use each. Cached for 15 s, and `?refresh=1` rescans |
+| `GET /api/v1/devices` | With `-keys`: devices with their own key, and consoles admitted with the shared key |
+| `DELETE /api/v1/devices/{mac}` | Forgets a shared-key console, freeing its `-max-devices` slot |
+| `GET /api/v1/logs?after=N&limit=M` | The most recent log lines (up to 2000 kept) after line number N |
 
 ### Limitations
 
