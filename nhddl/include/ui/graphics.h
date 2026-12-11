@@ -22,7 +22,6 @@ static const uint64_t BGBottomColor = GS_SETREG_RGBA(0x03, 0x04, 0x0A, 0x80);
 static const uint64_t PanelColor = GS_SETREG_RGBA(0x00, 0x00, 0x00, 0x50);
 static const uint64_t AccentColor = GS_SETREG_RGBA(0x00, 0x8C, 0xC8, 0x80);
 static const uint64_t AccentDimColor = GS_SETREG_RGBA(0x00, 0x46, 0x64, 0x80);
-static const uint64_t SelectBarColor = GS_SETREG_RGBA(0x00, 0x50, 0x80, 0x60);
 static const uint64_t ShadowColor = GS_SETREG_RGBA(0x00, 0x00, 0x00, 0x40);
 static const uint64_t StatusOkColor = GS_SETREG_RGBA(0x30, 0xD0, 0x60, 0x80);
 // Text (textured: 0x80 is the font's own white)
