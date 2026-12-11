@@ -9,8 +9,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define COPY_CHUNK (64 * 1024)
-
 VMCMode vmcModeFromValue(const char *value) {
   if (value && !strcmp(value, "shared"))
     return VMC_MODE_SHARED;
@@ -46,76 +44,6 @@ int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t o
   return 0;
 }
 
-// Copies src to dst. udpfs has no rename, so an empty dst.part marks a copy
-// in progress: it is made first and removed last, and a card with a marker
-// next to it is copied again (see cardReady)
-static int copyCard(const char *src, const char *dst, vmcProgressFunc progress) {
-  char part[PATH_MAX + 1];
-  if (snprintf(part, sizeof(part), "%s.part", dst) >= (int)sizeof(part))
-    return -ENAMETOOLONG;
-
-  int in = open(src, O_RDONLY);
-  if (in < 0)
-    return in;
-  off_t total = lseek(in, 0, SEEK_END);
-  lseek(in, 0, SEEK_SET);
-  if (total <= 0) {
-    close(in);
-    return -EIO;
-  }
-
-  int marker = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  if (marker < 0) {
-    close(in);
-    return marker;
-  }
-  close(marker);
-
-  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  if (out < 0) {
-    close(in);
-    remove(part);
-    return out;
-  }
-
-  char *buf = malloc(COPY_CHUNK);
-  int ret = buf ? 0 : -ENOMEM;
-  size_t done = 0;
-  while (!ret && done < (size_t)total) {
-    if (progress)
-      progress(done, total);
-    int n = read(in, buf, COPY_CHUNK);
-    if (n <= 0) {
-      ret = n < 0 ? n : -EIO;
-      break;
-    }
-    for (int off = 0; off < n;) {
-      int w = write(out, buf + off, n - off);
-      if (w <= 0) {
-        ret = w < 0 ? w : -EIO;
-        break;
-      }
-      off += w;
-    }
-    done += n;
-  }
-  free(buf);
-  close(in);
-  if (close(out) < 0 && !ret)
-    ret = -EIO;
-
-  if (ret) {
-    remove(dst);
-    remove(part);
-    return ret;
-  }
-  if (remove(part))
-    DPRINTF("WARN: failed to remove %s\n", part);
-  if (progress)
-    progress(total, total);
-  return 0;
-}
-
 // access() and stat() don't report files reliably on udpfs, so a file
 // exists when it opens
 static int fileExists(const char *path) {
@@ -126,17 +54,7 @@ static int fileExists(const char *path) {
   return 1;
 }
 
-// A card is ready when it exists without a copy-in-progress marker
-static int cardReady(const char *path) {
-  char part[PATH_MAX + 1];
-  if (!fileExists(path))
-    return 0;
-  if (snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
-    return 1;
-  return !fileExists(part);
-}
-
-void prepareVMCArguments(Target *target, ArgumentList *arguments, vmcProgressFunc progress) {
+void prepareVMCArguments(Target *target, ArgumentList *arguments) {
   Argument *arg = getArgument(arguments, VMC_ARGUMENT);
   VMCMode mode = VMC_MODE_GAME;
   if (arg) {
@@ -163,13 +81,13 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments, vmcProgressFun
     DPRINTF("WARN: no per-game card path for %s\n", target->id);
     return;
   }
-  if (!cardReady(path)) {
-    DPRINTF("Creating %s from %s\n", path, mc0->value);
-    int res = copyCard(mc0->value, path, progress);
-    if (res) {
-      DPRINTF("WARN: failed to create %s: %d, using the shared card\n", path, res);
-      return;
-    }
+  // The server makes a missing card from the shared one when it's first
+  // opened (udpfsd -vmc-template). Opening it here makes sure it exists
+  // before Neutrino needs it; a server that doesn't make cards leaves the
+  // game on the shared card
+  if (!fileExists(path)) {
+    DPRINTF("WARN: %s isn't available, using the shared card\n", path);
+    return;
   }
   free(mc0->value);
   mc0->value = strdup(path);

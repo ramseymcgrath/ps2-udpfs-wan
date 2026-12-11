@@ -1,0 +1,51 @@
+package fs
+
+import (
+	"log"
+	"path/filepath"
+	"regexp"
+)
+
+// gameCardName matches a per-game memory card as NHDDL names it,
+// <title ID>_<slot>.bin, e.g. SLUS_214.47_0.bin
+var gameCardName = regexp.MustCompile(`^[A-Z]{4}_[0-9]{3}\.[0-9]{2}_[0-9]\.bin$`)
+
+// WithVMCTemplate makes the server create a game's memory card on first
+// open: when a client opens VMC/<title ID>_<slot>.bin and it doesn't exist,
+// the server copies VMC/<name> to it first. Saves on the template carry
+// over, and the PS2 doesn't have to copy 8 MB over the network. An empty
+// name turns it off.
+func WithVMCTemplate(name string) func(s *Backend) {
+	return func(s *Backend) {
+		s.vmcTemplate = name
+	}
+}
+
+// createGameCard makes the missing card at hostPath from the template.
+// It copies to a temporary name and renames, so a client never sees half a
+// card. Returns whether the card now exists.
+func (s *Backend) createGameCard(hostPath string) bool {
+	if s.vmcTemplate == "" || !s.inVMC(hostPath) || !gameCardName.MatchString(filepath.Base(hostPath)) {
+		return false
+	}
+	rel := s.rel(hostPath)
+	template := filepath.Join(filepath.Dir(rel), s.vmcTemplate)
+	data, err := s.readAll(template)
+	if err != nil {
+		log.Printf("fs: vmc: can't create %s: template: %v", rel, err)
+		return false
+	}
+	tmp := filepath.Join(filepath.Dir(rel), ".tmp-"+filepath.Base(rel))
+	if err := s.writeAll(tmp, data); err != nil {
+		log.Printf("fs: vmc: can't create %s: %v", rel, err)
+		s.root.Remove(tmp)
+		return false
+	}
+	if err := s.root.Rename(tmp, rel); err != nil {
+		log.Printf("fs: vmc: can't create %s: %v", rel, err)
+		s.root.Remove(tmp)
+		return false
+	}
+	log.Printf("fs: vmc: created %s from %s", rel, s.vmcTemplate)
+	return true
+}

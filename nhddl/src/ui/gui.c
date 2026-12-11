@@ -1083,7 +1083,6 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
 }
 
 // Draws the launch card for target. status, when set, replaces the title's path
-static Target *launchingTarget;
 static void drawLaunchCard(Target *target, const char *status) {
   drawBackground();
 
@@ -1106,20 +1105,6 @@ static void drawLaunchCard(Target *target, const char *status) {
   gsKit_sync_flip(gsGlobal);
 }
 
-// Shows the progress of a new memory card's first copy, in 5% steps
-static void vmcProgress(size_t done, size_t total) {
-  static int lastStep = -1;
-  int step = total ? (int)((uint64_t)done * 20 / total) : 0;
-  if (done == 0)
-    lastStep = -1;
-  if (step == lastStep)
-    return;
-  lastStep = step;
-  char status[64];
-  snprintf(status, sizeof(status), "Creating this game's memory card... %d%%", step * 5);
-  drawLaunchCard(launchingTarget, status);
-}
-
 // Displays Game ID and launches the title
 void uiLaunchTitle(Target *target, ArgumentList *arguments) {
   // Initialize arugments if not set
@@ -1129,10 +1114,8 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
 
   drawLaunchCard(target, NULL);
 
-  // Point mc0 at the title's own card, making it on first launch
-  launchingTarget = target;
-  prepareVMCArguments(target, arguments, vmcProgress);
-  drawLaunchCard(target, NULL);
+  // Point mc0 at the title's own card
+  prepareVMCArguments(target, arguments);
 
   // Cleanup the UI and launch title
   closePad();

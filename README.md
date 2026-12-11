@@ -141,7 +141,7 @@ network with short leases, reserve the PS2's address on your router.
 Network games save to memory card images in the share's `VMC/` folder.
 
 - **Shared card:** set it in `nhddl/global.yaml`, for example `mc0: /VMC/shared.bin`.
-- **Per-game cards:** with a shared card set, each game gets its own card, `VMC/<game ID>_0.bin`. On first launch NHDDL creates it as a copy of the shared card, so existing saves carry over. Pick "Memory card" in a game's options to use the shared card instead, or turn memory card emulation off.
+- **Per-game cards:** with a shared card set and the server run with `-vmc-template shared.bin` (`VMC_TEMPLATE`), each game gets its own card, `VMC/<game ID>_0.bin`. The server creates it as a copy of the shared card the first time the game is launched, so existing saves carry over. Pick "Memory card" in a game's options to use the shared card instead, or turn memory card emulation off. Without `-vmc-template`, games keep using the shared card.
 - **Undoing a bad session:** run the server with `-vmc-history N` (`VMC_HISTORY`). It keeps the last N versions of each card in `.vmc-history/<card>/`, saved each time a game opens the card. To go back, copy a version over the card while the PS2 is off.
 
 ## Keeping the PS2 up to date
