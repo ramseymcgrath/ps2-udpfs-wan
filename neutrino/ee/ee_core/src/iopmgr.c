@@ -428,6 +428,7 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
 #define CDVD_R_POFF ((volatile u8 *)0xBF402008)
 #define CDVD_R_SCMD ((volatile u8 *)0xBF402016)
 #define CDVD_R_SDIN ((volatile u8 *)0xBF402017)
+#define CDVD_R_SDOUT ((volatile u8 *)0xBF402018)
 #define EE_D_CHCR(ch) (*(vu32 *)(ch))
 #define EE_D_CTRL     (*(vu32 *)0x1000e000)
 #define EE_D_STAT     (*(vu32 *)0x1000e010)
@@ -442,25 +443,10 @@ void Reset_To_OSD(void)
 
     g_poff_armed = 0;
     // The border color shows how far the restart got if it hangs:
-    // red = cancelling the power-off, light blue = stopping the game,
-    // magenta = starting SIF, yellow = IOP reset request, green = restoring
-    // the kernel, white = waiting for the IOP, blue = reconnecting
-    // to the rebooted IOP, black = ExecOSD
-    *GS_REG_BGCOLOR = COLOR_RED;
-
-    // Cancel the power-off and clear its latched flag before the IOP reboots.
-    // Left pending, the ROM IOP modules boot into it and SIF never comes back
-    // up (on hardware SifInitRpc after the reboot, and then EELOAD, hung).
-    // The cancel is what OPL's IGR does the moment it sees the press
-    // (padhook.c), the clear is what our cdvdman does at startup
-    ee_kmode_enter();
-    *CDVD_R_SDIN = 0x00;
-    *CDVD_R_SCMD = 0x1B;
-    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
-    if (*CDVD_R_POFF & 0x04)
-        *CDVD_R_POFF = 0x04;
-    ee_kmode_exit();
-
+    // light blue = stopping the game, magenta = starting SIF, yellow = IOP
+    // reset request, green = restoring the kernel, white = waiting for the
+    // IOP, red = cancelling the power-off, blue = reconnecting to the
+    // rebooted IOP, black = ExecOSD
     *GS_REG_BGCOLOR = COLOR_LBLUE;
 
     // Stop the game's threads before anything that can reschedule
@@ -543,6 +529,25 @@ void Reset_To_OSD(void)
 
     *GS_REG_BGCOLOR = COLOR_WHITE;
     while (!SifIopSync()) {}
+    *GS_REG_BGCOLOR = COLOR_RED;
+
+    // Cancel the pending power-off (sceCdCancelPOffRdy: S-command 0x1B, no
+    // parameters, one status byte). Done after the reboot so the command
+    // can't run into one of the game's: on hardware, doing it before the
+    // reboot hung once on the S-command registers. Same register sequence as
+    // cdvdman_writeSCmd, with bounded waits, then clear the latched flag
+    ee_kmode_enter();
+    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
+    for (i = 0; (i < 0x100) && !(*CDVD_R_SDIN & 0x40); i++)
+        (void)*CDVD_R_SDOUT;
+    *CDVD_R_SCMD = 0x1B;
+    (void)*CDVD_R_SCMD;
+    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
+    for (i = 0; (i < 0x100) && !(*CDVD_R_SDIN & 0x40); i++)
+        (void)*CDVD_R_SDOUT;
+    if (*CDVD_R_POFF & 0x04)
+        *CDVD_R_POFF = 0x04;
+    ee_kmode_exit();
 
     // Reconnect to the rebooted IOP, as OPL's IGR does, then drop our SIF0
     // handler. EELOAD sets SIF up again for OSDSYS. If this hangs, so would
