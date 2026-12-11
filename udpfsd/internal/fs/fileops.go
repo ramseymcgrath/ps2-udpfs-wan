@@ -63,6 +63,10 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 
 	// Check if file exists
 	exists := fullPath != "" && s.pathExists(fullPath)
+	created := false
+	if !exists && fullPath != "" && s.createGameCard(fullPath) {
+		exists, created = true, true
+	}
 
 	if s.enableCompression {
 		if !exists {
@@ -105,7 +109,7 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		s.root.MkdirAll(s.rel(dir), 0755)
 	}
 
-	if exists && wantWrite && s.vmcHistory > 0 && s.inVMC(fullPath) {
+	if exists && !created && wantWrite && s.vmcHistory > 0 && s.inVMC(fullPath) {
 		s.snapshotVMC(fullPath, time.Now())
 	}
 

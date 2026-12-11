@@ -46,6 +46,9 @@ type Backend struct {
 	writable []string
 	// vmcHistory is how many versions of each VMC card to keep (0 = off)
 	vmcHistory int
+	// vmcTemplate is the card in VMC that new per-game cards are copied
+	// from ("" = off)
+	vmcTemplate string
 }
 
 type BackendOptFunc func(s *Backend)

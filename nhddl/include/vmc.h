@@ -26,13 +26,11 @@ const char *vmcModeValue(VMCMode mode);
 // "<titleID>_0.bin". Returns -1 if it doesn't fit or sharedPath has no folder.
 int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t outLen);
 
-// Reports card copy progress: done and total in bytes
-typedef void (*vmcProgressFunc)(size_t done, size_t total);
-
 // Applies the title's memory card choice to the launch arguments. With the
-// per-game card, creates it on first launch as a copy of the shared card, so
-// existing saves carry over. Falls back to the shared card when there is no
-// title ID, the title isn't on the network share, or the copy fails.
-void prepareVMCArguments(Target *target, ArgumentList *arguments, vmcProgressFunc progress);
+// per-game card, opens it once so the server makes it from the shared card
+// on first launch (udpfsd -vmc-template), so existing saves carry over.
+// Falls back to the shared card when there is no title ID, the title isn't
+// on the network share, or the card can't be opened.
+void prepareVMCArguments(Target *target, ArgumentList *arguments);
 
 #endif
