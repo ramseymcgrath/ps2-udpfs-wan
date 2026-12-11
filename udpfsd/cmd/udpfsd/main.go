@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/pcm720/udpfsd/internal/metrics"
 	"github.com/pcm720/udpfsd/internal/udpfsd"
 	"github.com/pcm720/udpfsd/internal/udpfsd2"
+	"github.com/pcm720/udpfsd/internal/webapi"
 	"github.com/pcm720/udpfsd/udprdma"
 	"github.com/pcm720/udpfsd/udprdma2"
 )
@@ -55,6 +57,8 @@ var (
 	authFailLimit        = flag.Int("auth-fail-limit", 0, "v2 with -keys: refused connection attempts from one IP address within a minute before it is ignored for -auth-lockout (0 = server default, 10; negative = never). An address with a live session is never ignored\nEnvironment variable: AUTH_FAIL_LIMIT")
 	authLockout          = flag.String("auth-lockout", "", "v2 with -keys: how long such an address is ignored, in Go time.Duration format\nEnvironment variable: AUTH_LOCKOUT (default 10m)")
 	genKey               = flag.Bool("genkey", false, "Print a new random key for a -keys file and exit")
+	httpAddr             = flag.String("http", "", "v2: TCP address for the admin web UI and its JSON API, e.g. 127.0.0.1:8080 (off when unset). Any address other than loopback needs -http-token\nEnvironment variable: HTTP_ADDR")
+	httpToken            = flag.String("http-token", "", "v2: token the admin web UI asks for (at least 16 characters; -genkey makes one). Prefer the environment variable: a flag shows in the process list\nEnvironment variable: HTTP_TOKEN")
 	nstatPort            = flag.Int("nstat-port", 18194, "v2: UDP port receiving the PS2's NSTAT lines (udptty broadcast), forwarded as ps2.client.<key> metrics, other IOP lines logged as \"ps2: <ip> ...\"; 0 disables\nEnvironment variable: NSTAT_PORT")
 )
 
@@ -71,6 +75,13 @@ func main() {
 	}
 	flag.Parse()
 	loadEnvironment()
+
+	// The admin UI shows recent log lines: keep a copy of them in memory.
+	var logRing *webapi.LogRing
+	if *httpAddr != "" && !*genKey {
+		logRing = webapi.NewLogRing(2000)
+		log.SetOutput(io.MultiWriter(os.Stderr, logRing))
+	}
 
 	if *genKey {
 		k := make([]byte, udprdma2.AuthKeyLen)
@@ -130,8 +141,11 @@ func main() {
 		// while looking protected.
 		log.Fatalf("-keys needs the v2 protocol: add -v2 (or PROTO=2)")
 	}
+	if *httpAddr != "" && !*protoV2 {
+		log.Fatalf("-http needs the v2 protocol: add -v2 (or PROTO=2)")
+	}
 	if *protoV2 {
-		runV2(fsbackend, peerTimeoutDuration)
+		runV2(fsbackend, peerTimeoutDuration, logRing)
 		return
 	}
 
@@ -169,7 +183,7 @@ func main() {
 	log.Printf("%s signal received, shutting down gracefully", <-sig)
 }
 
-func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
+func runV2(fsbackend *fs.Backend, idleTTL time.Duration, logRing *webapi.LogRing) {
 	discPort := udprdma2.DiscoveryPort
 	if portSet {
 		discPort = *port
@@ -258,6 +272,10 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		log.Fatalf("failed to start v2 server: %v", err)
 	}
 	defer server.Close()
+	if *httpAddr != "" {
+		admin := startAdmin(server, fsbackend, logRing)
+		defer admin.Close()
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, append([]os.Signal{syscall.SIGINT, syscall.SIGTERM}, statsSignals...)...)
 	for s := range sig {
@@ -271,6 +289,48 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 			return
 		}
 	}
+}
+
+// startAdmin starts the admin web UI on -http. It exits on a bad address or
+// a missing token: the operator asked for the UI, so running without it
+// would hide the mistake.
+func startAdmin(server *udpfsd2.Server, fsbackend *fs.Backend, logRing *webapi.LogRing) *webapi.Server {
+	cfg := webapi.Config{
+		Addr:        *httpAddr,
+		Token:       *httpToken,
+		Version:     Version,
+		Backend:     server,
+		Logs:        logRing,
+		FSRoot:      fsbackend.Root(),
+		BlockDevice: *path,
+		ReadOnly:    *readOnly,
+	}
+	if *writablePaths != "" {
+		for _, w := range strings.Split(*writablePaths, ",") {
+			if w = strings.TrimSpace(w); w != "" {
+				cfg.Writable = append(cfg.Writable, w)
+			}
+		}
+	}
+	if !*disableCompression {
+		cfg.Compression = compression.GetSupportedFormats()
+		cfg.CompressExt = compression.GetSupportedExtensions()
+	}
+	admin, err := webapi.New(cfg)
+	if err != nil {
+		log.Fatalf("admin UI: %v", err)
+	}
+	go func() {
+		if err := admin.Serve(); err != nil {
+			log.Printf("admin UI stopped: %v", err)
+		}
+	}()
+	if *httpToken == "" {
+		log.Printf("admin UI on http://%s (loopback only, no token)", admin.Addr())
+	} else {
+		log.Printf("admin UI on http://%s (token required)", admin.Addr())
+	}
+	return admin
 }
 
 // portSet records whether the discovery port came from -port or PORT
@@ -300,6 +360,12 @@ func loadEnvironment() {
 		if v, err := strconv.Atoi(value); err == nil {
 			*maxBurst = v
 		}
+	}
+	if value := envVarLookup("http-addr", *httpAddr); value != "" {
+		*httpAddr = value
+	}
+	if value := envVarLookup("http-token", *httpToken); value != "" {
+		*httpToken = value
 	}
 	if value := envVarLookup("keys", *keysFile); value != "" {
 		*keysFile = value

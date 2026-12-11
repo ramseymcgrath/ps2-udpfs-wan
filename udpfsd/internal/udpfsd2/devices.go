@@ -93,3 +93,33 @@ func (d *deviceList) saveLocked() error {
 	}
 	return os.Rename(tmp, d.path)
 }
+
+// list returns the devices in file order with their notes.
+func (d *deviceList) list() []DeviceInfo {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]DeviceInfo, 0, len(d.seq))
+	for _, id := range d.seq {
+		out = append(out, DeviceInfo{MAC: id.String(), Kind: DeviceShared, Note: d.ids[id]})
+	}
+	return out
+}
+
+// forget removes dev from the list, freeing its place for another device,
+// and saves the file. It reports false when dev is not in the list.
+func (d *deviceList) forget(dev udprdma2.DeviceID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.ids[dev]; !ok {
+		return false, nil
+	}
+	delete(d.ids, dev)
+	for i, id := range d.seq {
+		if id == dev {
+			d.seq = append(d.seq[:i], d.seq[i+1:]...)
+			break
+		}
+	}
+	log.Printf("udpfsd2: device %s forgotten (%d of %d)", dev, len(d.ids), d.max)
+	return true, d.saveLocked()
+}

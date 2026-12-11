@@ -122,6 +122,37 @@ Over the internet: see [docs/WAN.md](docs/WAN.md). In short, run the server
 with `-keys`, forward UDP 62977, and set `udpfs_server` and `udpfs_key` in
 `nhddl.yaml`.
 
+## Admin web UI
+
+udpfsd can serve a small web page for watching and managing a v2 server: who
+is connected and what they are playing, the game library, free disk space,
+the device list and recent log lines. It is off unless you set `-http` (or
+`HTTP_ADDR`), and it listens on TCP, separate from the UDP ports the PS2 uses.
+
+On the machine running udpfsd:
+
+```sh
+./udpfsd -v2 -fsroot /path/to/games -writable VMC,nhddl -http 127.0.0.1:8080
+```
+
+Then open http://127.0.0.1:8080. On a loopback address no token is needed.
+
+To reach it from another machine (or from outside a Docker container), give it
+a token and listen on all interfaces:
+
+```sh
+HTTP_TOKEN=$(./udpfsd -genkey) ./udpfsd -v2 -fsroot /path/to/games -http 0.0.0.0:8080
+```
+
+The page asks for the token once and keeps it in that browser. udpfsd refuses
+to start with `-http` on a non-loopback address and no token. The UI is plain
+HTTP, so keep it on your LAN or behind a VPN or a TLS reverse proxy. Do not
+forward its port to the internet.
+
+From the UI you can disconnect a session (the console can connect again) and
+forget a console that took a shared-key slot under `-max-devices`. Everything
+else is read-only: it does not change files, keys or settings.
+
 ## nhddl.yaml reference (udpfs keys)
 
 | Key | Value |

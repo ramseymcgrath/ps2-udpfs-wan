@@ -191,6 +191,12 @@ func NewBackend(opts ...BackendOptFunc) (*Backend, error) {
 	return s, nil
 }
 
+// Root returns the absolute host path of the served directory, or "" when
+// only a block device is served.
+func (s *Backend) Root() string {
+	return s.fsRoot
+}
+
 func (s *Backend) Shutdown() {
 	for fd := range s.handles {
 		s.freeHandle(int32(fd + 1))
