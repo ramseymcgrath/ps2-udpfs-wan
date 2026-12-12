@@ -25,6 +25,7 @@ set(SOURCES
 
     # UI
     src/ui/gui.c
+    src/ui/copy.c
     src/ui/graphics.c
     src/ui/args.c
     src/ui/pad.c
