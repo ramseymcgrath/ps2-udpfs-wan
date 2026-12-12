@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static char udpfsMountpoint[] = "udpfs0:";
 
@@ -77,9 +78,9 @@ int initUDPFSDevices(int newDeviceIdx) {
 
   int deviceCount = 0;
 
-  // Wait for IOP to initialize device driver
-  for (int attempts = 0; attempts < 20; attempts++) {
-    sleep(2);
+  // Check right away, then every 100 ms for up to 40 seconds
+  const struct timespec retryDelay = {.tv_nsec = 100000000};
+  for (int attempts = 400; attempts > 0; attempts--) {
     directory = opendir(udpfsMountpoint);
     if (directory != NULL) {
       closedir(directory);
@@ -97,6 +98,8 @@ int initUDPFSDevices(int newDeviceIdx) {
       newDeviceIdx++;
       return deviceCount;
     }
+    if (attempts > 1)
+      nanosleep(&retryDelay, NULL);
   }
   return 0;
 }
