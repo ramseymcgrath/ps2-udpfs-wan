@@ -53,7 +53,21 @@ static char chosenServer[72], serverStatus[640];
 static int haveServerReport;
 
 char *udpfsLaunchServer(void) {
-  return haveServerReport ? chosenServer : LAUNCHER_OPTIONS.udpfsServer;
+  static char first[sizeof(LAUNCHER_OPTIONS.udpfsServer)];
+  const char *start = LAUNCHER_OPTIONS.udpfsServer;
+  size_t len;
+
+  if (haveServerReport)
+    return chosenServer;
+
+  // Without a report, pass the first entry of the list. Neutrino takes one host.
+  start += strspn(start, ", \t");
+  len = strcspn(start, ",");
+  while (len && (start[len - 1] == ' ' || start[len - 1] == '\t'))
+    len--;
+  memcpy(first, start, len);
+  first[len] = '\0';
+  return first;
 }
 
 const char *udpfsLaunchStatus(void) {
