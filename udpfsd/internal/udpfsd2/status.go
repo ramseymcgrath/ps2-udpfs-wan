@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// SessionInfo is a live session as the status page shows it.
+// SessionInfo describes a live session.
 type SessionInfo struct {
 	ID                string
 	Addr              string
