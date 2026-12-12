@@ -47,13 +47,13 @@ func TestVMCSettingsFromEnvironment(t *testing.T) {
 	}
 }
 
-func TestHTTPSettingsFromEnvironment(t *testing.T) {
-	t.Setenv("HTTP", "127.0.0.1:8080")
-	t.Setenv("HTTP_PASSWORD_FILE", "password.txt")
-	oldAddr, oldFile := *httpAddr, *httpPasswordFile
-	t.Cleanup(func() { *httpAddr, *httpPasswordFile = oldAddr, oldFile })
+func TestAdminAPISettingsFromEnvironment(t *testing.T) {
+	t.Setenv("ADMIN_API", "127.0.0.1:8080")
+	t.Setenv("ADMIN_TOKEN_FILE", "token.txt")
+	oldAddr, oldFile := *adminAPIAddr, *adminTokenFile
+	t.Cleanup(func() { *adminAPIAddr, *adminTokenFile = oldAddr, oldFile })
 	loadEnvironment()
-	if *httpAddr != "127.0.0.1:8080" || *httpPasswordFile != "password.txt" {
-		t.Fatalf("http=%q http-password-file=%q", *httpAddr, *httpPasswordFile)
+	if *adminAPIAddr != "127.0.0.1:8080" || *adminTokenFile != "token.txt" {
+		t.Fatalf("admin-api=%q admin-token-file=%q", *adminAPIAddr, *adminTokenFile)
 	}
 }
