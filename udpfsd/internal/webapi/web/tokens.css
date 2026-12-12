@@ -1,0 +1,138 @@
+/* Design tokens for the udpfsd admin UI, generated from the Switchyard tokens.json.
+   Dark is the default; data-theme on <html> forces one, otherwise the OS preference decides. */
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+  --control-sm: 24px;
+  --control-md: 32px;
+  --control-lg: 40px;
+  --row-height: 40px;
+  --topbar-height: 52px;
+  --sidebar-width: 232px;
+  --content-max: 1200px;
+  --font-sans: Figtree, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-condensed: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-display: Figtree, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-000: #0E1A2B;
+  --bg-100: #162740;
+  --bg-200: #1C3252;
+  --bg-300: #1F375B;
+  --line-100: #224168;
+  --line-200: #818E95;
+  --fg-100: #FFFFFF;
+  --fg-200: #C2CBD1;
+  --fg-300: #99A8B1;
+  --accent: #0E67B3;
+  --accent-hover: #0B5799;
+  --on-accent: #FFFFFF;
+  --accent-ink: #43ADFF;
+  --accent-soft: #123A63;
+  --brand: #1BB152;
+  --success: #1BB152;
+  --success-soft: #0B2E22;
+  --warning: #F99F4A;
+  --warning-soft: #3A2E22;
+  --danger: #FF4F4F;
+  --danger-fill: #BF2D2D;
+  --danger-soft: #3A1E2A;
+  --on-danger: #FFFFFF;
+  --chrome-bg: #162740;
+  --chrome-hover: #1C3252;
+  --chrome-active: #294B75;
+  --chrome-line: #224168;
+  --chrome-fg: #FFFFFF;
+  --chrome-fg-muted: #C2CBD1;
+  --chrome-label: #99A8B1;
+  --scrim: rgba(14, 26, 43, 0.72);
+  --shadow-pop: 0 8px 24px rgba(5, 12, 22, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-overlay: 0 24px 64px rgba(5, 12, 22, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-000: #F5F8FC;
+  --bg-100: #FFFFFF;
+  --bg-200: #F0F3F8;
+  --bg-300: #E4E8EE;
+  --line-100: #E4E8EE;
+  --line-200: #818E95;
+  --fg-100: #1F375B;
+  --fg-200: #455058;
+  --fg-300: #5B6770;
+  --accent: #0E67B3;
+  --accent-hover: #0B5799;
+  --on-accent: #FFFFFF;
+  --accent-ink: #0E67B3;
+  --accent-soft: #E3F1FF;
+  --brand: #1BB152;
+  --success: #137C39;
+  --success-soft: #E2F5E9;
+  --warning: #94500E;
+  --warning-soft: #FDF0E3;
+  --danger: #BF2D2D;
+  --danger-fill: #BF2D2D;
+  --danger-soft: #FBE7E7;
+  --on-danger: #FFFFFF;
+  --chrome-bg: #1F375B;
+  --chrome-hover: #224168;
+  --chrome-active: #294B75;
+  --chrome-line: #294B75;
+  --chrome-fg: #FFFFFF;
+  --chrome-fg-muted: #C2CBD1;
+  --chrome-label: #99A8B1;
+  --scrim: rgba(31, 55, 91, 0.4);
+  --shadow-pop: 0 8px 24px rgba(31, 55, 91, 0.14), 0 0 0 1px rgba(31, 55, 91, 0.08);
+  --shadow-overlay: 0 24px 64px rgba(31, 55, 91, 0.22), 0 0 0 1px rgba(31, 55, 91, 0.08);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg-000: #F5F8FC;
+    --bg-100: #FFFFFF;
+    --bg-200: #F0F3F8;
+    --bg-300: #E4E8EE;
+    --line-100: #E4E8EE;
+    --line-200: #818E95;
+    --fg-100: #1F375B;
+    --fg-200: #455058;
+    --fg-300: #5B6770;
+    --accent: #0E67B3;
+    --accent-hover: #0B5799;
+    --on-accent: #FFFFFF;
+    --accent-ink: #0E67B3;
+    --accent-soft: #E3F1FF;
+    --brand: #1BB152;
+    --success: #137C39;
+    --success-soft: #E2F5E9;
+    --warning: #94500E;
+    --warning-soft: #FDF0E3;
+    --danger: #BF2D2D;
+    --danger-fill: #BF2D2D;
+    --danger-soft: #FBE7E7;
+    --on-danger: #FFFFFF;
+    --chrome-bg: #1F375B;
+    --chrome-hover: #224168;
+    --chrome-active: #294B75;
+    --chrome-line: #294B75;
+    --chrome-fg: #FFFFFF;
+    --chrome-fg-muted: #C2CBD1;
+    --chrome-label: #99A8B1;
+    --scrim: rgba(31, 55, 91, 0.4);
+    --shadow-pop: 0 8px 24px rgba(31, 55, 91, 0.14), 0 0 0 1px rgba(31, 55, 91, 0.08);
+    --shadow-overlay: 0 24px 64px rgba(31, 55, 91, 0.22), 0 0 0 1px rgba(31, 55, 91, 0.08);
+  }
+}

@@ -60,6 +60,9 @@ type peer struct {
 	lastRx atomic.Int64      // UnixNano of the last packet from the client
 	dev    udprdma2.DeviceID // with Config.Keys: the device that opened the session (s.mu)
 
+	created time.Time    // when the session was opened (read-only after newPeer)
+	payload atomic.Int32 // payload size of the HELLO answered most recently
+
 	cc        *udprdma2.BBRLite
 	txBytes   atomic.Uint64 // bytes handed to the UDP socket for this session
 	rebinds   atomic.Uint64
@@ -105,7 +108,9 @@ func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload i
 		wake:    make(chan struct{}, 1),
 		space:   make(chan struct{}, 1),
 		slots:   make(chan struct{}, s.cfg.QueuedReplies),
+		created: time.Now(),
 	}
+	p.payload.Store(int32(maxPayload))
 	p.addr.Store(addr)
 	p.setTags(addr)
 	p.ctx, p.cancel = context.WithCancel(context.Background())
@@ -152,11 +157,13 @@ func (p *peer) hello(epoch uint8, maxPayload int) (ok, resumed bool) {
 		// Retransmission or another probe of the current epoch: re-answer.
 		// R22: resumed = whether this session has accepted any request.
 		p.sess.SetMaxPayload(maxPayload)
+		p.payload.Store(int32(maxPayload))
 		return true, p.ran.Load()
 	case d >= 128:
 		return false, false
 	}
 	p.sess.SetMaxPayload(maxPayload)
+	p.payload.Store(int32(maxPayload))
 	p.epoch = epoch
 	p.gen++
 	p.dead = false
