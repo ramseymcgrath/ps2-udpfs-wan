@@ -17,6 +17,7 @@ set(SOURCES
     src/options.c
     src/neutrino.c
     src/target.c
+    src/plays.c
     src/forwarder.c
     src/cheats.c
     src/vmc.c
