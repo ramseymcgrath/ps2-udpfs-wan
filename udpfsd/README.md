@@ -10,7 +10,9 @@ A Go implementation of the UDPFS/UDPRDMA server used for serving filesystems and
 - Serve a filesystem directory, a block device image, or both at once
 - On-the-fly decompression of CSO, ZSO, and CHD disc images
 - Multiple concurrent clients
-- Read-only mode
+- Read-only mode, or writes limited to some folders (`-writable`)
+- Per-game memory cards made from a template card on first open (`-vmc-template`), and a history of each card's last versions (`-vmc-history`)
+- The server's time, for clients that set their clock: a stat of `/.udpfs-now` returns the current UTC time as its modification time (ps2sync uses it)
 
 This server is based on the original [UDPFS server from Neutrino](https://github.com/rickgaiser/neutrino/blob/master/pc/udpfs_server.py), written in Python.  
 The Go port keeps the same protocol and feature set; compared to the original, it adds:

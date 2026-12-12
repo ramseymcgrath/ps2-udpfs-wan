@@ -24,7 +24,12 @@ What is new compared with the stock udpfs:
   less IOP RAM).
 - **ps2sync**: keeps the PS2's `neutrino/` folder up to date from the server,
   with signed and verified manifests and all-or-nothing updates. It can run
-  automatically at every boot.
+  automatically at every boot, and sets the PS2's clock from the server's.
+- **Per-game memory cards with history**: each network game gets its own
+  card on the server, made from your shared card, and the server can keep
+  the last versions of each card.
+- **Cheats**: NHDDL lists a game's codes from `CHEATS/<game ID>.cht` and
+  Neutrino applies the ones you pick. Widescreen codes are on by default.
 
 Tested on a fat PS2 with the official network adapter and an internal HDD
 (PSBBN Definitive / OSDMenu layout). It was tested both on the LAN and through
@@ -80,7 +85,8 @@ Your game folder uses the usual OPL layout:
 games/
   DVD/  *.iso, *.zso, *.cso (*.chd with the Docker build)
   CD/
-  VMC/  memory card images (NHDDL creates one per game)
+  VMC/  memory card images (one per game, see "Memory cards")
+  CHEATS/  <game ID>.cht cheat files (optional, see "Cheats")
   ART/  CFG/  (optional)
 ```
 
@@ -141,9 +147,35 @@ network with short leases, reserve the PS2's address on your router.
 Network games save to memory card images in the share's `VMC/` folder.
 
 - **Shared card:** set it in `nhddl/global.yaml`, for example `mc0: /VMC/shared.bin`.
-- **Per-game cards:** with a shared card set and the server run with `-vmc-template shared.bin` (`VMC_TEMPLATE`), each game gets its own card, `VMC/<game ID>_0.bin`. The server creates it as a copy of the shared card the first time the game is launched, so existing saves carry over. Pick "Memory card" in a game's options to use the shared card instead, or turn memory card emulation off. Without `-vmc-template`, games keep using the shared card.
+- **Per-game cards:** with a shared card set, each game uses its own card,
+  `VMC/<game ID>_0.bin`, for example `VMC/SLUS_212.69_0.bin`.
+  - Run the server with `-vmc-template shared.bin` (`VMC_TEMPLATE`) and it
+    makes a game's card the first time the game is launched, as a copy of
+    the shared card, so existing saves carry over.
+  - To set up a whole library at once, copy the shared card to
+    `VMC/<game ID>_0.bin` for each game while the PS2 is off. The game IDs
+    are the ones on NHDDL's title screen.
+  - When a game's card can't be opened, the game uses the shared card.
+    `nhddl/launch-args.txt` says which card a launch used, and why.
+  - Pick "Memory card" in a game's options to use the shared card instead,
+    or to turn memory card emulation off for that game.
 - **Undoing a bad session:** run the server with `-vmc-history N` (`VMC_HISTORY`). It keeps the last N versions of each card in `.vmc-history/<card>/`, saved each time a game opens the card. To go back, copy a version over the card while the PS2 is off.
 
+## Cheats
+
+Put cheat files in the share's `CHEATS/` folder, one per game, named
+`<game ID>.cht` (OPL's `.cht` format). NHDDL also looks in `CHEATS/` on the
+PS2's own drive first.
+
+- **Choosing:** open a game's options and pick "Cheats". The list shows
+  each code and how many of Neutrino's 250 code lines and 5 hooks the
+  selection uses. Your choice is saved in the game's options.
+- **Defaults:** codes with "widescreen" in their name are on until you
+  change the selection.
+- **Game versions:** some releases share a game ID, such as GTA San Andreas
+  v1.03 and v3.00, but codes only work on the release they were made for.
+  When the cheat file's title names a version, like `(v1.03)`, and the ISO
+  name names a different one, NHDDL doesn't list or apply the cheats.
 ## Keeping the PS2 up to date
 
 `ps2sync.elf` copies a `NEUTRINO-V2/` folder from the server onto the PS2's
@@ -164,6 +196,11 @@ NHDDL, so a console updates itself. See [docs/PS2SYNC.md](docs/PS2SYNC.md).
   issue, not this build.
 - ps2sync falls back to the address 192.168.3.5 when DHCP fails. Pass
   `ip=a.b.c.d` to pick another.
+- The PS2 kernel passes at most 256 bytes of arguments to a program. NHDDL
+  passes the game and memory card paths in a config file (`nhddl-launch.toml`,
+  next to `neutrino.elf`) to stay under it, but long extra arguments in a
+  game's options can still go over. The launch then stops on a black screen.
+  `nhddl/launch-args.txt` shows how many bytes the last launch used.
 
 ## Building from source
 
