@@ -11,3 +11,4 @@ udpfsd/udpfsd-nocgo
 stage/
 dist/
 releases/
+__pycache__/
