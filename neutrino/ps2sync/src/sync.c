@@ -692,7 +692,7 @@ int sync_covers(const sync_cfg_t *cfg, const char *index_path, const char *src_d
         cfg->log("FAIL covers: cannot read %s (%d)\n", index_path, r);
         return -1;
     }
-    /* make it a string; count entries for the progress bar */
+    /* make it a string and count entries for the progress bar */
     {
         uint8_t *p = realloc(idx, idxlen + 1);
         if (!p) {

@@ -34,7 +34,7 @@ func Setup(w io.Writer, format, level string) error {
 		return fmt.Errorf("log format %q: want json or text", format)
 	}
 	slog.SetDefault(slog.New(h))
-	// slog.SetDefault already routes the log package to h at Info; replace
+	// slog.SetDefault already routes the log package to h at Info. Replace
 	// that bridge with one that turns "component: message" into an attribute
 	log.SetFlags(0)
 	log.SetPrefix("")

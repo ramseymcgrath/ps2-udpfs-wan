@@ -112,7 +112,7 @@ func TestOwnershipChangesAtomically(t *testing.T) {
 	ipA, ipB := clientIP(&net.UDPAddr{IP: net.ParseIP("10.0.0.1")}), clientIP(&net.UDPAddr{IP: net.ParseIP("10.0.0.2")})
 	owners.open(ipA, func() (int32, StatInfo, error) { return 7, StatInfo{}, nil })
 
-	// While A's close runs, nobody can check or take the slot; once it
+	// While A's close runs, nobody can check or take the slot. Once it
 	// returns, the slot is closed and unowned.
 	closed := make(chan struct{})
 	done := make(chan bool)
@@ -127,7 +127,7 @@ func TestOwnershipChangesAtomically(t *testing.T) {
 	if <-done {
 		t.Fatal("handle still owned after close")
 	}
-	// B reopening the slot takes it over; A can no longer close it.
+	// B reopening the slot takes it over, and A can no longer close it.
 	owners.open(ipB, func() (int32, StatInfo, error) { return 7, StatInfo{}, nil })
 	if owned, _ := owners.closeOwned(7, ipA, func(int32) error { t.Fatal("A closed B's handle"); return nil }); owned {
 		t.Fatal("stale owner still owns the slot")

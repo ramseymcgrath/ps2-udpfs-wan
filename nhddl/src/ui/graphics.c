@@ -80,7 +80,7 @@ void drawBackground() {
                           BGBottomColor, BGBottomColor);
 }
 
-// Draws a filled rectangle; alpha below 0x80 blends with what is behind it
+// Draws a filled rectangle. Alpha below 0x80 blends with what is behind it
 void drawRect(float x1, float y1, float x2, float y2, int z, uint64_t color) { gsKit_prim_sprite(gsGlobal, x1, y1, x2, y2, z, color); }
 
 // Returns icon height

@@ -53,7 +53,7 @@ How an update is applied:
 
 Before syncing, ps2sync sets the PS2's clock from the server's when they
 differ by more than 2 seconds (a dry run leaves it alone). The server must
-be recent enough to answer `/.udpfs-now`; with an older one the clock is
+be recent enough to answer `/.udpfs-now`. With an older one the clock is
 left as it is.
 
 Arguments (from a launcher that passes them, or the boot entry below):
