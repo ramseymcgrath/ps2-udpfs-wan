@@ -1,0 +1,41 @@
+{
+	"sessions": [
+		{
+			"id": "abcd1234",
+			"addr": "127.0.0.1:1234",
+			"mac": "aa:bb:cc:dd:ee:ff",
+			"game": "game.iso",
+			"cards": [
+				"slot1.bin",
+				"slot2.bin"
+			],
+			"files": [
+				"/vmc/slot1.bin",
+				"DVD\\game.iso",
+				"VMC\\slot2.bin",
+				"DVD/other.iso"
+			],
+			"started": "2026-12-12T18:37:51.874932471Z",
+			"age_seconds": 300,
+			"last_seen": "2026-12-12T18:38:51.874932471Z",
+			"rtt_ms": 12.5,
+			"retransmits": 1,
+			"sent": 39,
+			"loss": 0.025
+		},
+		{
+			"id": "abcd1235",
+			"addr": "",
+			"game": "",
+			"cards": [],
+			"files": [],
+			"started": "2026-12-12T18:37:51.874932471Z",
+			"age_seconds": 300,
+			"last_seen": "2026-12-12T18:38:51.874932471Z",
+			"rtt_ms": 0,
+			"retransmits": 0,
+			"sent": 0,
+			"loss": 0
+		}
+	]
+}

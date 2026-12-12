@@ -1,0 +1,24 @@
+{
+	"cards": [
+		{
+			"name": "a.bin",
+			"size": 7,
+			"modified": "2026-12-12T18:42:51.871354109Z",
+			"open": false,
+			"versions": [
+				{
+					"name": "20200101-000000.bin",
+					"size": 3,
+					"modified": "2026-12-12T18:42:51.871354109Z"
+				}
+			]
+		},
+		{
+			"name": "b.bin",
+			"size": 7,
+			"modified": "2026-12-12T18:42:51.871354109Z",
+			"open": false,
+			"versions": []
+		}
+	]
+}
