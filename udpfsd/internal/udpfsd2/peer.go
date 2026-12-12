@@ -58,7 +58,8 @@ type peer struct {
 	addr   atomic.Pointer[net.UDPAddr]
 	sess   *udprdma2.Session
 	lastRx atomic.Int64      // UnixNano of the last packet from the client
-	dev    udprdma2.DeviceID // with Config.Keys: the device that opened the session (s.mu)
+	dev    udprdma2.DeviceID // device that opened the session
+	signed bool
 
 	cc        *udprdma2.BBRLite
 	txBytes   atomic.Uint64 // bytes handed to the UDP socket for this session
@@ -95,10 +96,12 @@ type peer struct {
 	slots    chan struct{} // replies handed to the transport (QueuedReplies)
 }
 
-func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload int) *peer {
+func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload int, dev udprdma2.DeviceID, signed bool) *peer {
 	p := &peer{
 		srv:     s,
 		id:      id,
+		dev:     dev,
+		signed:  signed,
 		epoch:   epoch,
 		gen:     1,
 		pending: map[uint32]*req{},
