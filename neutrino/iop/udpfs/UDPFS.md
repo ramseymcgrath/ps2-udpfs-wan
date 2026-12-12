@@ -279,6 +279,20 @@ Shared between file writes (WRITE_REQ) and block writes (BWRITE_REQ).
 | reserved | 3 | Must be 0 |
 | handle | 4 | Server directory handle |
 
+#### Paged DREAD_REQ (12 bytes)
+
+| Field | Bytes | Description |
+|-------|-------|-------------|
+| msg_type | 1 | 0x1C (DREAD_REQ) |
+| flags | 1 | Bit 0 is UDPFS_DREAD_F_PAGE (0x01) |
+| reserved | 2 | Must be 0 |
+| handle | 4 | Server directory handle |
+| max_data | 4 | Maximum reply data bytes the client can receive |
+
+A server uses paging only when the request is at least 12 bytes and
+UDPFS_DREAD_F_PAGE is set. Old servers ignore the flag and extra bytes
+and return a legacy reply with byte 1 set to 0.
+
 ### DREAD_REPLY (48 bytes + name)
 
 ```
@@ -324,6 +338,33 @@ Shared between file writes (WRITE_REQ) and block writes (BWRITE_REQ).
 | atime | 8 | Access time |
 | mtime | 8 | Modification time |
 | name | var | Null-terminated, padded to 4-byte boundary (only if result > 0) |
+
+#### Paged DREAD_REPLY (48-byte app header + entries)
+
+Byte 1 of the app header contains UDPFS_DREAD_F_PAGE. It also contains
+UDPFS_DREAD_F_EOF (0x02) if the server reached the end of the directory
+while filling the page. The name_len and stat fields are zero. The result
+contains the entry count, up to UDPFS_DREAD_PAGE_MAX (32). A result of zero
+means end of directory. A negative result carries an errno.
+
+The reply data is a sequence of entries. Each starts with this 44-byte
+header, followed by its NUL-terminated name padded to a 4-byte boundary.
+
+| Field | Bytes | Description |
+|-------|-------|-------------|
+| name_len | 2 | Name length excluding the NUL terminator |
+| reserved | 2 | Must be 0 |
+| mode | 4 | FIO_S_IFREG / FIO_S_IFDIR |
+| attr | 4 | File attributes |
+| size | 4 | File size low 32 bits |
+| hisize | 4 | File size high 32 bits |
+| ctime | 8 | Creation time |
+| atime | 8 | Access time |
+| mtime | 8 | Modification time |
+
+The page data never exceeds max_data. An entry that does not fit is saved
+for the next DREAD on the handle. If the first entry does not fit, the
+server returns -ENAMETOOLONG and keeps the entry for the next request.
 
 ### GETSTAT_REQ (4 bytes + path)
 
@@ -618,7 +659,7 @@ Negative results in reply messages indicate errors using negated POSIX errno val
 | -EBADF | -9 | Bad file handle |
 | -EACCES | -13 | Permission denied (read-only, path traversal) |
 | -EMFILE | -24 | Too many open files |
-| -ENAMETOOLONG | -36 | Path exceeds 256 characters |
+| -ENAMETOOLONG | -91 | Path exceeds 256 characters or a directory entry exceeds the page data limit |
 
 ## Constants
 

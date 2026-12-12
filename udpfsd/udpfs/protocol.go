@@ -30,6 +30,15 @@ const (
 	MsgBwriteReq MsgType = 0x2A
 )
 
+const (
+	DreadFPage      = 0x01
+	DreadFEOF       = 0x02
+	DreadPageMax    = 32
+	DreadPageReqLen = 12
+	DreadReplyLen   = 48
+	DreadEntryLen   = 44
+)
+
 func (m MsgType) String() string {
 	switch m {
 	case MsgOpenReq:
