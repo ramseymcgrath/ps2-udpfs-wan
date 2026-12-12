@@ -15,6 +15,8 @@ services:
       WRITABLE: "VMC,nhddl"   # the rest of the share is read-only
       VMC_TEMPLATE: shared.bin  # make each game's VMC/<game ID>_0.bin from VMC/shared.bin on first launch
       VMC_HISTORY: "10"         # keep the last 10 versions of each card in .vmc-history/
+      LOG_FORMAT: json          # one JSON object per log line, for log collectors
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318   # export metrics over OTLP/HTTP
       # MAX_DEVICES: "4"            # the shared (*) key works for the first 4 consoles only
       # DEVICES_FILE: /state/devices   # where they are remembered (mount ./state:/state, writable by uid 1000)
     volumes:

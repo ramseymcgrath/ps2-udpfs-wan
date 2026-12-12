@@ -99,12 +99,42 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `DEVICES_FILE` | `-devices-file` | v2 with `-max-devices`: file the server keeps those consoles in, one MAC per line; delete a line to forget one |
 | `AUTH_FAIL_LIMIT` | `-auth-fail-limit` | v2 with `-keys`: refused connection attempts from one IP address within a minute before it is ignored (default: 10, negative = never). An address with a live session is never ignored |
 | `AUTH_LOCKOUT` | `-auth-lockout` | v2 with `-keys`: how long such an address is ignored (default: 10m) |
-| `VERBOSE` | `-verbose` | Enable verbose output |
+| `VERBOSE` | `-verbose` | Enable verbose output. With `LOG_LEVEL` unset, also logs at debug level |
+| `LOG_FORMAT` | `-log-format` | `text` (default: `key=value` fields) or `json` (one JSON object per line, for log collectors) |
+| `LOG_LEVEL` | `-log-level` | Lowest level logged: `debug`, `info` (default), `warn` or `error` |
 | `METRICS` | `-metrics` | Enable server statistics logging |
 | `METRICS_PERIOD` | `-metrics-period` | Metric logging period in Go time.Duration format (default: 1m) |
 | `NO_COMPRESSION` | `-no-compression` | Disable transparent decompression for CHD/CSO/ZSO (enabled by default) |
 | `COMPRESSION_CACHE_SIZE` | `-compression-cache-size` | Number of cached blocks per file (default: 32) |
 | `PEER_TIMEOUT` | `-peer-timeout` | Time before inactive peer gets removed in Go time.Duration format (default: 1h) |
+
+### Logs and metrics
+
+Logs are structured (Go's `log/slog`): every line has a time, a level, a
+message and fields such as `component` (`fs`, `udpfsd2`, ...), `session`,
+`device`, `path` and `err`. Set `LOG_FORMAT=json` to get one JSON object
+per line for Vector, Datadog, Loki and similar collectors.
+
+The server exports metrics with OpenTelemetry over OTLP/HTTP when an OTLP
+endpoint is set, using the standard OpenTelemetry environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Collector base URL, e.g. `http://otel-collector:4318`. Metrics go to `/v1/metrics`. Unset: no export |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Full metrics URL, instead of the base URL |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers for the collector, e.g. an API key |
+| `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between exports (default 60000) |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | Resource attributes. The service name defaults to `udpfsd` |
+| `OTEL_SDK_DISABLED=true`, `OTEL_METRICS_EXPORTER=none` | Turn the export off |
+
+Exported metrics:
+
+- **Server counters:** `udpfsd.sessions` (live sessions), `udpfsd.session.resets`, `.rebinds`, `.resumes`, `.dead_peers` and `.evicted`, `udpfsd.writes.applied` and `.duplicates`, and `udpfsd.auth.rejected` and `.lockouts`.
+- **Files:** `udpfsd.vmc.cards_created`, `udpfsd.vmc.history_saved` and `udpfsd.fs.open_refused`.
+- **Per session:** the transport metrics that `DOGSTATSD_ADDR` also sends, with `session` and `peer` attributes: `udpfsd.srtt_ms`, `udpfsd.cwnd`, `udpfsd.loss_ratio`, `udpfsd.queue_depth`, `udpfsd.request_ms`, `udpfsd.retransmits`, `udpfsd.tx_bytes`, `udpfsd.stall` and `udpfsd.rebinds`, and the PS2's own counters as `ps2.client.*`.
+
+`DOGSTATSD_ADDR` (a DogStatsD `host:port`) still works, alone or together
+with OTLP.
 
 ### Limitations
 
@@ -176,7 +206,7 @@ For complete protocol specifications, see:
 
 ### Prerequisites
 
-- Go 1.25 or later
+- Go 1.26 or later
 - libchdr for CHD support (optional, requires CGO)
 
 ### Building with CGO (Required for CHD support)

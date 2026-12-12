@@ -2,7 +2,6 @@ package fs
 
 import (
 	"io"
-	"log"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -117,14 +116,14 @@ func (s *Backend) allocHandle(h handle) int32 {
 	if time.Since(oldestHandleTimestamp) >= handleMaxLastUsed {
 		// If the oldest handle hasn't been used for at least handleMaxLastUsed,
 		// close and reallocate its index to the new handle
-		log.Printf("fs: no free handles left, evicting handle %d", oldestHandle+1)
+		logger().Warn("no free handles left, evicting the oldest", "handle", oldestHandle+1)
 		s.handles[oldestHandle].Close()
 		s.handles[oldestHandle] = h
 		s.lastUsed[oldestHandle] = time.Now()
 		s.nextSlot = (oldestHandle + 1) % int(maxHandles)
 		return int32(oldestHandle + 1)
 	}
-	log.Println("fs: no free handles left")
+	logger().Warn("no free handles left")
 	return -udpfs.EMFILE
 }
 

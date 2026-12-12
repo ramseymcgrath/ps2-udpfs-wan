@@ -6,7 +6,6 @@ package udpfsd2
 import (
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -193,7 +192,7 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("udpfsd2: device list: %w", err)
 		}
 		if n := len(s.devices.ids); n > 0 {
-			log.Printf("udpfsd2: shared key: %d of %d device(s) known", n, cfg.MaxDevices)
+			logger().Info("shared key devices", "known", n, "max", cfg.MaxDevices)
 		}
 	}
 	if s.disc, err = listen(cfg.DiscoveryAddr); err != nil {
@@ -214,8 +213,8 @@ func New(cfg Config) (*Server, error) {
 	go s.readLoop(s.disc)
 	go s.readLoop(s.data)
 	go s.janitor()
-	log.Printf("udpfsd2: v2 server on %s (discovery) / %s (data), dead peer %v, idle TTL %v",
-		s.disc.LocalAddr(), s.data.LocalAddr(), cfg.DeadPeer, cfg.IdleTTL)
+	logger().Info("v2 server listening", "discovery", s.disc.LocalAddr().String(), "data", s.data.LocalAddr().String(),
+		"dead_peer", cfg.DeadPeer.String(), "idle_ttl", cfg.IdleTTL.String())
 	return s, nil
 }
 
@@ -399,11 +398,11 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		pr.lastRx.Store(time.Now().UnixNano())
 		s.mu.Unlock()
 		// Always logged (one line per connection): who connected and when.
+		attrs := []any{"session", sessionID(h.SessionID), "addr", a.String(), "payload", p, "epoch", h.Epoch}
 		if s.cfg.Keys != nil {
-			log.Printf("udpfsd2: new session %08x from %s, device %s (payload %d, epoch %d)", h.SessionID, &a, dev, p, h.Epoch)
-		} else {
-			log.Printf("udpfsd2: new session %08x from %s (payload %d, epoch %d)", h.SessionID, &a, p, h.Epoch)
+			attrs = append(attrs, "device", dev.String())
 		}
+		logger().Info("new session", attrs...)
 	} else {
 		// Epochs only move forward (serial arithmetic, half window 128):
 		// a delayed HELLO from an older epoch is ignored, not answered.
@@ -421,7 +420,7 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 			pr.setTags(&a)
 			pr.rebinds.Add(1)
 			s.stats.rebinds.Add(1)
-			log.Printf("udpfsd2: session %08x rebound %s -> %s", h.SessionID, old, &a)
+			logger().Info("session moved to a new address", "session", sessionID(h.SessionID), "from", old.String(), "to", a.String())
 		}
 		displaced = s.takeAddrLocked(pr, &a)
 		pr.lastRx.Store(time.Now().UnixNano())
@@ -432,12 +431,12 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		// The address now belongs to another session: stop the old one
 		// from sending there (M4). It keeps its handles (R27) and resumes
 		// with its next HELLO.
-		log.Printf("udpfsd2: session %08x displaced from %s by session %08x; quiescing it", displaced.id, &a, h.SessionID)
+		logger().Info("session displaced by a newer one from its address", "session", sessionID(displaced.id), "addr", a.String(), "by", sessionID(h.SessionID))
 		displaced.quiesce()
 	}
 	if evict != nil {
 		s.stats.evicted.Add(1)
-		log.Printf("udpfsd2: %d sessions, evicting idle session %08x", s.cfg.MaxSessions, evict.id)
+		logger().Warn("too many sessions, evicting an idle one", "session", sessionID(evict.id), "max_sessions", s.cfg.MaxSessions)
 		evict.close()
 		s.releasePeer(evict)
 	}
@@ -466,7 +465,7 @@ func (s *Server) rejectHello(addr *net.UDPAddr, why string) {
 	if now-last < int64(10*time.Second) || !s.stats.authLogged.CompareAndSwap(last, now) {
 		return
 	}
-	log.Printf("udpfsd2: ignored HELLO from %s: %s (%d ignored so far)", addr, why, n)
+	logger().Warn("ignored HELLO", "addr", addr.String(), "why", why, "ignored_total", n)
 }
 
 // authFail counts refused HELLOs from one IP address.
@@ -536,7 +535,7 @@ func (s *Server) authFailed(addr *net.UDPAddr) {
 		f.locked = now.Add(s.cfg.AuthLockout)
 		f.n = 0
 		s.stats.authLockouts.Add(1)
-		log.Printf("udpfsd2: %d refused HELLOs from %s within %v: ignoring it for %v", s.cfg.AuthFailLimit, ip, authFailWindow, s.cfg.AuthLockout)
+		logger().Warn("address locked out after refused HELLOs", "ip", ip, "refused", s.cfg.AuthFailLimit, "window", authFailWindow.String(), "lockout", s.cfg.AuthLockout.String())
 	}
 }
 
@@ -606,7 +605,7 @@ func (s *Server) janitor() {
 		}
 		s.mu.Unlock()
 		for _, p := range idle {
-			log.Printf("udpfsd2: session %08x idle for %v, closing it and its handles", p.id, s.cfg.IdleTTL)
+			logger().Info("closing an idle session and its handles", "session", sessionID(p.id), "idle", s.cfg.IdleTTL.String())
 			p.close()
 			s.releasePeer(p)
 		}
