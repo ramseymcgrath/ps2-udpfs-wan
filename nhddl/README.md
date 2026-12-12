@@ -118,17 +118,17 @@ running DHCP again after each IOP reboot. This needs the ps2-netplay Neutrino lo
 
 By default the PS2 finds the UDPFS server by broadcast, which only works on the same network.
 To use a server on another subnet or across the internet, set in `nhddl.yaml`:
-- `udpfs_server`: the server's address or host name, optionally with `:port` (the server's data port,
-  62977 by default): `203.0.113.7`, `ps2.example.com` or `ps2.example.com:62977`. A host name is looked
-  up with the DNS server from the DHCP lease (or `udpfs_dns`) every time the PS2 connects, so a server
-  whose address changes only needs its DNS record updated.
+- Set `udpfs_server` to an IPv4 address or host name, or to a comma-separated list of up to four entries.
+  Each entry can include `:port` (the data port defaults to 62977). For example, set
+  `udpfs_server: 192.168.1.10, ps2.example.com:62977` to try the LAN address first.
+  NHDDL uses the first server that answers. It looks up host names using the DNS server from DHCP or `udpfs_dns`.
 - `udpfs_key`: this PS2's key, if the server requires one (`udpfsd -keys`). The server's key file ties it
   to the network adapter's MAC address, or to any device (a `*` line). Treat it like a password.
 - with a static `udpfs_ip`, also `udpfs_mask` and `udpfs_gw` (your router), and `udpfs_dns` for a host
-  name in `udpfs_server`. DHCP gets all three from the lease; `udpfs_dns` replaces the lease's DNS server.
+  name in `udpfs_server`. DHCP gets all three from the lease. Set `udpfs_dns` to override the lease's DNS server.
 
-NHDDL passes all of this on to Neutrino (`-ip=` with the route and DNS server, `-server=`, `-key=`), so the Neutrino config files
-need no changes. This needs the ps2-netplay Neutrino loader and UDPFS modules, and a v2 server.
+NHDDL passes the PS2 address with its route and DNS server (`-ip=`), the selected endpoint (`-server=`),
+and the key (`-key=`) to Neutrino. This needs the ps2-netplay Neutrino loader and UDPFS modules, and a v2 server.
 
 Make sure to set the IP address (or `ip=dhcp`) in Neutrino config files (as of Neutrino 1.8.0, `config/bsd-udpfs.toml`).  
 Consult Neutrino documentation for more details.

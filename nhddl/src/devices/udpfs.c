@@ -27,6 +27,95 @@ typedef struct {
 // Mirrors UDPFS_DEVCTL_GET_STATS and udpfs_live_stats_t
 #define UDPFS_DEVCTL_GET_STATS 0x5502
 
+// Mirrors UDPFS_DEVCTL_GET_SERVERS and udpfs_servers_report_t.
+#define UDPFS_DEVCTL_GET_SERVERS 0x5503
+#define UDPFS_SERVERS_MAX 4
+#define UDPFS_SERVER_ANSWERED 1
+#define UDPFS_SERVER_BAD_ENTRY 2
+#define UDPFS_SERVER_LOOKUP_FAILED 3
+#define UDPFS_SERVER_NO_ANSWER 4
+
+typedef struct {
+  char text[72];
+  uint16_t port;
+  uint32_t ip, result;
+  int32_t detail;
+} udpfsServerEntry;
+
+typedef struct {
+  uint32_t count;
+  int32_t chosen;
+  uint32_t ignored, broadcast_result;
+  udpfsServerEntry entries[UDPFS_SERVERS_MAX];
+} udpfsServersReport;
+
+static char chosenServer[72], serverStatus[640];
+static int haveServerReport;
+
+char *udpfsLaunchServer(void) {
+  return haveServerReport ? chosenServer : LAUNCHER_OPTIONS.udpfsServer;
+}
+
+const char *udpfsLaunchStatus(void) {
+  return serverStatus;
+}
+
+static void logServerStatus(const char *line, UILogLevelType level) {
+  size_t len = strlen(serverStatus);
+  uiSplashLogString(level, "%s", line);
+  snprintf(serverStatus + len, sizeof(serverStatus) - len, "%s", line);
+}
+
+// Returns a negative value when a report confirms the connection failed.
+static int readServerReport(void) {
+  udpfsServersReport report = {0};
+  char line[128];
+
+  chosenServer[0] = '\0';
+  serverStatus[0] = '\0';
+  haveServerReport = 0;
+  if (fileXioDevctl(udpfsMountpoint, UDPFS_DEVCTL_GET_SERVERS, NULL, 0, &report, sizeof(report)) < 0 ||
+      report.count > UDPFS_SERVERS_MAX || report.chosen < -1 || report.chosen >= (int32_t)report.count)
+    return 0;
+  haveServerReport = 1;
+  if (!LAUNCHER_OPTIONS.udpfsServer[0])
+    return 0;
+
+  for (uint32_t i = 0; i < report.count; i++) {
+    const udpfsServerEntry *entry = &report.entries[i];
+    switch (entry->result) {
+    case UDPFS_SERVER_BAD_ENTRY:
+      snprintf(line, sizeof(line), "UDPFS: %s: bad entry\n", entry->text);
+      break;
+    case UDPFS_SERVER_LOOKUP_FAILED:
+      snprintf(line, sizeof(line), "UDPFS: %s: lookup failed (%d)\n", entry->text, (int)entry->detail);
+      break;
+    case UDPFS_SERVER_NO_ANSWER:
+      snprintf(line, sizeof(line), "UDPFS: %s: no answer\n", entry->text);
+      break;
+    default:
+      continue;
+    }
+    logServerStatus(line, LEVEL_INFO);
+  }
+  if (report.ignored) {
+    snprintf(line, sizeof(line), "UDPFS: ignoring %u extra server entries\n", (unsigned)report.ignored);
+    logServerStatus(line, LEVEL_INFO);
+  }
+  if (report.chosen >= 0) {
+    const udpfsServerEntry *entry = &report.entries[report.chosen];
+    snprintf(chosenServer, sizeof(chosenServer), "%s", entry->text);
+    snprintf(line, sizeof(line), "UDPFS: using %s\n", chosenServer);
+    logServerStatus(line, LEVEL_INFO);
+  } else if (report.broadcast_result == UDPFS_SERVER_ANSWERED) {
+    logServerStatus("UDPFS: using broadcast discovery\n", LEVEL_INFO);
+  } else {
+    logServerStatus("UDPFS: no server answered\n", LEVEL_ERROR);
+    return -ENODEV;
+  }
+  return 0;
+}
+
 int udpfsGetLinkStats(udpfsLinkStats *stats) {
   memset(stats, 0, sizeof(*stats));
   int r = fileXioDevctl(udpfsMountpoint, UDPFS_DEVCTL_GET_STATS, NULL, 0, stats, sizeof(*stats));
@@ -77,6 +166,9 @@ int initUDPFSDevices(int newDeviceIdx) {
   DIR *directory;
 
   int deviceCount = 0;
+
+  if (readServerReport() < 0)
+    return 0;
 
   // Check right away, then every 100 ms for up to 40 seconds
   const struct timespec retryDelay = {.tv_nsec = 100000000};
