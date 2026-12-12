@@ -45,6 +45,8 @@ Target *copyTarget(Target *src) {
   copy->fullPath = strdup(src->fullPath);
   copy->name = strdup(src->name);
   copy->id = strdup(src->id);
+  copy->lastPlayed = src->lastPlayed;
+  copy->playSeconds = src->playSeconds;
   copy->device = src->device;
 
   return copy;

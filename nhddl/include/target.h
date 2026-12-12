@@ -9,10 +9,12 @@ struct DeviceMapEntry;
 
 // An entry in TargetList
 typedef struct Target {
-  uint16_t idx;           // ISO index (monotonically increasing). Used to uniquely identify the list entry
+  uint16_t idx;           // Position in the title list
   char *fullPath;         // Full path to ISO
   char *name;             // Target name (extracted from file name)
   char *id;               // Title ID
+  uint32_t lastPlayed;    // Last play in Unix seconds, or 0 if unavailable
+  uint32_t playSeconds;   // Total recorded seconds, which can be 0 even after a play
   struct DeviceMapEntry *device; // Device entry
 
   struct Target *prev; // Previous target in the list
