@@ -81,6 +81,7 @@ func registerServerMetrics(meter metric.Meter, server *udpfsd2.Server, fsbackend
 	cardsCreated := counter("udpfsd.vmc.cards_created", "Per-game memory cards made from the template")
 	historySaved := counter("udpfsd.vmc.history_saved", "Memory card copies saved to the history")
 	openRefused := counter("udpfsd.fs.open_refused", "Opens refused by the access rules")
+	hashesDone := counter("udpfsd.fs.hashes_done", "SHA-256 checksums computed")
 
 	_, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		st := server.Stats()
@@ -98,9 +99,10 @@ func registerServerMetrics(meter metric.Meter, server *udpfsd2.Server, fsbackend
 		o.ObserveInt64(cardsCreated, int64(fst.CardsCreated))
 		o.ObserveInt64(historySaved, int64(fst.HistorySaved))
 		o.ObserveInt64(openRefused, int64(fst.OpenRefused))
+		o.ObserveInt64(hashesDone, int64(fst.HashesDone))
 		return nil
 	}, sessions, resets, rebinds, resumes, deadPeers, evicted, writesApplied, writeDups,
-		authRejected, authLockouts, cardsCreated, historySaved, openRefused)
+		authRejected, authLockouts, cardsCreated, historySaved, openRefused, hashesDone)
 	if err != nil {
 		logging.Component("telemetry").Warn("can't register the server metrics", "err", err)
 	}

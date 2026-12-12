@@ -50,7 +50,8 @@ type Backend struct {
 	// from ("" = off)
 	vmcTemplate string
 
-	stats stats
+	checksums map[readSource]*checksumEntry
+	stats     stats
 }
 
 type BackendOptFunc func(s *Backend)
@@ -140,6 +141,7 @@ const (
 func NewBackend(opts ...BackendOptFunc) (*Backend, error) {
 	s := &Backend{
 		sectorSize:           512,
+		checksums:            make(map[readSource]*checksumEntry),
 		readOnly:             false,
 		enableCompression:    false,
 		compressionCacheSize: 0,
