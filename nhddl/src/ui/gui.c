@@ -953,6 +953,16 @@ static void storeCheatSelection(CheatList *cheats, ArgumentList *titleArguments)
 int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
   CheatList cheats;
   int loaded = !loadCheats(&cheats, target);
+  // Cheats made for another release of the game write to the wrong
+  // addresses, so they aren't offered
+  char wrongVersion[96] = "";
+  if (loaded && cheatVersionMismatch(&cheats, target)) {
+    char version[16] = "";
+    findVersionTag(target->name, version, sizeof(version));
+    snprintf(wrongVersion, sizeof(wrongVersion), "The cheats for %s are for %s,\nthis is %s", target->id, cheats.version, version);
+    freeCheats(&cheats);
+    loaded = 0;
+  }
   if (loaded) {
     Argument *arg = getArgument(titleArguments, CHEAT_ARGUMENT);
     if (!arg)
@@ -984,7 +994,10 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
 
     int startY = headerHeight + 2.5 * lh;
     if (selected < 0) {
-      snprintf(lineBuffer, 255, loaded ? "No cheats to choose for this title" : "No cheats for this title\nAdd them as CHEATS/%s.cht", target->id);
+      if (wrongVersion[0])
+        snprintf(lineBuffer, 255, "%s", wrongVersion);
+      else
+        snprintf(lineBuffer, 255, loaded ? "No cheats to choose for this title" : "No cheats for this title\nAdd them as CHEATS/%s.cht", target->id);
       drawTextWindow(baseX, startY + lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
     } else {
       int maxRows = (gsGlobal->Height - startY - footerHeight - lh / 2) / lh;

@@ -4,6 +4,7 @@
 #include "devices/devices.h"
 #include "dprintf.h"
 #include <ctype.h>
+#include <strings.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,7 +86,13 @@ static int parseCheats(CheatList *list, char *text) {
     char *end = line + strlen(line);
     while ((end > line) && isspace((int)end[-1]))
       *--end = '\0';
-    if (!*line || (line[0] == '"') || !strncmp(line, "//", 2))
+    if (line[0] == '"') {
+      // Title line: "Name (USA) (v1.03) /ID SLUS_209.46"
+      if (!list->total && !list->version[0])
+        findVersionTag(line, list->version, sizeof(list->version));
+      continue;
+    }
+    if (!*line || !strncmp(line, "//", 2))
       continue;
 
     if ((end - line >= 17) && isHex8(line) && isspace((int)line[8])) {
@@ -178,6 +185,28 @@ int loadCheats(CheatList *list, Target *target) {
     return res ? res : -ENOENT;
   }
   return 0;
+}
+
+int findVersionTag(const char *name, char *out, size_t outLen) {
+  for (const char *p = strstr(name, "(v"); p; p = strstr(p + 1, "(v")) {
+    const char *v = p + 1;
+    size_t n = 1;
+    while (isdigit((int)v[n]) || (v[n] == '.' && isdigit((int)v[n + 1])))
+      n++;
+    if (n > 1 && v[n] == ')' && n < outLen) {
+      memcpy(out, v, n);
+      out[n] = '\0';
+      return 0;
+    }
+  }
+  return -1;
+}
+
+int cheatVersionMismatch(CheatList *list, Target *target) {
+  char version[16];
+  if (!list->version[0] || !target->name || findVersionTag(target->name, version, sizeof(version)))
+    return 0;
+  return strcasecmp(list->version, version) != 0;
 }
 
 void freeCheats(CheatList *list) {
@@ -371,6 +400,13 @@ const char *launchConfigSettings(void) {
   return launchSettingsWritten ? launchSettings : "";
 }
 
+// What the last launch did about cheats, for the launch record
+static char cheatStatus[96] = "";
+
+const char *cheatLaunchStatus(void) {
+  return cheatStatus;
+}
+
 // Appends default_<name> = "<value>" to out as a TOML basic string
 static void appendSetting(char *out, size_t size, const char *name, const char *value) {
   size_t n = strlen(out);
@@ -413,15 +449,26 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
 
   CheatList list;
   int hasList = 0;
+  snprintf(cheatStatus, sizeof(cheatStatus), "cheats: off for this title");
   if (wanted) {
-    if (loadCheats(&list, target))
+    if (loadCheats(&list, target)) {
       DPRINTF("WARN: no cheat file for %s\n", target->id);
-    else {
+      snprintf(cheatStatus, sizeof(cheatStatus), "cheats: no cheat file for %s", target->id);
+    } else if (cheatVersionMismatch(&list, target)) {
+      char version[16] = "";
+      findVersionTag(target->name, version, sizeof(version));
+      DPRINTF("WARN: the cheats are for %s, the title is %s; not applying them\n", list.version, version);
+      snprintf(cheatStatus, sizeof(cheatStatus), "cheats: not applied, they are for %s and this is %s", list.version, version);
+      freeCheats(&list);
+    } else {
       hasList = 1;
       if (arg)
         applyCheatSelection(&list, arg->value);
       else
         applyDefaultCheats(&list);
+      int codes, hooks;
+      countCheatCodes(&list, &codes, &hooks);
+      snprintf(cheatStatus, sizeof(cheatStatus), "cheats: %d codes, %d hooks", codes, hooks);
     }
   }
 
