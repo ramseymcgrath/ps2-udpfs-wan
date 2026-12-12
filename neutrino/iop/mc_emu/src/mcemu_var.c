@@ -67,6 +67,7 @@ void (*pSio2man67)();
 
 u8 mceccbuf[MCEMU_PORTS][0x20]; /* ECC buffers */
 u8 mcdatabuf[0x200];            /* Data buffer (Same buffer for both cards) */
+u8 mceerasebuf[MCE_ERASE_PAGES * 0x200]; /* Erase fill buffer (Same buffer for both cards) */
 
 SifRpcClientData_t *pClientData; /* Pointer to RPC client data for libmc calls (FastIO support) */
 void *pFastRpcBuf;               /* Pointer to buffer for RPC data for libmc calls (FastIO support) */

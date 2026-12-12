@@ -666,20 +666,22 @@ void SioResponse(MemoryCard *mcd, void *buf, int length)
 /* int cslogfd = -1;
    int prnflag = 0; */
 
-/* Erases memory card block */
+/* Erases memory card block. The whole block goes out as one fhi_write, so a
+   network backend sends one request and the server syncs once. */
 int MceEraseBlock(MemoryCard *mcd, int page)
 {
-    int i, r;
+    int i, count, fill, r;
 
     M_DEBUG("erasing at 0x%X\n", page);
 
-    /* creating clear buffer */
-    r = (mcd->flags & 0x10) ? 0x0 : 0xFF;
-    memset(mcd->dbufp, r, mcd->cspec.PageSize);
-
-    for (i = 0; i < mcd->cspec.BlockSize; i++) {
-        r = fhi_write(FHI_FID_MC0 + mcd->mcnum, mcd->dbufp, page + i, 1);
-        if (r != 1) {
+    fill = (mcd->flags & 0x10) ? 0x00 : 0xFF;
+    for (i = 0; i < mcd->cspec.BlockSize; i += count) {
+        count = mcd->cspec.BlockSize - i;
+        if (count > MCE_ERASE_PAGES)
+            count = MCE_ERASE_PAGES;
+        memset(mceerasebuf, fill, count * 0x200);
+        r = fhi_write(FHI_FID_MC0 + mcd->mcnum, mceerasebuf, page + i, count);
+        if (r != count) {
             M_DEBUG("erase error\n");
             return 0;
         }
