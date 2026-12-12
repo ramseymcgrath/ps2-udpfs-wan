@@ -7,19 +7,21 @@
  *
  * Units: rp_read/rp_write take 512-byte sectors (the fhi interface).
  * Reads that are whole 2048-byte sectors (sector and count multiples of 4,
- * which is every cdvdman read) go through the ring; others read directly.
+ * which is every cdvdman read) use cached sectors and fetch any single
+ * hole. Small misses can fill a slot through the demand thread. Other
+ * reads go directly to the caller buffer.
  *
  * Threads:
  *   - demand: rp_read / rp_write (cdvdman prio 8, mcemu, ...).
  *   - worker: rp_worker_step in a loop (the prefetch thread, prio 7).
  * All ra calls happen with ops.lock held (ra is not thread-safe). The lock
- * is never held across a network wait. Only the worker collects prefetch
- * replies (ops.wait on a fill id) and completes fills (ra_fill_done), so a
- * fill is completed exactly once and only after the transport released
- * its buffer. A demand read whose range is in flight (RA_PENDING) waits
- * for the fill-completed signal (fill_gen / ops.fill_wait), never on the
- * transport. Every worker step either blocks (ops.wait, ops.idle) or
- * completes a fill: there is no path that loops without waiting.
+ * is never held across a network wait. The worker owns prefetch fills
+ * and the initiating demand thread owns its read-through fill. Each
+ * owner collects its own reply and completes its fill only after the
+ * transport releases the buffer. Read-through fills stay out of fill[].
+ * A demand read whose range is in flight (RA_PENDING) waits for the
+ * fill-completed signal (fill_gen / ops.fill_wait). Every worker step
+ * either blocks or makes progress by issuing or completing a fill.
  */
 #ifndef UDPFS_V2_RAPATH_H
 #define UDPFS_V2_RAPATH_H
@@ -65,7 +67,8 @@ typedef struct
     void (*fill_signal)(void *ctx);
     int (*fill_wait)(void *ctx, const volatile uint32_t *gen, uint32_t seen, uint32_t timeout_ms);
     /* Optional: file size of server handle fid in 2048-byte sectors
-     * (rounded up), 0 = unknown. Prefetch never starts past it. */
+     * (rounded up), 0 = unknown. With a known size, prefetch skips starts
+     * at or past EOF and read-through clips its fill to EOF. */
     uint32_t (*file_sect)(void *ctx, uint32_t fid);
     /* Sleeping lock around engine state (IOP: semaphore). */
     void (*lock)(void *ctx);
@@ -85,13 +88,16 @@ typedef struct
     uint32_t reads, ring_reads;   /* demand reads; whole-2048 ones */
     uint32_t hits;                /* served from the ring at once */
     uint32_t pending_hits;        /* served from the ring after waiting for a fill */
-    uint32_t pending_waits;       /* waits on in-flight fills */
-    uint32_t direct;              /* demand reads sent to the server */
+    uint32_t pending_waits;       /* wait slices on in-flight fills */
+    uint32_t misses;              /* demand reads that needed a server fetch */
+    uint32_t rthru, partial;      /* read-throughs served and partial hits (can overlap) */
+    uint32_t stalls, stall_max_ms; /* reads that waited for a fill and longest total fill wait */
+    uint32_t direct;              /* demand reads using the direct path */
     uint32_t pf_issued, pf_ok, pf_short, pf_fail, pf_nobuf; /* short: past end of file */
     uint32_t pf_clipped;          /* not sent: past the known file size */
     uint32_t rlim_fail, errors, writes;
     uint32_t worker_gone;         /* fills whose id the transport no longer knew */
-    uint32_t direct_slot_waits;   /* direct posts that had to wait for a slot */
+    uint32_t direct_slot_waits;   /* demand posts that had to wait for a slot */
     uint32_t max_wait_ms;         /* longest demand read */
     uint32_t rd_kb;               /* KiB returned by successful demand reads */
     uint32_t pf_sum;              /* fills whose reply carried a checksum */
@@ -115,15 +121,14 @@ typedef struct
 #define RP_DIRECT_CHUNK (64u * 1024u) /* direct read request size */
 
 /*
- * Fill checksum. A prefetch BREAD sets RP_BREAD_WANT_SUM in the request's
- * reserved byte (offset 1); a server that knows it answers with
- * rp_sum24(data) in the RESULT_REPLY's three reserved bytes (offsets 1..3,
- * little-endian, never 0; 0 = no checksum, e.g. an older server). The
- * worker checks it before the slot becomes visible: a fill that fails is
- * dropped (its range is then read directly, the path that never goes
- * through ring memory). Prefetching stops for the session once at least
- * RP_BADSUM_MIN fills failed and they are more than 1 in RP_BADSUM_RATIO
- * of the checked fills.
+ * Fill checksum. Prefetch and read-through BREADs set RP_BREAD_WANT_SUM
+ * in the request's reserved byte (offset 1). A server that supports it
+ * returns rp_sum24(data) in the RESULT_REPLY's three reserved bytes
+ * (offsets 1..3, little-endian). Zero means no checksum. The fill owner
+ * verifies the checksum before the slot becomes visible. A bad checksum
+ * drops the fill. Prefetch and read-through stop for the session once at
+ * least RP_BADSUM_MIN fills have failed and they are more than 1 in
+ * RP_BADSUM_RATIO of the checked fills.
  */
 #define RP_BREAD_WANT_SUM 0x01
 #define RP_BADSUM_MIN     4u
@@ -142,7 +147,7 @@ typedef struct
     uint32_t slot_waiters;      /* direct reads waiting for a slot, writes in progress:
                                  * no new prefetches meanwhile */
     uint32_t pf_max;  /* prefetch requests in flight at most */
-    uint8_t pf_off;   /* too many bad checksums: no more prefetches (reads go direct) */
+    uint8_t pf_off;   /* too many bad checksums: stop prefetch and read-through */
     uint32_t rlim_ms; /* read limit, 0 = none */
     rp_stats_t st;
 } rp_t;

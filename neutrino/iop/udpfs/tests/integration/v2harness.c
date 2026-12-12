@@ -314,9 +314,10 @@ static int cmd_nstat(uint16_t port)
     to.sin_port = htons(port);
     to.sin_addr.s_addr = htonl(0x7F000001);
     memset(&ns, 0, sizeof(ns));
-    ns.up_s = 5; ns.rd = 10; ns.rd_kb = 640; ns.hit = 7; ns.miss = 3; ns.pf = 12; ns.retx = 4;
+    ns.up_s = 5; ns.rd = 10; ns.rd_kb = 640; ns.hit = 6; ns.miss = 3; ns.pf = 12; ns.retx = 4;
     ns.sack = 2; ns.to = 1; ns.reconn = 0; ns.srtt_ms = 38; ns.stallmax_ms = 250;
     ns.ring_kb = 512; ns.ringsz_kb = 768; ns.mem_kb = 812; ns.pl = 1408;
+    ns.whit = 1; ns.rthru = 2; ns.phit = 1; ns.stall = 2; ns.stallfill = 75;
     buf[0] = buf[1] = ' ';
     off = 2;
     n = stats_format_event(buf + off, sizeof(buf) - off, "stall", 1, 0);
