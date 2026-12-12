@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>PS2 admin</title>
+	<link rel="stylesheet" href="/style.css">
+	<script type="module" src="/app.js"></script>
+</head>
+<body>
+	<main>
+		<h1>PS2 admin</h1>
+		<section aria-labelledby="consoles-heading">
+			<h2 id="consoles-heading">Consoles</h2>
+			<p id="sessions-error" class="error" role="alert" hidden></p>
+			<div class="table-scroll" role="region" aria-labelledby="consoles-heading" tabindex="0">
+				<table aria-labelledby="consoles-heading">
+					<thead>
+						<tr>
+							<th scope="col">Address</th>
+							<th scope="col">MAC</th>
+							<th scope="col">Game</th>
+							<th scope="col">Session age</th>
+							<th scope="col">SRTT</th>
+							<th scope="col">Retransmits</th>
+							<th scope="col">Loss</th>
+						</tr>
+					</thead>
+					<tbody id="sessions"></tbody>
+				</table>
+			</div>
+		</section>
+		<section aria-labelledby="cards-heading">
+			<h2 id="cards-heading">Memory cards</h2>
+			<p id="cards-error" class="error" role="alert" hidden></p>
+			<p id="restore-status" role="status" hidden></p>
+			<div class="table-scroll" role="region" aria-labelledby="cards-heading" tabindex="0">
+				<table aria-labelledby="cards-heading">
+					<thead>
+						<tr>
+							<th scope="col">Card</th>
+							<th scope="col">Size</th>
+							<th scope="col">Last write</th>
+							<th scope="col">History</th>
+						</tr>
+					</thead>
+					<tbody id="cards"></tbody>
+				</table>
+			</div>
+		</section>
+	</main>
+</body>
+</html>
