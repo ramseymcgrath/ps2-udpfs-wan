@@ -37,7 +37,7 @@ type cachedHandle struct {
 }
 
 // NewConnection returns a Connection that sends via the given session and dispatches requests to fs.
-// owners is shared by all connections of a server; nil gives the connection its own table.
+// owners is shared by all connections of a server, and nil gives the connection its own table.
 func NewConnection(sess *udprdma.Session, fs FS, owners *HandleOwners, verbose bool, collectMetrics bool) *Connection {
 	if owners == nil {
 		owners = NewHandleOwners()
