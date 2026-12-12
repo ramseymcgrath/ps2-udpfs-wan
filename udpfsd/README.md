@@ -13,6 +13,7 @@ A Go implementation of the UDPFS/UDPRDMA server used for serving filesystems and
 - Read-only mode, or writes limited to some folders (`-writable`)
 - Per-game memory cards made from a template card on first open (`-vmc-template`), and a history of each card's last versions (`-vmc-history`)
 - The server's time, for clients that set their clock: a stat of `/.udpfs-now` returns the current UTC time as its modification time (ps2sync uses it)
+- A file's SHA-256 for clients that check a copy: `/.udpfs-sha256/<path>` reads as the hex SHA-256 of `<path>` (the decompressed ISO for a compressed image). The first open starts hashing and fails with EAGAIN until the sum is ready (NHDDL uses it for games copied to the PS2)
 
 This server is based on the original [UDPFS server from Neutrino](https://github.com/rickgaiser/neutrino/blob/master/pc/udpfs_server.py), written in Python.  
 The Go port keeps the same protocol and feature set. Compared to the original, it adds:

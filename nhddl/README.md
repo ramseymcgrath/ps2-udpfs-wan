@@ -133,6 +133,21 @@ need no changes. This needs the ps2-netplay Neutrino loader and UDPFS modules, a
 Make sure to set the IP address (or `ip=dhcp`) in Neutrino config files (as of Neutrino 1.8.0, `config/bsd-udpfs.toml`).  
 Consult Neutrino documentation for more details.
 
+##### Playing a network game away from the server
+
+`Copy to this PS2` in a network game's options copies the game to the first local drive (ATA, USB, MX4SIO or iLink), into `CD/` if the game is in `CD/` on the server and into `DVD/` otherwise.
+A `.chd`, `.zso` or `.cso` image is copied as the plain ISO the server serves, so it needs the full ISO's space on the drive.
+
+- The copy goes to `<name>.iso.part` and is renamed when it's done. NHDDL doesn't list `.part` files.
+- A stopped copy (Triangle, or the server going away) picks up where it left off the next time.
+- NHDDL reserves the whole file before it starts and refuses up front when the drive has no room (or the game is over FAT32's 4 GiB file limit).
+- The copy is checked against the SHA-256 the server reports for the game (`/.udpfs-sha256/<path>`, needs a recent udpfsd).
+- The game's memory card is copied along with it, to `VMC/<game ID>_0.bin` next to the drive's `mc0` card (or to `VMC/` when the drive has no `mc0`). An existing card on the drive is kept. Saves made offline are not copied back to the server.
+
+A game that is on the server and on the drive (same game ID and file name) shows once with an `[on this PS2]` mark, and starts from the drive.
+`Delete from this PS2` removes the local copy and keeps the server's (and the card on the drive).
+When the server can't be reached, network games are greyed out and won't start.
+
 Recommended UDPFS server implementations:
 - [udpfsd](https://github.com/pcm720/udpfsd) by pcm720
   - More optimized for unattended server and router installations
