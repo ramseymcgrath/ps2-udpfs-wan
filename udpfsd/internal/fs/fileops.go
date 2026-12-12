@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/pcm720/udpfsd/internal/fs/compression"
 	"github.com/pcm720/udpfsd/internal/fs/interfaces"
@@ -62,6 +63,10 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 
 	// Check if file exists
 	exists := fullPath != "" && s.pathExists(fullPath)
+	created := false
+	if !exists && fullPath != "" && s.createGameCard(fullPath) {
+		exists, created = true, true
+	}
 
 	if s.enableCompression {
 		if !exists {
@@ -102,6 +107,10 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		// Ensure directory structure exists
 		dir := filepath.Dir(fullPath)
 		s.root.MkdirAll(s.rel(dir), 0755)
+	}
+
+	if exists && !created && wantWrite && s.vmcHistory > 0 && s.inVMC(fullPath) {
+		s.snapshotVMC(fullPath, time.Now())
 	}
 
 	f, err := s.root.OpenFile(s.rel(fullPath), flag, 0644)
