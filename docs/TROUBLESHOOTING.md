@@ -34,6 +34,7 @@ is on, for network games the server's share. It lists:
 - which memory card the game used, and why, when it fell back to the shared
   card
 - how many cheat codes were applied, or why none were
+- which UDPFS entry answered and why other entries failed
 
 ## Common messages
 
@@ -41,7 +42,11 @@ is on, for network games the server's share. It lists:
 |---|---|
 | stuck at `Getting a PS2 address with DHCP` with no lease in the router log | cable / bridge not linked, or the bridge is still joining Wi-Fi |
 | `dns: <name> not resolved` | the DHCP lease has no DNS server, or the name is wrong. Set `udpfs_dns` or use an address |
-| `udprdma: waiting for server` / `Nothing changed. Is ps2-udpfs-v2 up` | the server is down, the wrong port is forwarded (forward UDP 62977), or there is no hairpin NAT for your public name from inside the LAN |
+| `UDPFS: using <entry>` | This entry answered and was selected. Later entries were skipped. |
+| `UDPFS: <entry>: no answer` | Check that the server is running, the port is correct, and the key matches. For remote access, forward UDP 62977 or your configured data port. |
+| `UDPFS: <entry>: lookup failed (<code>)` | Check the host name and DNS server from DHCP or `udpfs_dns`. |
+| `UDPFS: no server answered` | Check each entry's reason in the preceding messages. Use the LAN address first when you access the same server at home and away. |
+| `udprdma: waiting for server` / `Nothing changed. Is ps2-udpfs-v2 up` | Check the server and the UDP data port. For ps2sync, also check that `NEUTRINO-V2/MANIFEST.*` exists. |
 | server log `ignored HELLO ...: not signed` | the PS2 has no key, or the server's keys file doesn't list it |
 | server log `new device ..., and the shared key's N device(s) are taken` | `-max-devices` is reached. Raise it, or delete a line from the devices file, and restart |
 | server log `N refused HELLOs from ...: ignoring it for 10m` | too many failed sign-ins from that address. Fix the key, then wait or restart the server |
@@ -50,7 +55,8 @@ is on, for network games the server's share. It lists:
 | `unsigned manifest is refused` / `MANIFEST.sig does not match` | run `mkmanifest.sh ... --keys` again after changing NEUTRINO-V2 |
 | `manifest serial ... is older than ... (replayed?)` | the server's manifest has a lower serial than the PS2 already has. Re-run mkmanifest (serials always grow) |
 | `manifest sha256 mismatch` | a file changed while it was being read. Run mkmanifest again. The server reopens files that were replaced on disk |
-| `UDPFS: bad server=..., finding the server by broadcast` | `udpfs_server` is neither an address nor a valid host name, or its port is wrong. Fix the value in `nhddl.yaml` |
+| `UDPFS: <entry>: bad entry` | Use an IPv4 address or host name with an optional port. If all entries are malformed, UDPFS falls back to broadcast discovery. |
+| `UDPFS: ignoring <count> extra server entries` | Only the first four nonempty entries are considered. |
 | a game folder symlinked in from another drive is missing or won't open | symlinks can't leave `-fsroot` by default. Bind-mount the folder instead, or start the server with `-follow-symlinks` |
 | a v1 console outside the LAN gets no answer, server logs `ignoring <ip>: v1 serves local network clients only` | v1 only answers local addresses. Use `-v2` (or `-v1-allow-public` if you really need v1) |
 | a game stops on a black screen right after launch, and the server logs no new session | the launch arguments may be over 256 bytes. Check the byte count in `nhddl/launch-args.txt` and shorten or remove extra arguments in the game's options |
