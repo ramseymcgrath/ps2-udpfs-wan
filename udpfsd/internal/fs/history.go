@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bytes"
+	"crypto/rand"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,54 +39,67 @@ func (s *Backend) inVMC(hostPath string) bool {
 // snapshotVMC copies the card at hostPath into the history, keeping the
 // newest s.vmcHistory copies. Failures are logged: they never stop the open.
 func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
+	if _, err := s.saveVMC(hostPath, now, true); err != nil {
+		logger().Warn("vmc history: can't save a copy", "path", s.rel(hostPath), "err", err)
+	}
+}
+
+// saveVMC copies the card at hostPath into the history and returns the
+// copy's name. With skipUnchanged it saves nothing when the newest copy is
+// the same. A copy is never named earlier than the newest one, so the
+// newest stays last.
+func (s *Backend) saveVMC(hostPath string, now time.Time, skipUnchanged bool) (string, error) {
 	name := filepath.Base(hostPath)
 	dir := filepath.Join(HistoryDir, name)
 	if err := s.root.MkdirAll(dir, 0755); err != nil {
-		logger().Warn("vmc history: can't make the folder", "path", dir, "err", err)
-		return
+		return "", err
 	}
-	src, err := s.root.OpenFile(s.rel(hostPath), os.O_RDONLY, 0)
+	data, err := s.readAll(s.rel(hostPath))
 	if err != nil {
-		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
-		return
-	}
-	defer src.Close()
-	data, err := io.ReadAll(src)
-	if err != nil {
-		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
-		return
+		return "", err
 	}
 
+	const layout = "20060102-150405.bin"
 	versions := s.historyVersions(dir)
-	if n := len(versions); n > 0 {
-		if prev, err := s.readAll(filepath.Join(dir, versions[n-1])); err == nil && bytes.Equal(prev, data) {
-			return
+	if n := len(versions); skipUnchanged && n > 0 {
+		last := versions[n-1]
+		if prev, err := s.readAll(filepath.Join(dir, last)); err == nil && bytes.Equal(prev, data) {
+			return last, nil
 		}
 	}
 
-	stamp := now.UTC().Format("20060102-150405") + ".bin"
-	tmp := filepath.Join(dir, ".tmp-"+stamp)
+	// Several copies can be made in one second. Keep the newest last
+	// even if pruning has freed an earlier name.
+	for _, name := range slices.Backward(versions) {
+		if t, err := time.Parse(layout, name); err == nil {
+			if now.Before(t.Add(time.Second)) {
+				now = t.Add(time.Second)
+			}
+			break
+		}
+	}
+	stamp := now.UTC().Format(layout)
+	tmp := filepath.Join(dir, ".tmp-"+rand.Text())
 	if err := s.writeAll(tmp, data); err != nil {
-		logger().Warn("vmc history: can't write the copy", "path", tmp, "err", err)
 		s.root.Remove(tmp)
-		return
+		return "", err
 	}
 	if err := s.root.Rename(tmp, filepath.Join(dir, stamp)); err != nil {
-		logger().Warn("vmc history: can't rename the copy", "path", stamp, "err", err)
 		s.root.Remove(tmp)
-		return
+		return "", err
 	}
 	logger().Info("vmc history: saved a copy", "card", name, "copy", stamp)
 	s.stats.historySaved.Add(1)
 
-	versions = s.historyVersions(dir)
-	for len(versions) > s.vmcHistory {
+	// Only prune older copies, never the one we just saved.
+	for s.vmcHistory > 0 && len(versions) >= s.vmcHistory {
 		if err := s.root.Remove(filepath.Join(dir, versions[0])); err != nil {
 			logger().Warn("vmc history: can't remove an old copy", "err", err)
 			break
 		}
 		versions = versions[1:]
 	}
+	return stamp, nil
 }
 
 // historyVersions lists the copies in dir (relative to the root), oldest
@@ -96,10 +110,11 @@ func (s *Backend) historyVersions(dir string) []string {
 		return nil
 	}
 	defer d.Close()
-	names, _ := d.Readdirnames(-1)
+	entries, _ := d.ReadDir(-1)
 	var out []string
-	for _, n := range names {
-		if strings.HasSuffix(n, ".bin") && !strings.HasPrefix(n, ".") {
+	for _, e := range entries {
+		n := e.Name()
+		if e.Type().IsRegular() && strings.HasSuffix(n, ".bin") && !strings.HasPrefix(n, ".") {
 			out = append(out, n)
 		}
 	}

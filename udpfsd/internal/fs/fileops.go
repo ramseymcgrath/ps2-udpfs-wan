@@ -21,6 +21,11 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		return 0, udpfs.StatInfo{}, os.ErrNotExist
 	}
 
+	if !isDir && s.inVMC(fullPath) {
+		s.cardMu.Lock()
+		defer s.cardMu.Unlock()
+	}
+
 	open, fileReadOnly := s.getFileState(fullPath)
 	wantWrite := (flag & (os.O_WRONLY | os.O_RDWR)) != 0
 	openForWriting := open && !fileReadOnly
