@@ -10,7 +10,14 @@ lists them and boots selected ISO via Neutrino.
 It displays visual Game ID to trigger per-title settings on the Pixel FX line of products and triggers per-title memory cards on SD2PSX and MemCard PRO2.
 
 Note that this not an attempt at making a Neutrino-based Open PS2 Loader replacement.  
-Since NHDDL only launches Neutrino, PADEMU, IGR, IGS, cheats and other features supported by OPL are _out-of-scope_ unless they are implemented in Neutrino.
+Since NHDDL only launches Neutrino, PADEMU, IGR, IGS and other features supported by OPL are _out-of-scope_ unless they are implemented in Neutrino.
+
+This fork adds, on top of upstream NHDDL:
+- **Cheats:** a per-title cheat picker for OPL-format `CHEATS/<title ID>.cht` files, applied through Neutrino's cheat engine. Codes with "widescreen" in their name are on by default, and cheats made for a different release of the game (for example `(v1.03)` codes on a `(v3.00)` ISO) are not offered.
+- **Per-game memory cards** for UDPFS titles: `VMC/<title ID>_0.bin`, made from the shared `mc0` card. See the main README.
+- **A launch record,** `nhddl/launch-args.txt`. See [below](#launch-argstxt).
+
+The logo is drawn by `img/logo/make_logo.py` and embedded in `include/ui/icons.h`.
 
 ## Usage
 
@@ -247,15 +254,23 @@ This file is created automatically.
 #### `cache.bin`
 
 Contains title ID cache for all ISOs located during the previous launch, making building ISO list way faster.  
-This file is also created automatically.
+This file is also created automatically, one per device.
+
+#### `launch-args.txt`
+
+Written at every launch, on the device of the launched title. It lists the arguments passed to Neutrino (with the UDPFS key hidden) and how many of the 256 bytes they use, the paths passed in `nhddl-launch.toml`, which memory card the launch used (and why, when it fell back to the shared card), and how many cheat codes were applied (or why none were).
+
+#### `nhddl-launch.toml`
+
+Written next to `neutrino.elf` (in `config/` and in the folder itself) at every launch and passed to Neutrino with `-cfg`. It holds the title's ISO and memory card paths (`default_dvd`, `default_mc0`, `default_mc1`) and its cheats. Do not edit it: it is replaced each time.
 
 #### Argument files
 
 These files store arbitrary arguments that are passed to Neutrino on title launch.  
 Arguments stored in those files __are passed to `neutrino.elf` as-is__.
 
-Ensure that paths are as short as possible as the combined length of all arguments cannot exceed approximately 255 characters. If this limit is exceeded, arguments will be truncated when passed to Neutrino, potentially causing unpredictable results such as returning to the PS2 menu or ignoring some arguments.  
-Note that NHDDL always adds `-bsd=<>`, `-dvd=<full path to ISO>`, and `-qb` arguments to load the title, which reduces the actual allowable length below 255 characters.
+The PS2 kernel passes at most 256 bytes of arguments to a program. With more, the launch stops on a black screen before Neutrino starts.  
+To stay under it, NHDDL passes the ISO and memory card paths (`dvd`, `mc0`, `mc1`) in `nhddl-launch.toml` instead of on the command line. Everything else, including `-bsd`, `-qb` and the UDPFS network settings, is still on the command line, so keep other arguments short. `launch-args.txt` shows how many bytes the last launch used.
 
 _For a list of valid arguments, see Neutrino README._
 
@@ -295,8 +310,9 @@ ART/ # cover art, optional
   - SLUS_200.02_COV.png
 nhddl/
   |
-   - lastTitle.txt # created automatically
+   - lastTitle.bin # created automatically
    - cache.bin # created automatically
+   - launch-args.txt # written at every launch
    - global.yaml # optional argument file, applies to all ISOs
    - nhddl.yaml # NHDDL options, applied after initialization is complete
    - Silent Hill 2.yaml # optional argument file, applies only to ISOs that start with "Silent Hill 2"

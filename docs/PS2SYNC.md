@@ -51,6 +51,11 @@ How an update is applied:
 3. If anything fails, the swapped files are put back. A sync cut off
    mid-swap (power cut) is finished at the next start, before any network.
 
+Before syncing, ps2sync sets the PS2's clock from the server's when they
+differ by more than 2 seconds (a dry run leaves it alone). The server must
+be recent enough to answer `/.udpfs-now`; with an older one the clock is
+left as it is.
+
 Arguments (from a launcher that passes them, or the boot entry below):
 
 | Argument | Meaning |
