@@ -61,4 +61,8 @@ int writeCheatConfig(CheatList *list, const char *settings, const char *path);
 // Called right before launch
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath);
 
+// The settings lines (default_dvd and so on) of the launch config that
+// prepareCheatArguments wrote, or "" when it wrote none
+const char *launchConfigSettings(void);
+
 #endif
