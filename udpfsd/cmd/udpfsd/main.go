@@ -22,6 +22,7 @@ import (
 	"github.com/pcm720/udpfsd/internal/fs"
 	"github.com/pcm720/udpfsd/internal/fs/compression"
 	"github.com/pcm720/udpfsd/internal/metrics"
+	"github.com/pcm720/udpfsd/internal/status"
 	"github.com/pcm720/udpfsd/internal/udpfsd"
 	"github.com/pcm720/udpfsd/internal/udpfsd2"
 	"github.com/pcm720/udpfsd/udprdma"
@@ -57,6 +58,8 @@ var (
 	keysFile             = flag.String("keys", "", "v2: file listing the devices allowed to connect, one per line: the PS2 network adapter's MAC address, then its key (32 hex digits; make one with -genkey). A line with * in place of the MAC is a key any device may use. When set, clients without a listed key are ignored. Use it whenever the port is reachable from the internet\nEnvironment variable: KEYS")
 	writablePaths        = flag.String("writable", "", "Folders (comma-separated, relative to -fsroot) that clients may write to, e.g. VMC,nhddl. Everything else is then read-only. Unset: the whole root is writable (unless -ro)\nEnvironment variable: WRITABLE")
 	vmcHistory           = flag.Int("vmc-history", 0, "Versions of each memory card in the VMC folder to keep in .vmc-history under -fsroot: the server copies a card there before a client opens it for writing, unless it is unchanged since the last copy (0 = off)\nEnvironment variable: VMC_HISTORY")
+	httpAddr             = flag.String("http", "", "Address for the status page, e.g. 127.0.0.1:8080 (empty = off). Any address other than loopback needs -http-password-file\nEnvironment variable: HTTP")
+	httpPasswordFile     = flag.String("http-password-file", "", "File holding the status page password (HTTP basic auth, any user name)\nEnvironment variable: HTTP_PASSWORD_FILE")
 	vmcTemplate          = flag.String("vmc-template", "", "Card in the VMC folder to copy when a client opens a missing per-game card (VMC/<title ID>_<slot>.bin), e.g. shared.bin (empty = off)\nEnvironment variable: VMC_TEMPLATE")
 	maxDevices           = flag.Int("max-devices", 0, "v2 with a shared (*) key in -keys: the shared key works for the first N consoles that connect with it; a console not among them is then refused (0 = no limit). Consoles with a key line of their own do not count\nEnvironment variable: MAX_DEVICES")
 	devicesFile          = flag.String("devices-file", "", "v2 with -max-devices: file the server keeps those consoles in (one MAC address per line; delete a line to forget one). Unset: they are forgotten at restart\nEnvironment variable: DEVICES_FILE")
@@ -190,6 +193,7 @@ func main() {
 		fatalf("failed to start server: %v", err)
 	}
 	defer server.Close()
+	defer startStatus(fsbackend, nil)()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -302,6 +306,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		fatalf("failed to start v2 server: %v", err)
 	}
 	defer server.Close()
+	defer startStatus(fsbackend, server.Sessions)()
 	if meter != nil {
 		registerServerMetrics(meter, server, fsbackend)
 	}
@@ -317,6 +322,32 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		if !slices.Contains(statsSignals, s) {
 			log.Printf("%s signal received, shutting down gracefully", s)
 			return
+		}
+	}
+}
+
+// startStatus starts the optional status page and returns its shutdown function.
+func startStatus(be *fs.Backend, sessions func() []udpfsd2.SessionInfo) func() {
+	if *httpAddr == "" {
+		return func() {}
+	}
+	cfg := status.Config{Cards: be, Sessions: sessions}
+	if *httpPasswordFile != "" {
+		password, err := status.ReadPasswordFile(*httpPasswordFile)
+		if err != nil {
+			fatalf("http-password-file: %v", err)
+		}
+		cfg.Password = password
+	}
+	server, ln, err := status.Serve(*httpAddr, cfg)
+	if err != nil {
+		fatalf("failed to start status page: %v", err)
+	}
+	log := logging.Component("http")
+	log.Info("serving the status page", "addr", ln.Addr().String())
+	return func() {
+		if err := server.Shutdown(context.Background()); err != nil {
+			log.Warn("status page shutdown failed", "err", err)
 		}
 	}
 }
@@ -439,6 +470,8 @@ func loadEnvironment() {
 	if value := envVarLookup("log-level", *logLevel); value != "" {
 		*logLevel = value
 	}
+	*httpAddr = envVarLookup("http", *httpAddr)
+	*httpPasswordFile = envVarLookup("http-password-file", *httpPasswordFile)
 	if value := envVarLookup("vmc-template", *vmcTemplate); value != "" {
 		*vmcTemplate = value
 	}

@@ -46,3 +46,14 @@ func TestVMCSettingsFromEnvironment(t *testing.T) {
 		t.Fatalf("vmc-template=%q vmc-history=%d", *vmcTemplate, *vmcHistory)
 	}
 }
+
+func TestHTTPSettingsFromEnvironment(t *testing.T) {
+	t.Setenv("HTTP", "127.0.0.1:8080")
+	t.Setenv("HTTP_PASSWORD_FILE", "password.txt")
+	oldAddr, oldFile := *httpAddr, *httpPasswordFile
+	t.Cleanup(func() { *httpAddr, *httpPasswordFile = oldAddr, oldFile })
+	loadEnvironment()
+	if *httpAddr != "127.0.0.1:8080" || *httpPasswordFile != "password.txt" {
+		t.Fatalf("http=%q http-password-file=%q", *httpAddr, *httpPasswordFile)
+	}
+}
