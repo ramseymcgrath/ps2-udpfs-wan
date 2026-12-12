@@ -116,6 +116,46 @@ func TestVMCHistoryOff(t *testing.T) {
 	}
 }
 
+func TestVMCHistoryBeforeBlockWrite(t *testing.T) {
+	be, root := historyBackend(t, 2)
+	const name = "SLUS_123.45_0.bin"
+	const path = "VMC/" + name
+	const blockSize = 16 * 512
+	card := filepath.Join(root, path)
+	original := bytes.Repeat([]byte{0x5A}, 2*blockSize)
+	if err := os.WriteFile(card, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := be.Open(path, os.O_RDWR, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer be.Close(h)
+	block := bytes.Repeat([]byte{0xFF}, blockSize)
+	if n, err := be.WriteAt(h, blockSize, block); n != len(block) || err != nil {
+		t.Fatalf("block write: wrote %d bytes, want %d: %v", n, len(block), err)
+	}
+	versions := historyFiles(t, root, name)
+	if len(versions) != 1 {
+		t.Fatalf("history = %v, want one snapshot", versions)
+	}
+	snapshot, err := os.ReadFile(filepath.Join(root, HistoryDir, name, versions[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(snapshot, original) {
+		t.Fatal("snapshot differs from the original card image")
+	}
+	got, err := os.ReadFile(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(original[blockSize:], block)
+	if !bytes.Equal(got, original) {
+		t.Fatal("card image differs from the expected erased image")
+	}
+}
+
 func TestVMCHistoryFollowSymlinks(t *testing.T) {
 	be, root := historyBackend(t, 3, WithFollowSymlinks())
 	if err := os.WriteFile(filepath.Join(root, "VMC", "a.bin"), []byte("a"), 0644); err != nil {
