@@ -15,8 +15,10 @@ What is new compared with the stock udpfs:
 - **Signed sessions**: with a key file, the server only answers the PS2s you list.
 - **Read-only library**: `-writable VMC,nhddl` lets consoles write memory
   cards and NHDDL's cache, and nothing else.
-- **Server by host name**: `udpfs_server: ps2.example.com`. The PS2 looks the
-  name up at launch, using the DNS server from its DHCP lease.
+- **Server list**: `udpfs_server: 192.168.1.10, ps2.example.com`. The PS2 tries
+  each entry in order and uses the first that answers, so one config works
+  at home and away. The PS2 looks up names at launch using the DNS server
+  from its DHCP lease.
 - **DHCP**: `udpfs_ip: dhcp`, no static address needed.
 - **Smaller in-game footprint**: the PS2's address and the server's address
   are worked out before the game starts and handed in, so the game runs with
@@ -136,7 +138,7 @@ with `-keys`, forward UDP 62977, and set `udpfs_server` and `udpfs_key` in
 | `udpfs_ip` | `dhcp`, or the PS2's static address. Unset: `SYS-CONF/IPCONFIG.DAT` from the memory card, else DHCP |
 | `udpfs_mask`, `udpfs_gw` | with a static address: netmask and router (DHCP provides both) |
 | `udpfs_dns` | DNS server for a host name in `udpfs_server` (default: from the DHCP lease) |
-| `udpfs_server` | server `address` or `host.name`, optional `:port` (default 62977). Omit on a LAN to use broadcast |
+| `udpfs_server` | Up to four comma-separated IPv4 addresses or host names, tried in order. Each can include `:port` (default 62977). Omit for LAN broadcast discovery. |
 | `udpfs_key` | this PS2's 32-hex-digit key, when the server uses `-keys` |
 
 The DHCP lease is not renewed during a session. For long sessions on a

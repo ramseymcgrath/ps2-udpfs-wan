@@ -62,11 +62,15 @@ Arguments (from a launcher that passes them, or the boot entry below):
 |---|---|
 | `-y` | sync without asking |
 | `-n` | dry run |
-| `server=host[:port]`, `key=<hex>` | instead of the values in nhddl.yaml |
+| `server=entry[,entry...]` | Override `udpfs_server` in `nhddl.yaml`. Up to four IPv4 addresses or host names are tried in order, each with an optional `:port` (default 62977). |
+| `key=<hex>` | Override `udpfs_key` in `nhddl.yaml`. |
 | `ip=a.b.c.d` | static address (default DHCP, waiting up to 15 s, then 192.168.3.5 if no lease). A static address cannot reach a server outside its subnet |
 | `-boot` | unattended: sync, then start the first `next=` that exists |
 | `next=mass0:/path.elf` | program to start after `-boot` (up to 3, tried in order) |
 | `--` | every argument after this goes to the `next=` program |
+
+The first server that answers is used. ps2sync logs the selected entry and
+why any attempted entries failed.
 
 In boot mode, holding SELECT skips the sync. When the network or server is
 down, the sync is skipped and the existing files boot after a short wait.
