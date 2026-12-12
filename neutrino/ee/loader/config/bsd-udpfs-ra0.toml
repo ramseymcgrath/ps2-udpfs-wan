@@ -40,5 +40,6 @@ env = ["LE"]
 [[module]]
 file = "udpfs_fhi.irx"
 # read-ahead off: no IOP RAM taken (selected per title via udpfs-ra0.toml)
+# ddepth=<n>     direct reads in flight (0 or absent = from RTT)
 args = ["ra=0", "rlim=600"]
 env = ["EE"]
