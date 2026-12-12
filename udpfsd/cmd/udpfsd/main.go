@@ -96,9 +96,11 @@ func main() {
 	}
 	if *vmcTemplate != "" {
 		fsopts = append(fsopts, fs.WithVMCTemplate(*vmcTemplate))
+		log.Printf("fs: missing per-game cards are made from VMC/%s", *vmcTemplate)
 	}
 	if *vmcHistory > 0 {
 		fsopts = append(fsopts, fs.WithVMCHistory(*vmcHistory))
+		log.Printf("fs: keeping the last %d versions of each card in %s", *vmcHistory, fs.HistoryDir)
 	}
 	if *writablePaths != "" {
 		fsopts = append(fsopts, fs.WithWritablePaths(strings.Split(*writablePaths, ",")))
@@ -391,6 +393,16 @@ func loadEnvironment() {
 	if value := envVarLookup("compression-cache-size", ""); value != "" {
 		if cacheSizeVal, err := strconv.Atoi(value); err == nil {
 			*compressionCacheSize = cacheSizeVal
+		}
+	}
+	if value := envVarLookup("vmc-template", *vmcTemplate); value != "" {
+		*vmcTemplate = value
+	}
+	if value := envVarLookup("vmc-history", ""); value != "" {
+		if n, err := strconv.Atoi(value); err == nil {
+			*vmcHistory = n
+		} else {
+			log.Printf("ignoring VMC_HISTORY=%q: not a number", value)
 		}
 	}
 	if value := envVarLookup("peer-timeout", ""); value != "" {
