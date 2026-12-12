@@ -9,11 +9,15 @@
  */
 
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
 #include <thbase.h>
 #include <thsemap.h>
 #include <mstack.h> /* ms_dns_resolve */
 #include <stdio.h>
+#ifdef FEATURE_UDPFS_IOMAN
+#include <io_common.h>
+#endif
 
 #include "udpfs_core.h"
 #include "udpfs_packet.h"
@@ -80,9 +84,26 @@ typedef struct
     int32_t handle;
     uint32_t gen;
     int64_t pos;
+    uint64_t size;
+    uint8_t read_only;
     uint8_t used;
 } tracked_t;
 static tracked_t g_handles[MAX_TRACKED];
+
+/* NHDDL keeps nested directories open as it recurses. Beyond four, DREAD returns one entry at a time. */
+#define DREAD_PAGE_SLOTS 4
+#define DREAD_PAGE_BYTES 4096
+typedef struct
+{
+    uint8_t data[DREAD_PAGE_BYTES] __attribute__((aligned(4)));
+    int32_t handle;
+    uint32_t gen;
+    uint32_t next;
+    uint8_t used;
+    uint8_t count;
+    uint8_t eof;
+} dread_page_t;
+static dread_page_t g_dread_pages[DREAD_PAGE_SLOTS];
 
 static tracked_t *_track_find(int32_t h)
 {
@@ -104,7 +125,7 @@ static int _handle_ok(int32_t h)
     return udprdma_session_gen(g_socket) == 0;
 }
 
-static void _track_add(int32_t h, int64_t pos)
+static void _track_add(int32_t h, int64_t pos, uint64_t size, int read_only)
 {
     int i;
     tracked_t *t = _track_find(h);
@@ -117,6 +138,8 @@ static void _track_add(int32_t h, int64_t pos)
     t->handle = h;
     t->gen = udprdma_session_gen(g_socket);
     t->pos = pos;
+    t->size = size;
+    t->read_only = read_only;
 }
 
 static void _track_del(int32_t h)
@@ -264,12 +287,10 @@ int udpfs_core_is_connected(void)
  * (DREAD): one buffer, as every user holds _buf_lock from request to
  * reply. */
 static uint8_t g_path_buf[UDPFS_MAX_PATH + 4] __attribute__((aligned(4)));
-/* Guards g_path_buf from request to reply: request data is
- * not copied by the transport (and a re-issue must be byte-identical), so
- * a concurrent GETSTAT must not overwrite a pending OPEN's path.
- * Note: it is held for the whole request, so across a network outage
- * (stall/resume can last indefinitely) every other path op (OPEN, GETSTAT,
- * DREAD, MKDIR/REMOVE/RMDIR) blocks behind it. READ/WRITE do not take it. */
+/* Guards the path buffer and directory pages from request to reply.
+ * The transport uses request data in place, including on re-issue.
+ * A stalled request can hold this lock until the connection resumes.
+ * READ and WRITE do not take it. */
 static void _buf_lock(void)
 {
     if (g_buf_sema >= 0)
@@ -329,6 +350,7 @@ int udpfs_core_open(const char *path, int flags, int mode, int is_dir, int32_t *
     uint8_t rbuf[60] __attribute__((aligned(4)));
     udpfs_msg_open_reply_t *reply = (udpfs_msg_open_reply_t *)rbuf;
     uint32_t plen, gh;
+    uint64_t size;
     int64_t pos = 0;
     int ret;
 
@@ -345,24 +367,39 @@ int udpfs_core_open(const char *path, int flags, int mode, int is_dir, int32_t *
     req.flags = flags;
     req.mode = mode;
     ret = _call(&req, sizeof(req), g_path_buf, plen, NULL, 0, rbuf, sizeof(rbuf), 1, &gh);
-    _buf_unlock();
     if (ret < 0)
-        return ret;
-    if (gh < 20 || reply->msg_type != UDPFS_MSG_OPEN_REPLY)
-        return -EIO;
-    if (reply->handle < 0)
-        return reply->handle;
+        goto out;
+    if (gh < 20 || reply->msg_type != UDPFS_MSG_OPEN_REPLY) {
+        ret = -EIO;
+        goto out;
+    }
+    if (reply->handle < 0) {
+        ret = reply->handle;
+        goto out;
+    }
+    size = ((uint64_t)reply->hisize << 32) | reply->size;
     if (flags & 0x0100) /* O_APPEND: offset writes start at the end */
-        pos = (int64_t)(((uint64_t)reply->hisize << 32) | reply->size);
-    _track_add(reply->handle, pos);
+        pos = (int64_t)size;
+    /* The write bit is set for both FIO_O_WRONLY and FIO_O_RDWR. */
+    _track_add(reply->handle, pos, size, !is_dir && !(flags & FIO_O_WRONLY));
     *handle_out = reply->handle;
-    return 0;
+    ret = 0;
+out:
+    _buf_unlock();
+    return ret;
 }
 
 int udpfs_core_close(int32_t handle)
 {
     udpfs_msg_close_req_t req;
     udpfs_msg_close_reply_t reply;
+    unsigned int i;
+
+    _buf_lock();
+    for (i = 0; i < DREAD_PAGE_SLOTS; i++)
+        if (g_dread_pages[i].used && g_dread_pages[i].handle == handle)
+            g_dread_pages[i].used = 0;
+    _buf_unlock();
 
     if (!udprdma_is_connected(g_socket))
         return -EIO;
@@ -454,8 +491,7 @@ int udpfs_core_write(int32_t handle, const void *buffer, int size)
     return total;
 }
 
-/* SEEK_SET/SEEK_CUR are local (offset I/O never moves the server position);
- * SEEK_END asks the server for the size. */
+/* Offset I/O keeps the position locally. Writable handles query the current size for SEEK_END. */
 int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
 {
     udpfs_msg_lseek_req_t req;
@@ -469,10 +505,18 @@ int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
         return -EIO;
     if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
         return -EBADF;
-    if (whence == 0 || whence == 1) {
-        pos = (whence == 0 ? 0 : t->pos) + offset;
-        if (pos < 0)
+    if (whence == SEEK_SET || whence == SEEK_CUR || (whence == SEEK_END && t->read_only)) {
+        int64_t base = whence == SEEK_CUR ? t->pos : 0;
+        if (whence == SEEK_END) {
+            if (t->size > INT64_MAX)
+                return -EOVERFLOW;
+            base = (int64_t)t->size;
+        }
+        if (offset > INT64_MAX - base)
+            return -EOVERFLOW;
+        if (offset < -base)
             return -EINVAL;
+        pos = base + offset;
         t->pos = pos;
         return pos;
     }
@@ -494,50 +538,163 @@ int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
     return pos;
 }
 
+/* Find the handle's page or a slot that can be reused. */
+static dread_page_t *_dread_slot(int32_t handle, uint32_t gen)
+{
+    dread_page_t *free_slot = NULL;
+    unsigned int i;
+
+    for (i = 0; i < DREAD_PAGE_SLOTS; i++) {
+        dread_page_t *page = &g_dread_pages[i];
+        if (!page->used || page->gen != gen) {
+            if (free_slot == NULL)
+                free_slot = page;
+        } else if (page->handle == handle) {
+            return page;
+        }
+    }
+    if (free_slot != NULL) {
+        free_slot->used = 0;
+        free_slot->handle = handle;
+        free_slot->gen = gen;
+    }
+    return free_slot;
+}
+
+static uint32_t _dread_entry_size(uint16_t name_len)
+{
+    return sizeof(udpfs_dread_entry_t) + ((name_len + 4u) & ~3u);
+}
+
+/* Check the entire page before exposing any of its entries. */
+static int _dread_page_valid(const dread_page_t *page, int count, uint32_t len)
+{
+    uint32_t offset = 0;
+    int i;
+
+    if (count > UDPFS_DREAD_PAGE_MAX || len > sizeof(page->data))
+        return 0;
+    for (i = 0; i < count; i++) {
+        udpfs_dread_entry_t entry;
+        const uint8_t *name;
+        uint32_t size;
+
+        if (len - offset < sizeof(entry))
+            return 0;
+        memcpy(&entry, page->data + offset, sizeof(entry));
+        name = page->data + offset + sizeof(entry);
+        size = _dread_entry_size(entry.name_len);
+        if (size > len - offset || entry.reserved != 0 || entry.name_len == 0 ||
+            name[entry.name_len] != 0 || strlen((const char *)name) != entry.name_len)
+            return 0;
+        offset += size;
+    }
+    return offset == len;
+}
+
 int udpfs_core_dread(int32_t handle, iox_stat_t *stat, char *name, int name_max)
 {
     udpfs_msg_dread_req_t req;
     udpfs_msg_dread_reply_t reply;
-    uint32_t gh;
+    udpfs_dread_entry_t entry;
+    dread_page_t *page;
+    const uint8_t *entry_name;
+    uint8_t *buf;
+    uint32_t gh, gen, buf_size;
     int ret, n;
 
-    if (!udprdma_is_connected(g_socket))
-        return -EIO;
-    if (!_handle_ok(handle))
-        return -EBADF;
-    req.msg_type = UDPFS_MSG_DREAD_REQ;
-    req.reserved[0] = req.reserved[1] = req.reserved[2] = 0;
-    req.handle = handle;
-    /* v2: 48-byte fixed part in the app header, the name in the data. */
     _buf_lock();
-    ret = _call(&req, sizeof(req), NULL, 0, g_path_buf, sizeof(g_path_buf), &reply, sizeof(reply), 1, &gh);
-    if (ret < 0 || gh < sizeof(reply) || reply.msg_type != UDPFS_MSG_DREAD_REPLY || reply.result <= 0) {
-        _buf_unlock();
-        if (ret < 0)
-            return ret;
-        if (gh < sizeof(reply) || reply.msg_type != UDPFS_MSG_DREAD_REPLY)
-            return -EIO;
-        return reply.result;
+    if (!udprdma_is_connected(g_socket)) {
+        ret = -EIO;
+        goto out;
     }
+    gen = udprdma_session_gen(g_socket);
+    if (!_handle_ok(handle)) {
+        ret = -EBADF;
+        goto out;
+    }
+    page = _dread_slot(handle, gen);
+    if (page != NULL && page->used) {
+        if (page->count > 0)
+            goto cached;
+        if (page->eof) {
+            ret = 0;
+            goto out;
+        }
+    }
+    if (page != NULL)
+        page->used = 0;
+
+    req.msg_type = UDPFS_MSG_DREAD_REQ;
+    req.flags = page != NULL ? UDPFS_DREAD_F_PAGE : 0;
+    req.reserved = 0;
+    req.handle = handle;
+    req.max_data = page != NULL ? sizeof(page->data) : 0;
+    buf = page != NULL ? page->data : g_path_buf;
+    buf_size = page != NULL ? req.max_data : sizeof(g_path_buf);
+    ret = _call(&req, page != NULL ? sizeof(req) : offsetof(udpfs_msg_dread_req_t, max_data),
+                NULL, 0, buf, buf_size, &reply, sizeof(reply), 1, &gh);
+    if (ret < 0)
+        goto out;
+    if ((uint32_t)ret > buf_size || gh != sizeof(reply) || reply.msg_type != UDPFS_MSG_DREAD_REPLY) {
+        ret = -EIO;
+        goto out;
+    }
+    if (reply.flags == 0) {
+        if (reply.result <= 0) {
+            ret = reply.result;
+            goto out;
+        }
+        entry.name_len = reply.name_len;
+        memcpy((uint8_t *)&entry + offsetof(udpfs_dread_entry_t, mode),
+               (const uint8_t *)&reply + offsetof(udpfs_msg_dread_reply_t, mode),
+               sizeof(entry) - offsetof(udpfs_dread_entry_t, mode));
+        entry_name = buf;
+        n = entry.name_len < ret ? entry.name_len : ret;
+        goto output;
+    }
+    if (page == NULL || !(reply.flags & UDPFS_DREAD_F_PAGE) ||
+        (reply.flags & ~(UDPFS_DREAD_F_PAGE | UDPFS_DREAD_F_EOF)) ||
+        reply.name_len != 0 || !_dread_page_valid(page, reply.result, ret)) {
+        ret = -EIO;
+        goto out;
+    }
+    ret = reply.result;
+    if (ret < 0)
+        goto out;
+    page->used = 1;
+    page->next = 0;
+    page->count = ret;
+    page->eof = ret == 0 || (reply.flags & UDPFS_DREAD_F_EOF);
+    if (ret == 0)
+        goto out;
+
+cached:
+    memcpy(&entry, page->data + page->next, sizeof(entry));
+    entry_name = page->data + page->next + sizeof(entry);
+    page->next += _dread_entry_size(entry.name_len);
+    page->count--;
+    n = entry.name_len;
+
+output:
     memset(stat, 0, sizeof(iox_stat_t));
-    stat->mode = reply.mode;
-    stat->attr = reply.attr;
-    stat->size = reply.size;
-    stat->hisize = reply.hisize;
-    memcpy(stat->ctime, reply.ctime, 8);
-    memcpy(stat->atime, reply.atime, 8);
-    memcpy(stat->mtime, reply.mtime, 8);
-    n = reply.name_len;
-    if (n > ret)
-        n = ret;
+    stat->mode = entry.mode;
+    stat->attr = entry.attr;
+    stat->size = entry.size;
+    stat->hisize = entry.hisize;
+    memcpy(stat->ctime, entry.ctime, 8);
+    memcpy(stat->atime, entry.atime, 8);
+    memcpy(stat->mtime, entry.mtime, 8);
     if (n > 0 && n < name_max) {
-        memcpy(name, g_path_buf, n);
+        memcpy(name, entry_name, n);
         name[n] = '\0';
     } else if (name_max > 0) {
         name[0] = '\0';
     }
+    ret = 1;
+out:
     _buf_unlock();
-    return 1;
+    return ret;
 }
 
 int udpfs_core_getstat(const char *path, iox_stat_t *stat)

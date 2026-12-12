@@ -1,11 +1,11 @@
-# Host unit tests for the udpfs v2 pure-logic modules (src/v2).
+# Host unit tests for the UDPFS v2 modules and IOMAN core.
 #   make test   builds and runs all tests, plain and with ASan/UBSan
 #   make plain  plain build only;  make asan  sanitizer build only
 SRC     := ../../src/v2
 CC      ?= cc
 CFLAGS  := -Wall -Wextra -Werror -std=c99 -O2 -g -I$(SRC)
 ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-TESTS   := test_wire test_rxmap test_rto test_ra test_conn test_rapath test_stats test_auth test_rxcopy
+TESTS   := test_wire test_rxmap test_rto test_ra test_conn test_rapath test_stats test_auth test_rxcopy test_core
 OUT     := build
 
 test_wire_SRCS  := test_wire.c $(SRC)/wire2.c
@@ -17,6 +17,10 @@ test_auth_SRCS  := test_auth.c $(SRC)/conn.c $(SRC)/wire2.c $(SRC)/rxmap.c $(SRC
 test_rapath_SRCS := test_rapath.c $(SRC)/rapath.c $(SRC)/ra.c
 test_stats_SRCS := test_stats.c $(SRC)/stats.c
 test_rxcopy_SRCS := test_rxcopy.c
+test_core_SRCS := test_core.c $(SRC)/../udpfs_core.c $(SRC)/netargs.c
+test_core_HDRS := $(wildcard stubs/*.h $(SRC)/../*.h)
+
+$(OUT)/plain/test_core $(OUT)/asan/test_core: CFLAGS += -DFEATURE_UDPFS_IOMAN -Istubs -I$(SRC)/.. -I../../../ministack/include
 
 .PHONY: test plain asan clean
 test: plain asan
@@ -28,11 +32,11 @@ asan: $(TESTS:%=$(OUT)/asan/%)
 	@rc=0; for t in $^; do echo "== $$t"; ./$$t || rc=1; done; exit $$rc
 
 .SECONDEXPANSION:
-$(OUT)/plain/%: $$(%_SRCS) check.h $(wildcard $(SRC)/*.h)
+$(OUT)/plain/%: $$(%_SRCS) $$(%_HDRS) check.h $(wildcard $(SRC)/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -o $@ $($*_SRCS)
 
-$(OUT)/asan/%: $$(%_SRCS) check.h $(wildcard $(SRC)/*.h)
+$(OUT)/asan/%: $$(%_SRCS) $$(%_HDRS) check.h $(wildcard $(SRC)/*.h)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(ASAN) -o $@ $($*_SRCS)
 
