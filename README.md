@@ -204,7 +204,7 @@ NHDDL, so a console updates itself. See [docs/PS2SYNC.md](docs/PS2SYNC.md).
 
 ## Building from source
 
-- **Server**: Go 1.25 or later. `cd udpfsd && CGO_ENABLED=0 go build -o udpfsd ./cmd/udpfsd`
+- **Server**: Go 1.26 or later. `cd udpfsd && CGO_ENABLED=0 go build -o udpfsd ./cmd/udpfsd`
   builds a server without CHD. For CHD, build with `CGO_ENABLED=1` and libchdr
   (see [udpfsd/README.md](udpfsd/README.md#building-from-source)), or use the
   `Dockerfile` in `udpfsd/`.

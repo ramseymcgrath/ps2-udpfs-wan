@@ -2,7 +2,6 @@ package fs
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,17 +14,17 @@ func (s *Backend) PrintFSInfo() {
 	s.Lock()
 	defer s.Unlock()
 	if s.fsRoot != "" {
-		log.Printf("fs: mounted root filesystem %s (read-only: %t)", s.fsRoot, s.readOnly)
+		logger().Info("serving a folder", "root", s.fsRoot, "read_only", s.readOnly)
 		if s.writable != nil && !s.readOnly {
-			log.Printf("fs: read-only except below %s", strings.Join(s.writable, ", "))
+			logger().Info("read-only except below the writable folders", "writable", s.writable)
 		}
 	}
 	if s.bdHandle != nil {
-		log.Printf("fs: mounted block device %s, (sectors: %d, sector size: %d, read-only: %t)", s.blockDevice, s.bdHandle.totalSectorCount, s.sectorSize, s.readOnly)
+		logger().Info("serving a block device", "device", s.blockDevice, "sectors", s.bdHandle.totalSectorCount, "sector_size", s.sectorSize, "read_only", s.readOnly)
 	}
 	if s.enableCompression {
 		formats := compression.GetSupportedFormats()
-		log.Printf("fs: enabled decompression for %s\n", strings.Join(formats, ", "))
+		logger().Info("decompression on", "formats", formats)
 	}
 }
 

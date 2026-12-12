@@ -3,7 +3,6 @@ package fs
 import (
 	"errors"
 	"io"
-	"log"
 	"math"
 	"os"
 
@@ -41,7 +40,7 @@ func (s *Backend) ReadAt(handle int32, off int64, buf []byte) (int, error) {
 		err = nil
 	}
 	if err != nil {
-		log.Printf("fs: failed to read %s at %d: %v", f.Name(), off, err)
+		logger().Warn("read failed", "path", f.Name(), "offset", off, "err", err)
 	}
 	return n, err
 }
@@ -66,11 +65,11 @@ func (s *Backend) WriteAt(handle int32, off int64, b []byte) (int, error) {
 	defer f.Unlock()
 	n, err := wa.WriteAt(b, off)
 	if err != nil {
-		log.Printf("fs: failed to write %s at %d: %v", f.Name(), off, err)
+		logger().Warn("write failed", "path", f.Name(), "offset", off, "err", err)
 		return n, err
 	}
 	if err := syncObj(f); err != nil {
-		log.Printf("fs: fsync %s: %v", f.Name(), err)
+		logger().Warn("fsync failed", "path", f.Name(), "err", err)
 		return n, err
 	}
 	return n, nil

@@ -3,8 +3,8 @@ package udpfsd2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/crc32"
-	"log"
 	"net"
 	"runtime/debug"
 	"sync"
@@ -303,7 +303,7 @@ func (p *peer) work() {
 			// Execution time only: excludes queueing and reply delivery.
 			p.srv.cfg.Metrics.Histogram("udpfsd.request_ms", float64(time.Since(t0).Microseconds())/1000, p.tags()...)
 			if p.srv.cfg.Verbose {
-				log.Printf("udpfsd2: session %08x req %d type 0x%02x: %v", p.id, r.id, firstByte(r.hdr), time.Since(t0))
+				logger().Debug("request", "session", sessionID(p.id), "req", r.id, "type", fmt.Sprintf("0x%02x", firstByte(r.hdr)), "took", time.Since(t0).String())
 			}
 			if r.mutating {
 				p.remember(r) // also ends its R13 "outstanding" span
@@ -319,7 +319,7 @@ func (p *peer) work() {
 func (p *peer) run(r *req) (rep reply) {
 	defer func() {
 		if e := recover(); e != nil {
-			log.Printf("udpfsd2: session %08x req %d type 0x%02x panicked: %v\n%s", p.id, r.id, firstByte(r.hdr), e, debug.Stack())
+			logger().Error("request panicked", "session", sessionID(p.id), "req", r.id, "type", fmt.Sprintf("0x%02x", firstByte(r.hdr)), "panic", fmt.Sprint(e), "stack", string(debug.Stack()))
 			rep = errReply(msgType(r.hdr, r.data), -udpfs.EIO)
 		}
 	}()
@@ -385,7 +385,7 @@ func (p *peer) send(r *req) {
 			if errors.Is(err, udprdma2.ErrDeadPeer) && !p.dead {
 				p.dead = true
 				p.srv.stats.deadPeers.Add(1)
-				log.Printf("udpfsd2: session %08x: client unreachable for %v; keeping session for resume", p.id, p.srv.cfg.DeadPeer)
+				logger().Info("client unreachable, keeping the session for a resume", "session", sessionID(p.id), "after", p.srv.cfg.DeadPeer.String())
 			}
 			retry := (errors.Is(err, udprdma2.ErrReset) || errors.Is(err, udprdma2.ErrDeadPeer)) && r.resend
 			if retry {

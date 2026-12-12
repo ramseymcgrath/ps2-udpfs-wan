@@ -1,7 +1,6 @@
 package fs
 
 import (
-	"log"
 	"path/filepath"
 	"regexp"
 )
@@ -30,27 +29,28 @@ func (s *Backend) createGameCard(hostPath string) bool {
 	}
 	rel := s.rel(hostPath)
 	if s.vmcTemplate == "" || !gameCardName.MatchString(filepath.Base(hostPath)) {
-		log.Printf("fs: vmc: %s doesn't exist (not made: %s)", rel,
-			map[bool]string{true: "no -vmc-template", false: "not a <title ID>_<slot>.bin name"}[s.vmcTemplate == ""])
+		logger().Info("vmc: card doesn't exist and isn't made", "path", rel,
+			"why", map[bool]string{true: "no -vmc-template", false: "not a <title ID>_<slot>.bin name"}[s.vmcTemplate == ""])
 		return false
 	}
 	template := filepath.Join(filepath.Dir(rel), s.vmcTemplate)
 	data, err := s.readAll(template)
 	if err != nil {
-		log.Printf("fs: vmc: can't create %s: template: %v", rel, err)
+		logger().Warn("vmc: can't make the card: template unreadable", "path", rel, "template", s.vmcTemplate, "err", err)
 		return false
 	}
 	tmp := filepath.Join(filepath.Dir(rel), ".tmp-"+filepath.Base(rel))
 	if err := s.writeAll(tmp, data); err != nil {
-		log.Printf("fs: vmc: can't create %s: %v", rel, err)
+		logger().Warn("vmc: can't make the card", "path", rel, "err", err)
 		s.root.Remove(tmp)
 		return false
 	}
 	if err := s.root.Rename(tmp, rel); err != nil {
-		log.Printf("fs: vmc: can't create %s: %v", rel, err)
+		logger().Warn("vmc: can't make the card", "path", rel, "err", err)
 		s.root.Remove(tmp)
 		return false
 	}
-	log.Printf("fs: vmc: created %s from %s", rel, s.vmcTemplate)
+	logger().Info("vmc: made the card from the template", "path", rel, "template", s.vmcTemplate)
+	s.stats.cardsCreated.Add(1)
 	return true
 }

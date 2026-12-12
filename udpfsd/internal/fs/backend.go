@@ -49,6 +49,8 @@ type Backend struct {
 	// vmcTemplate is the card in VMC that new per-game cards are copied
 	// from ("" = off)
 	vmcTemplate string
+
+	stats stats
 }
 
 type BackendOptFunc func(s *Backend)
