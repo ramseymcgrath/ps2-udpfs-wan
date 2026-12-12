@@ -28,6 +28,7 @@ type Card struct {
 
 // Errors from RestoreCard.
 var (
+	ErrReadOnly      = errors.New("the share is read-only")
 	ErrCardOpen      = errors.New("the card is open in a session")
 	ErrNoSuchCard    = errors.New("no such memory card")
 	ErrNoSuchVersion = errors.New("no such card version")
@@ -105,7 +106,7 @@ func (s *Backend) RestoreCard(card, version string) error {
 		return ErrNoSuchVersion
 	}
 	if s.readOnly {
-		return errors.New("the share is read-only")
+		return ErrReadOnly
 	}
 	path := filepath.Join(dir, card)
 	if open, _ := s.getFileState(path); open {
