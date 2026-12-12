@@ -161,6 +161,13 @@ Network games save to memory card images in the share's `VMC/` folder.
     or to turn memory card emulation off for that game.
 - **Undoing a bad session:** run the server with `-vmc-history N` (`VMC_HISTORY`). It keeps the last N versions of each card in `.vmc-history/<card>/`, saved each time a game opens the card. To go back, copy a version over the card while the PS2 is off.
 
+## Admin page
+
+The admin page shows live consoles and lets you restore memory card versions.
+A Cloudflare Worker serves the page and reaches the private udpfsd API over
+Workers VPC. See [docs/WAN.md](docs/WAN.md#admin-page-cloudflare-worker) for
+setup and [admin/](admin/) for the Worker source.
+
 ## Cheats
 
 Put cheat files in the share's `CHEATS/` folder, one per game, named
