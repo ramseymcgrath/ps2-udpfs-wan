@@ -96,6 +96,8 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
     fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
   if (vmcLaunchStatus()[0])
     fprintf(f, "%s\n", vmcLaunchStatus());
+  if (cheatLaunchStatus()[0])
+    fprintf(f, "%s\n", cheatLaunchStatus());
   // The paths passed in the launch config instead
   if (launchConfigSettings()[0])
     fprintf(f, "\n" LAUNCH_CONFIG_NAME ".toml:\n%s", launchConfigSettings());
