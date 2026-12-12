@@ -78,7 +78,7 @@ static const uint64_t TitleColor = GS_SETREG_RGBA(0x68, 0x6C, 0x74, 0x80);
 
 // UDPFS status for the title list, read once when the list opens.
 // Empty when UDPFS is not in use or its module does not answer.
-static char netServer[64];
+static char netServer[72];
 static char netPS2Address[16];
 // Round trip and read speed to the UDPFS server, refreshed by updateNetSpeed
 static char netSpeed[32];
@@ -124,7 +124,8 @@ static void initNetStatus() {
     return;
   spec[strcspn(spec, ",")] = '\0';
   strlcpy(netPS2Address, spec, sizeof(netPS2Address));
-  strlcpy(netServer, LAUNCHER_OPTIONS.udpfsServer[0] ? LAUNCHER_OPTIONS.udpfsServer : "LAN server", sizeof(netServer));
+  const char *server = udpfsLaunchServer();
+  strlcpy(netServer, server[0] ? server : "LAN server", sizeof(netServer));
 }
 
 //
@@ -1298,7 +1299,7 @@ void uiSplashLogString(UILogLevelType level, const char *str, ...) {
   logBuffer.level = level;
   vsnprintf(logBuffer.buf, 255, str, args);
   va_end(args);
-  DPRINTF(logBuffer.buf);
+  DPRINTF("%s", logBuffer.buf);
 
   if (!gsGlobal)
     return;
