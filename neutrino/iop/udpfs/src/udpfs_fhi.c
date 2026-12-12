@@ -322,8 +322,12 @@ static void stats_hook(void *ctx, nstat_t *out)
     (void)ctx;
     out->rd = g_rp.st.reads;
     out->rd_kb = g_rp.st.rd_kb;
-    out->hit = g_rp.st.hits + g_rp.st.pending_hits;
-    out->miss = g_rp.st.direct;
+    out->hit = g_rp.st.hits;
+    out->miss = g_rp.st.misses;
+    out->whit = g_rp.st.pending_hits;
+    out->rthru = g_rp.st.rthru;
+    out->phit = g_rp.st.partial;
+    out->stall = g_rp.st.stalls;
     out->pf = g_rp.st.pf_issued;
     out->sum = g_rp.st.pf_sum;
     out->sumbad = g_rp.st.pf_badsum;
@@ -339,7 +343,10 @@ static void stats_hook(void *ctx, nstat_t *out)
         }
     }
     out->stallmax_ms = g_rp.st.max_wait_ms;
-    g_rp.st.max_wait_ms = 0; /* per-line maximum; a racing reader may lose one sample */
+    out->stallfill = g_rp.st.stall_max_ms;
+    /* A racing reader may lose one sample as the per-line maxima reset. */
+    g_rp.st.max_wait_ms = 0;
+    g_rp.st.stall_max_ms = 0;
     for (i = 0; i < g_rp.ra.nslots; i++)
         if (g_rp.ra.slot[i].state != RA_SLOT_FREE)
             used++;

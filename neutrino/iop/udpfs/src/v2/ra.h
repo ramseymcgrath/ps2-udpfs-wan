@@ -1,22 +1,22 @@
 /*
  * Read-ahead cache: a ring of fixed-size slots in caller-provided memory,
- * filled by prefetches for detected sequential streams. Sector = 2048 B.
+ * filled by demand read-through and sequential prefetch. Sector = 2048 B.
  * No allocation, no IOP headers, no division except in ra_init and
- * stream_ahead (a few per prefetch).
+ * stream_share (when computing the window cap).
  *
  * Caller protocol (one read of fid/lsn/nsect into dst):
  *   n = ra_lookup(ra, fid, lsn, nsect, dst);   // nsect on full hit, else 0
- *   if (n == 0) ... read directly into dst ...
+ *   if (n == 0) ... claim a slot for read-through or read directly ...
  *   k = ra_on_read(ra, fid, lsn, nsect, req, max);  // after every read
  *   for each req[i]:
  *     buf = ra_fill_begin(ra, &req[i]);   // slot memory, req[i].nsect sectors
  *     ... issue async read of req[i].fid/lsn/nsect into buf ...
- *     (if it cannot be issued: ra_fill_done(ra, &req[i], 0))
+ *     (if it cannot be issued: ra_fill_abort(ra, &req[i]))
  *   on completion: ra_fill_done(ra, &req[i], ok);  // ok: all sectors read
  *
- * A request returned by ra_on_read owns its slot until ra_fill_done; the
- * caller must call ra_fill_done exactly once per request. A short read
- * (end of file) must be reported as ok = 0.
+ * A request from ra_on_read, ra_refill or ra_claim owns its slot until
+ * ra_fill_done or ra_fill_abort. Complete each request exactly once.
+ * Only a full, successful fill can become VALID.
  *
  * Writes: call ra_invalidate for the written range when the write's reply
  * arrives (required) and also when it is issued (recommended). At reply
@@ -40,25 +40,23 @@
  * lock). If a lock is used it is held across the ra_lookup memcpy (up to
  * nsect*2048 bytes), which matters for priority inversion between the
  * threads that share it (e.g. priorities 6, 7, 8): keep lookups short or
- * copy outside the lock.
+ * preserve the slot lifetime when copying outside the lock.
  *
  * A whole-file invalidate (nsect 0xFFFFFFFF) also forgets the fid's
  * stream state.
  *
- * Pipelined callers (Task 11): ra_probe tells a demand read whether its
- * range is already in flight (RA_PENDING: wait for that fill instead of
- * fetching it twice). ra_refill tops up the windows of live streams after
- * fills complete (requests that ra_on_read could not issue because the
- * caller passed a small max_out; only the newest stream, so one abandoned
- * by a seek is not topped up). ra_fill_abort releases a request that
- * was never sent (no transport buffer free) without the end-of-file stop
- * that ra_fill_done(.., 0) applies.
+ * Pipelined callers: ra_classify locates one hole for partial hits and
+ * ra_probe reports RA_PENDING when the range is already in flight.
+ * Wait for that fill before probing again. ra_refill tops up the newest
+ * live stream after fills complete if ra_on_read left its window short.
+ * ra_fill_abort releases a request without the end-of-file stop that
+ * ra_fill_done(.., 0) applies.
  *
  * Window: a live stream (read within the last RA_STREAM_IDLE(n) clock
- * ticks, run >= 2) keeps (nslots - 1) / (live streams) slots ahead of its
- * read position (at least one): one stream gets nearly the whole ring,
- * two interleaved streams split it. A stream idle longer than that no
- * longer protects its slots or takes a share.
+ * ticks, run >= 2) starts with RA_WIN_START slots ahead and doubles its
+ * window after reading a window of sequential sectors. The cap is
+ * (nslots - 1) / (live streams), at least one slot. Idle streams take
+ * no share, protect no slots and restart with RA_WIN_START.
  */
 #ifndef UDPFS_V2_RA_H
 #define UDPFS_V2_RA_H
@@ -71,6 +69,7 @@
 /* Fixed (no -D override) so struct ra has one layout in every TU. */
 #define RA_MAX_SLOTS 32
 #define RA_MAX_STREAMS 4
+#define RA_WIN_START 2
 /* Clock ticks after which a stream that was not read stops being live. */
 #define RA_STREAM_IDLE(nslots) (64u + 16u * (nslots))
 #define RA_MAX_SLOT_BYTES (1024u * 1024u)
@@ -101,7 +100,9 @@ typedef struct
     uint32_t pf_limit; /* no prefetch at/after this lsn (failed fill) */
     uint32_t stamp;    /* LRU clock for stream replacement */
     uint16_t run;      /* consecutive sequential reads */
+    uint16_t win_read; /* sequential sectors since the last window change */
     uint8_t used;
+    uint8_t win;       /* window size in slots before applying the live share */
 } ra_stream_t;
 
 typedef struct
@@ -138,6 +139,10 @@ uint32_t ra_lookup(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, void *d
  * number of prefetch requests written to out (0..max_out). */
 int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *out, int max_out);
 
+/* Claim a demand fill of min_n to max_n sectors, clipped to the slot
+ * size and the next busy slot. Returns 1 on success. */
+int ra_claim(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t min_n, uint32_t max_n, ra_req_t *out);
+
 /* Slot memory for req (req->nsect sectors), or NULL if req is not a
  * pending fill. */
 void *ra_fill_begin(ra_t *ra, const ra_req_t *req);
@@ -148,6 +153,7 @@ void ra_fill_done(ra_t *ra, const ra_req_t *req, int ok);
 
 #define RA_HIT     1
 #define RA_PENDING 2
+#define RA_PARTIAL 3
 #define RA_MISS    0
 /* Without copying or counting: RA_HIT if every sector of the range is in
  * VALID slots of fid, RA_PENDING if every sector is in VALID or in-flight
@@ -155,12 +161,18 @@ void ra_fill_done(ra_t *ra, const ra_req_t *req, int ok);
  * the in-flight slot covering the lowest such sector), else RA_MISS. */
 int ra_probe(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, int *slot);
 
+/* Like ra_probe, with RA_PARTIAL for VALID data around a single hole
+ * with no FILLING slots anywhere in the range. Pass both hole outputs
+ * to receive the lsn and sector count of that hole. */
+int ra_classify(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, int *slot,
+                uint32_t *hole_lsn, uint32_t *hole_n);
+
 /* Top up the window of the most recently read live stream (as ra_on_read
  * would, without a read). Returns the number of requests written to out
  * (0..max_out). */
 int ra_refill(ra_t *ra, ra_req_t *out, int max_out);
 
-/* req was never issued: free its slot (no prefetch stop, not a failure). */
+/* Release req once the transport has no access (no prefetch stop). */
 void ra_fill_abort(ra_t *ra, const ra_req_t *req);
 
 /* Drop every cached sector of fid in [lsn, lsn+nsect) (saturating);
