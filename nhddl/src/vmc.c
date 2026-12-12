@@ -44,10 +44,12 @@ int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t o
   return 0;
 }
 
-// access() and stat() don't report files reliably on udpfs, so a file
-// exists when it opens
-static int fileExists(const char *path) {
-  int fd = open(path, O_RDONLY);
+// access() and stat() don't report files reliably on udpfs, so a card exists
+// when it opens. It is opened for reading and writing, as Neutrino opens it:
+// after a reboot the server still holds the card open for the last game
+// session, and only shares it with an open that asks for the same access
+static int cardOpens(const char *path) {
+  int fd = open(path, O_RDWR);
   if (fd < 0)
     return 0;
   close(fd);
@@ -85,7 +87,7 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments) {
   // opened (udpfsd -vmc-template). Opening it here makes sure it exists
   // before Neutrino needs it; a server that doesn't make cards leaves the
   // game on the shared card
-  if (!fileExists(path)) {
+  if (!cardOpens(path)) {
     DPRINTF("WARN: %s isn't available, using the shared card\n", path);
     return;
   }
