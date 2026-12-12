@@ -135,6 +135,25 @@ const char *modargs_get(const char *args, int arg_len, const char *prefix)
     return v;
 }
 
+int udpfs_server_first(const char *value, char *out, int out_size)
+{
+    const char *start = value + strspn(value, ", \t");
+    size_t len;
+
+    if (!*start)
+        return -1;
+    if (strchr(value, ',') == NULL)
+        return 0;
+    len = strcspn(start, ",");
+    while (len && (start[len - 1] == ' ' || start[len - 1] == '\t'))
+        len--;
+    if (out_size <= 0 || len >= (size_t)out_size)
+        return -1;
+    memcpy(out, start, len);
+    out[len] = 0;
+    return (int)len;
+}
+
 /* Length of the host part of a server= value (up to ':' or the end) */
 static int host_len(const char *v)
 {
