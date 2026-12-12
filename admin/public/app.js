@@ -1,52 +1,6 @@
+import { cardCells, errorMessage, sessionCells, versionLabel } from "./format.js";
+
 const apiPrefix = "/api/v1/";
-
-function pick(object, ...names) {
-	for (const name of names) {
-		const value = object?.[name];
-		if (value !== undefined && value !== null && value !== "") {
-			return value;
-		}
-	}
-}
-
-function list(data, name, goName) {
-	const items = Array.isArray(data) ? data : pick(data, name, goName);
-	return Array.isArray(items) ? items : [];
-}
-
-function date(value) {
-	const time = typeof value === "string" || typeof value === "number" ? new Date(value) : null;
-	return time && Number.isFinite(time.getTime()) ? time : null;
-}
-
-function age(value) {
-	const started = date(value);
-	if (!started) {
-		return "-";
-	}
-	const seconds = Math.max(0, Math.floor((Date.now() - started.getTime()) / 1000));
-	return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function size(bytes) {
-	if (!Number.isFinite(bytes)) {
-		return "-";
-	}
-	return bytes >= 1024 ** 2
-		? `${(bytes / 1024 ** 2).toFixed(1)} MiB`
-		: `${(bytes / 1024).toFixed(1)} KiB`;
-}
-
-function lastWrite(item) {
-	return date(pick(item, "mod_time", "modTime", "ModTime"))?.toLocaleString() ?? "-";
-}
-
-function srtt(session) {
-	const ms = pick(session, "srtt_ms", "rtt_ms", "srttMs", "rttMs", "SRTTMs", "RTTMs");
-	const ns = pick(session, "srtt", "rtt", "SRTT", "RTT");
-	const value = ms ?? (Number.isFinite(ns) ? ns / 1e6 : undefined);
-	return Number.isFinite(value) ? `${value.toFixed(1)} ms` : "-";
-}
 
 function cell(row, value) {
 	const td = row.insertCell();
@@ -58,58 +12,45 @@ function emptyRow(body, columns, message) {
 	cell(body.insertRow(), message).colSpan = columns;
 }
 
-function renderSessions(body, sessions) {
+function renderSessions(body, data) {
 	body.replaceChildren();
-	for (const session of sessions) {
+	for (const session of data.sessions) {
 		const row = body.insertRow();
-		const loss = pick(session, "loss", "Loss");
-		const game = list(session, "files", "Files").find(file =>
-			typeof file === "string" && file !== "" && !/^\/?VMC\//i.test(file)
-		);
-		cell(row, pick(session, "addr", "address", "Addr", "Address"));
-		cell(row, pick(session, "device", "mac", "Device", "MAC"));
-		cell(row, pick(session, "profile", "Profile"));
-		cell(row, game);
-		cell(row, age(pick(session, "started", "started_at", "startedAt", "Started")));
-		cell(row, srtt(session));
-		cell(row, pick(session, "retransmits", "Retransmits"));
-		cell(row, Number.isFinite(loss) ? `${(loss * 100).toFixed(1)}%` : "-");
+		for (const value of sessionCells(session)) {
+			cell(row, value);
+		}
 	}
-	if (!sessions.length) {
-		emptyRow(body, 8, "No live sessions.");
+	if (!data.sessions.length) {
+		emptyRow(body, 7, "No live sessions.");
 	}
 }
 
-function renderCards(body, cards) {
+function renderCards(body, data) {
 	body.replaceChildren();
-	for (const card of cards) {
+	for (const card of data.cards) {
 		const row = body.insertRow();
-		const name = pick(card, "name", "Name");
-		cell(row, name);
-		cell(row, size(pick(card, "size", "Size")));
-		cell(row, lastWrite(card));
+		for (const value of cardCells(card)) {
+			cell(row, value);
+		}
 
-		const versions = list(card, "versions", "Versions");
 		const history = cell(row);
-		if (!versions.length) {
+		if (!card.versions.length) {
 			continue;
 		}
 		const entries = document.createElement("ul");
-		for (const version of versions) {
-			const versionName = pick(version, "name", "Name");
+		for (const version of card.versions) {
 			const entry = document.createElement("li");
-			entry.textContent = `${versionName ?? "-"} · ${size(pick(version, "size", "Size"))} · ${lastWrite(version)}`;
+			entry.textContent = versionLabel(version);
 			const button = document.createElement("button");
 			button.type = "button";
 			button.textContent = "Restore";
-			button.disabled = typeof name !== "string" || typeof versionName !== "string";
-			button.addEventListener("click", () => restore(name, versionName, button));
+			button.addEventListener("click", () => restore(card.name, version.name, button));
 			entry.append(button);
 			entries.append(entry);
 		}
 		history.replaceChildren(entries);
 	}
-	if (!cards.length) {
+	if (!data.cards.length) {
 		emptyRow(body, 4, "No memory cards.");
 	}
 }
@@ -117,14 +58,7 @@ function renderCards(body, cards) {
 async function api(path, options) {
 	const response = await fetch(apiPrefix + path, options);
 	if (!response.ok) {
-		const text = await response.text();
-		let message;
-		try {
-			message = pick(JSON.parse(text), "error", "message", "Error", "Message");
-		} catch {
-			// Some errors have a plain text body.
-		}
-		throw new Error(message ?? (text || `HTTP ${response.status}`));
+		throw new Error(errorMessage(await response.text()) || `HTTP ${response.status}`);
 	}
 	return response.json();
 }
@@ -134,11 +68,11 @@ function showMessage(element, message) {
 	element.hidden = !message;
 }
 
-async function refresh(path, goName, render) {
+async function refresh(path, render) {
 	const error = document.getElementById(`${path}-error`);
 	try {
 		const data = await api(path);
-		render(document.getElementById(path), list(data, path, goName));
+		render(document.getElementById(path), data);
 		showMessage(error, "");
 	} catch (failure) {
 		showMessage(error, failure.message);
@@ -163,7 +97,7 @@ async function restore(card, version, button) {
 			body: JSON.stringify({ version }),
 		});
 		showMessage(status, `Restored ${card} from ${version}.`);
-		await refresh("cards", "Cards", renderCards);
+		await refresh("cards", renderCards);
 	} catch (failure) {
 		status.classList.add("error");
 		showMessage(status, failure.message);
@@ -174,9 +108,9 @@ async function restore(card, version, button) {
 }
 
 function poll() {
-	void refresh("sessions", "Sessions", renderSessions);
+	void refresh("sessions", renderSessions);
 	if (!restoring) {
-		void refresh("cards", "Cards", renderCards);
+		void refresh("cards", renderCards);
 	}
 }
 

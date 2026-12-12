@@ -1,6 +1,10 @@
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import cards from "./fixtures/cards.json";
+import restore from "./fixtures/restore.json";
+import conflict from "./fixtures/restore-conflict.json";
+import sessions from "./fixtures/sessions.json";
 
 const issuer = "https://test.cloudflareaccess.com";
 const audience = "admin-app";
@@ -28,7 +32,7 @@ function sign({
 function makeEnv() {
 	return {
 		...config,
-		UDPFSD: { fetch: vi.fn(async (_request: Request) => Response.json([])) },
+		UDPFSD: { fetch: vi.fn(async (_request: Request) => Response.json(sessions)) },
 		ASSETS: { fetch: vi.fn(async (_request: Request) => new Response("asset")) },
 	};
 }
@@ -66,7 +70,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("API proxy", () => {
 	it("forwards only the allowed headers and sets the bearer token", async () => {
 		const env = makeEnv();
-		env.UDPFSD.fetch.mockResolvedValueOnce(Response.json([{ Name: "game.bin" }], {
+		env.UDPFSD.fetch.mockResolvedValueOnce(Response.json(cards, {
 			headers: { "Set-Cookie": "origin=1", "Cache-Control": "public" },
 		}));
 		const response = await worker.fetch(request("/api/v1/cards?view=all", validToken, {
@@ -87,17 +91,34 @@ describe("API proxy", () => {
 			authorization: "Bearer test-secret",
 		});
 		expect(response.status).toBe(200);
-		expect(await response.json()).toEqual([{ Name: "game.bin" }]);
+		expect(await response.json()).toEqual(cards);
 		expect(response.headers.get("Content-Type")).toBe("application/json");
 		expect(response.headers.get("Set-Cookie")).toBeNull();
 		expect(response.headers.get("Cache-Control")).toBe("no-store");
 	});
 
+	it("returns the sessions response", async () => {
+		const response = await worker.fetch(request("/api/v1/sessions"), makeEnv());
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual(sessions);
+	});
+
+	it("returns the restored card", async () => {
+		const env = makeEnv();
+		env.UDPFSD.fetch.mockResolvedValueOnce(Response.json(restore));
+		const response = await worker.fetch(request("/api/v1/cards/a.bin/restore", validToken, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ version: cards.cards[0].versions[0].name }),
+		}), env);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual(restore);
+	});
+
 	it("forwards a restore and returns the conflict reason", async () => {
 		const env = makeEnv();
-		const error = { error: "card is open" };
-		env.UDPFSD.fetch.mockResolvedValueOnce(Response.json(error, { status: 409 }));
-		const body = JSON.stringify({ version: "old.bin" });
+		env.UDPFSD.fetch.mockResolvedValueOnce(Response.json(conflict, { status: 409 }));
+		const body = JSON.stringify({ version: cards.cards[0].versions[0].name });
 		const response = await worker.fetch(request("/api/v1/cards/my%20card.bin/restore", validToken, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -111,7 +132,7 @@ describe("API proxy", () => {
 		expect(forwarded.headers.get("Content-Type")).toBe("application/json");
 		expect(await forwarded.text()).toBe(body);
 		expect(response.status).toBe(409);
-		expect(await response.json()).toEqual(error);
+		expect(await response.json()).toEqual(conflict);
 	});
 
 	it.each([
