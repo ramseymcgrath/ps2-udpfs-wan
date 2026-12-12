@@ -3,12 +3,9 @@
  * prefetches. See rapath.h for the threading rules.
  *
  * Demand read of whole 2048-byte sectors:
- *   1. ra_probe under the lock. RA_HIT: copy from the ring.
- *      RA_PENDING: the range is in flight; wait for the worker's
- *      fill-completed signal (lock released), probe again. Never fetches
- *      an in-flight range twice, never waits on a prefetch's transport id.
- *      RA_MISS: read directly into the caller's buffer (pipelined BREADs,
- *      lock released).
+ *   1. Classify and copy cached data under the lock. Wait for the fill
+ *      signal if the whole range is covered but some data is in flight.
+ *      Fetch a single uncovered range by read-through or direct BREAD.
  *   2. ra_on_read feeds the stream detector and issues the new prefetches
  *      at once (post + send are non-blocking), at most pf_max in flight so
  *      demand reads and the one mutating request always find a transport
@@ -18,11 +15,11 @@
  * it waits on the oldest fill, completes it (also when the transport says
  * the id is gone or failed: no buffer is owned any more), signals
  * fill_gen and tops the newest stream's window up (ra_refill).
- * Transport slots: prefetch never waits for one (it gives up the request);
- * direct reads wait for a free slot within the read limit.
+ * Prefetch gives up if no transport slot is free. Demand reads wait for
+ * one within the read limit.
  *
  * Read limit: a demand read gives up after rlim_ms (RP_ERLIM); its own
- * direct requests are cancelled, in-flight prefetches stay with the
+ * transport requests are cancelled, in-flight prefetches stay with the
  * worker. Writes never give up (ops.bwrite).
  */
 #include <string.h>
@@ -116,13 +113,37 @@ static ra_req_t fill_req(const rp_t *rp, const rp_fill_t *f)
     return q;
 }
 
-static void mark(rp_t *rp, const rp_fill_t *f, int armed)
+static void mark(rp_t *rp, const void *buf, uint32_t len, int armed)
 {
-    if (rp->ops.fill_mark) {
-        ra_req_t q = fill_req(rp, f);
-        rp->ops.fill_mark(rp->ops.ctx, rp->ra.mem + (uint32_t)q.slot * rp->ra.slot_bytes,
-                          q.nsect * RA_SECTOR_SIZE, armed);
+    if (rp->ops.fill_mark)
+        rp->ops.fill_mark(rp->ops.ctx, buf, len, armed);
+}
+
+/* Only inspect a successful reply with data in the slot buffer. */
+static int fill_checksum(const uint8_t *res, const void *buf, uint32_t len)
+{
+    uint32_t sum = get32(res) >> 8;
+    if (sum == 0)
+        return 0;
+    return rp_sum24(buf, len) == sum ? 1 : -1;
+}
+
+/* Lock held. A checked fill contributes to the shared back-off threshold. */
+static void account_checksum(rp_t *rp, int sum)
+{
+    if (sum)
+        rp->st.pf_sum++;
+    if (sum < 0) {
+        rp->st.pf_badsum++;
+        if (rp->st.pf_badsum >= RP_BADSUM_MIN && rp->st.pf_badsum * RP_BADSUM_RATIO > rp->st.pf_sum)
+            rp->pf_off = 1;
     }
+}
+
+static void signal_fill(rp_t *rp)
+{
+    rp->fill_gen++;
+    rp->ops.fill_signal(rp->ops.ctx);
 }
 
 void rp_init(rp_t *rp, const rp_ops_t *ops, void *ring, uint32_t ring_bytes, uint32_t slot_bytes,
@@ -140,34 +161,30 @@ void rp_init(rp_t *rp, const rp_ops_t *ops, void *ring, uint32_t ring_bytes, uin
         rp->pf_max = rp->ra.nslots - 1; /* the window is nslots - 1 slots */
 }
 
-/* Lock held. The reply of fill f was collected: r data bytes (or an
- * error), rhl header bytes. The transport no longer owns the slot buffer. */
-static void fill_complete(rp_t *rp, rp_fill_t *f, int r, uint32_t rhl, int badsum)
+/* Lock held. The transport has released the prefetch buffer. */
+static void fill_complete(rp_t *rp, rp_fill_t *f, int r, int sum)
 {
     ra_req_t q = fill_req(rp, f);
     uint32_t want = q.nsect * RA_SECTOR_SIZE;
-    int rr = reply_result(f->res, rhl, r), ok = rr == (int)want;
-    mark(rp, f, 0);
-    if (ok && badsum) {
-        /* Wrong bytes in the slot: free it without the end-of-file stop,
-         * so the range is read directly (or prefetched again). */
+    int ok = r == (int)want;
+
+    mark(rp, ra_fill_begin(&rp->ra, &q), want, 0);
+    account_checksum(rp, sum);
+    if (sum < 0) {
+        /* Retry the range without the prefetch end-of-file stop. */
         ra_fill_abort(&rp->ra, &q);
-        rp->st.pf_badsum++;
-        if (rp->st.pf_badsum >= RP_BADSUM_MIN && rp->st.pf_badsum * RP_BADSUM_RATIO > rp->st.pf_sum)
-            rp->pf_off = 1;
     } else {
         ra_fill_done(&rp->ra, &q, ok);
         if (ok)
             rp->st.pf_ok++;
-        else if (rr >= 0)
-            rp->st.pf_short++; /* end of file */
+        else if (r >= 0)
+            rp->st.pf_short++;
         else
             rp->st.pf_fail++;
     }
     f->used = 0;
     rp->nfill--;
-    rp->fill_gen++;
-    rp->ops.fill_signal(rp->ops.ctx);
+    signal_fill(rp);
 }
 
 /* Lock held. Issue k requests from ra; returns the number issued. A
@@ -190,16 +207,16 @@ static int issue_all(rp_t *rp, ra_req_t *req, int k)
             rp->st.pf_clipped++;
             continue;
         }
-        mark(rp, f, 1);
+        mark(rp, buf, len, 1);
         if (rp->ops.post(rp->ops.ctx, buf, len, f->res, sizeof(f->res), &f->id, 0) != 0) {
-            mark(rp, f, 0);
+            mark(rp, buf, len, 0);
             break;
         }
         bread_hdr(hdr, (int32_t)req[i].fid, req[i].lsn << 2, req[i].nsect << 2);
         hdr[1] = RP_BREAD_WANT_SUM;
         if (rp->ops.send(rp->ops.ctx, f->id, hdr, sizeof(hdr)) != 0) {
             rp->ops.cancel(rp->ops.ctx, f->id);
-            mark(rp, f, 0);
+            mark(rp, buf, len, 0);
             break;
         }
         f->used = 1;
@@ -257,7 +274,7 @@ static uint32_t slice_of(uint32_t left)
     return left < WAIT_SLICE_MS ? left : WAIT_SLICE_MS;
 }
 
-/* Wait for a direct request's reply within the read limit (lock not held). */
+/* Wait for a demand request's reply within the read limit (lock not held). */
 static int wait_rlim(rp_t *rp, uint32_t id, uint32_t t0, uint32_t *rhl)
 {
     for (;;) {
@@ -271,7 +288,7 @@ static int wait_rlim(rp_t *rp, uint32_t id, uint32_t t0, uint32_t *rhl)
     }
 }
 
-/* Post a direct request, waiting for a free transport slot within the read
+/* Post a demand request, waiting for a free transport slot within the read
  * limit: 0, RP_ETIMEDOUT (limit reached), or another error. */
 static int post_rlim(rp_t *rp, void *buf, uint32_t cap, void *rhdr, uint32_t rhcap, uint32_t *id, uint32_t t0)
 {
@@ -380,55 +397,161 @@ static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint3
     return err ? err : (int)done;
 }
 
+/* Fetch a demand fill into its slot. The transport releases the buffer
+ * before returning, including on cancellation. */
+static int fetch_fill(rp_t *rp, const ra_req_t *q, void *buf, uint32_t len, uint32_t t0, int *sum)
+{
+    uint8_t hdr[16], res[8] __attribute__((aligned(4)));
+    uint32_t id, rhl = 0;
+    int r = post_rlim(rp, buf, len, res, sizeof(res), &id, t0);
+
+    if (r != 0)
+        return r == RP_ETIMEDOUT ? RP_ERLIM : RP_EIO;
+    bread_hdr(hdr, (int32_t)q->fid, q->lsn << 2, q->nsect << 2);
+    hdr[1] = RP_BREAD_WANT_SUM;
+    if (rp->ops.send(rp->ops.ctx, id, hdr, sizeof(hdr)) != 0) {
+        rp->ops.cancel(rp->ops.ctx, id);
+        return RP_EIO;
+    }
+    r = wait_rlim(rp, id, t0, &rhl);
+    if (r == RP_ETIMEDOUT) {
+        rp->ops.cancel(rp->ops.ctx, id);
+        return RP_ERLIM;
+    }
+    r = reply_result(res, rhl, r);
+    if (r > (int)len)
+        return RP_EIO;
+    if (r > 0)
+        *sum = fill_checksum(res, buf, (uint32_t)r);
+    return r;
+}
+
+/* Lock held on entry. Only this demand thread owns a claimed fill. */
+static int read_miss(rp_t *rp, int32_t handle, uint32_t lsn, uint32_t nsect, uint8_t *dst, uint32_t t0)
+{
+    uint32_t max_n = rp->ra.slot_sect;
+    ra_req_t q;
+
+    rp->st.misses++;
+    if (!rp->pf_off && nsect < max_n) {
+        uint32_t fsect = rp->ops.file_sect ? rp->ops.file_sect(rp->ops.ctx, (uint32_t)handle) : 0;
+        if (fsect)
+            max_n = fsect <= lsn ? 0 : fsect - lsn;
+        if (ra_claim(&rp->ra, (uint32_t)handle, lsn, nsect, max_n, &q)) {
+            uint8_t *buf = ra_fill_begin(&rp->ra, &q);
+            uint32_t len = q.nsect * RA_SECTOR_SIZE;
+            int r, sum = 0, stale;
+
+            mark(rp, buf, len, 1);
+            rp->ops.unlock(rp->ops.ctx);
+            r = fetch_fill(rp, &q, buf, len, t0, &sum);
+            rp->ops.lock(rp->ops.ctx);
+            mark(rp, buf, len, 0);
+            account_checksum(rp, sum);
+            stale = rp->ra.slot[q.slot].stale;
+            if (r == (int)len && sum >= 0)
+                ra_fill_done(&rp->ra, &q, 1);
+            else
+                ra_fill_abort(&rp->ra, &q);
+            signal_fill(rp);
+            if (r >= 0 && sum >= 0 && !stale) {
+                uint32_t sectors = (uint32_t)r / 512u;
+                if (sectors > (nsect << 2))
+                    sectors = nsect << 2;
+                memcpy(dst, buf, sectors * 512u);
+                rp->st.rthru++;
+                rp->ops.unlock(rp->ops.ctx);
+                return (int)sectors;
+            }
+            if (r < 0) {
+                rp->ops.unlock(rp->ops.ctx);
+                return r;
+            }
+            /* A bad checksum or invalidation requires a fresh direct read. */
+        }
+    }
+    rp->st.direct++;
+    rp->ops.unlock(rp->ops.ctx);
+    return direct(rp, handle, lsn << 2, dst, nsect << 2, t0);
+}
+
 int rp_read(rp_t *rp, int32_t handle, uint32_t sector, void *buf, uint32_t count)
 {
     uint32_t t0 = rp->ops.now_ms(rp->ops.ctx), fid = (uint32_t)handle, lsn, nsect, el;
-    int r, waited = 0, kick = 0;
+    uint32_t hole_lsn, hole_n, fill_ms = 0;
+    int p, r, waited = 0, kick = 0;
 
     rp->st.reads++;
     if (count == 0)
         return 0;
     if (rp->ra.nslots == 0 || ((sector | count) & 3) != 0) {
-        r = direct(rp, handle, sector, (uint8_t *)buf, count, t0);
+        rp->ops.lock(rp->ops.ctx);
         rp->st.direct++;
+        rp->st.misses++;
+        rp->ops.unlock(rp->ops.ctx);
+        r = direct(rp, handle, sector, (uint8_t *)buf, count, t0);
         goto out;
     }
     lsn = sector >> 2;
     nsect = count >> 2;
+    hole_lsn = lsn;
+    hole_n = nsect;
     rp->ops.lock(rp->ops.ctx);
     rp->st.ring_reads++;
     for (;;) {
-        int p = ra_probe(&rp->ra, fid, lsn, nsect, NULL);
-        if (p == RA_HIT) {
-            ra_lookup(&rp->ra, fid, lsn, nsect, buf);
-            if (waited)
-                rp->st.pending_hits++;
-            else
-                rp->st.hits++;
-            kick = after_read(rp, fid, lsn, nsect);
-            rp->ops.unlock(rp->ops.ctx);
-            r = (int)count;
-            goto out;
-        }
+        uint32_t before;
+        p = ra_classify(&rp->ra, fid, lsn, nsect, NULL, &hole_lsn, &hole_n);
         if (p != RA_PENDING)
             break;
-        /* In flight: the worker collects it; wait for its completion
-         * signal rather than fetch it again. */
+        before = rp->ops.now_ms(rp->ops.ctx);
+        if (wait_fill(rp, t0) == RP_ETIMEDOUT)
+            break;
         waited = 1;
         rp->st.pending_waits++;
-        if (wait_fill(rp, t0) == RP_ETIMEDOUT) {
-            rp->ops.unlock(rp->ops.ctx);
-            r = RP_ERLIM;
-            goto out;
-        }
+        fill_ms += rp->ops.now_ms(rp->ops.ctx) - before;
     }
-    rp->ops.unlock(rp->ops.ctx);
-    r = direct(rp, handle, sector, (uint8_t *)buf, count, t0);
-    rp->st.direct++;
-    if (r > 0) {
-        rp->ops.lock(rp->ops.ctx);
-        kick = after_read(rp, fid, lsn, (uint32_t)r >> 2);
+    if (waited) {
+        rp->st.stalls++;
+        if (fill_ms > rp->st.stall_max_ms)
+            rp->st.stall_max_ms = fill_ms;
+    }
+    if (p == RA_PENDING) {
         rp->ops.unlock(rp->ops.ctx);
+        r = RP_ERLIM;
+        goto out;
+    }
+    if (p == RA_HIT) {
+        ra_lookup(&rp->ra, fid, lsn, nsect, buf);
+        if (waited)
+            rp->st.pending_hits++;
+        else
+            rp->st.hits++;
+        kick = after_read(rp, fid, lsn, nsect);
+        rp->ops.unlock(rp->ops.ctx);
+        r = (int)count;
+    } else {
+        uint32_t prefix = hole_lsn - lsn;
+        if (p == RA_PARTIAL) {
+            uint32_t suffix = prefix + hole_n;
+            /* Cached bytes have the same write ordering as a ring hit
+             * followed by a direct read of the hole. */
+            if (prefix)
+                ra_lookup(&rp->ra, fid, lsn, prefix, buf);
+            if (suffix < nsect)
+                ra_lookup(&rp->ra, fid, lsn + suffix, nsect - suffix,
+                          (uint8_t *)buf + suffix * RA_SECTOR_SIZE);
+            rp->st.partial++;
+        }
+        r = read_miss(rp, handle, hole_lsn, hole_n, (uint8_t *)buf + prefix * RA_SECTOR_SIZE, t0);
+        if (r == (int)(hole_n << 2))
+            r = (int)count;
+        else if (r >= 0)
+            r += (int)(prefix << 2);
+        if (r > 0) {
+            rp->ops.lock(rp->ops.ctx);
+            kick = after_read(rp, fid, lsn, (uint32_t)r >> 2);
+            rp->ops.unlock(rp->ops.ctx);
+        }
     }
 out:
     if (kick)
@@ -475,9 +598,9 @@ void rp_invalidate_file(rp_t *rp, int32_t handle)
 void rp_worker_step(rp_t *rp, uint32_t wait_ms)
 {
     rp_fill_t *oldest = NULL;
-    uint32_t i, id, rhl = 0, want, sum;
+    uint32_t i, id, rhl = 0, want;
     const uint8_t *buf;
-    int r, kick = 0, badsum = 0, checked = 0;
+    int r, kick = 0, sum = 0, gone;
 
     rp->ops.lock(rp->ops.ctx);
     for (i = 0; i < rp->ra.nslots; i++) {
@@ -504,24 +627,17 @@ void rp_worker_step(rp_t *rp, uint32_t wait_ms)
     /* A reply, an error, or RP_EGONE (the transport no longer knows the
      * id, so nothing writes its buffer): complete it either way, so this
      * step made progress and the next one waits on another fill. */
-    /* Check the fill before it becomes visible, outside the lock (about
-     * 2 ms per 64 KiB on the IOP): the transport released the buffer and
-     * the slot is still FILLING, so nothing else touches it. Only this
-     * thread completes fills, so oldest is still this request. */
-    if (r == (int)want && rhl >= 8) {
-        sum = (uint32_t)oldest->res[1] | ((uint32_t)oldest->res[2] << 8) | ((uint32_t)oldest->res[3] << 16);
-        if (sum != 0) {
-            checked = 1;
-            badsum = rp_sum24(buf, want) != sum;
-        }
-    }
+    /* The slot stays FILLING while the owner checks the checksum outside
+     * the lock (about 2 ms per 64 KiB on the IOP). */
+    gone = r == RP_EGONE;
+    r = reply_result(oldest->res, rhl, r);
+    if (r == (int)want)
+        sum = fill_checksum(oldest->res, buf, want);
     rp->ops.lock(rp->ops.ctx);
-    if (r == RP_EGONE)
+    if (gone)
         rp->st.worker_gone++;
-    if (oldest->used && oldest->id == id) {
-        rp->st.pf_sum += (uint32_t)checked;
-        fill_complete(rp, oldest, r, rhl, badsum);
-    }
+    if (oldest->used && oldest->id == id)
+        fill_complete(rp, oldest, r, sum);
     refill(rp);
     rp->ops.unlock(rp->ops.ctx);
 }
