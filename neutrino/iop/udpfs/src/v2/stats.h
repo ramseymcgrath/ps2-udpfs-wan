@@ -43,10 +43,12 @@ typedef struct
     uint32_t phit;        /* phit: partial ring hits */
     uint32_t stall;       /* stall: demand reads that waited for a fill */
     uint32_t stallfill;   /* stallfill: longest total fill wait in ms since the last line */
+    uint32_t rawin;       /* rawin: read-ahead start window in slots */
+    uint32_t ddepth;      /* ddepth: direct reads in flight */
 } nstat_t;
 
 /*
- * Formats "NSTAT up=.. rd=.. ... mem=..\n" into buf (len bytes). Returns the
+ * Formats "NSTAT up=.. rd=.. ... ddepth=..\n" into buf (len bytes). Returns the
  * line length including the '\n' (not NUL terminated by count; a NUL
  * follows when there is room), or 0 when the whole line does not fit in
  * len or in NSTAT_MAX_LINE: then buf holds the empty string (when len > 0)
