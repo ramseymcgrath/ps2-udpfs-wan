@@ -16,6 +16,7 @@ smap_IMPORTS_end
 thbase_IMPORTS_start
 I_CreateThread
 I_StartThread
+I_DeleteThread
 I_DelayThread
 I_GetSystemTime
 I_SysClock2USec

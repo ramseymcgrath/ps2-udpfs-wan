@@ -115,3 +115,37 @@ int na_parse_key(const char *s, uint8_t key[NA_KEY_LEN])
     }
     return s[2 * NA_KEY_LEN] == 0 ? 0 : -1;
 }
+
+static int blank(char c)
+{
+    return c == ' ' || c == '\t';
+}
+
+size_t na_next_server(const char **list, char *out, size_t cap)
+{
+    const char *p = *list;
+    const char *start, *end;
+    size_t i, len;
+
+    do {
+        while (blank(*p))
+            p++;
+        start = p;
+        while (*p && *p != ',')
+            p++;
+        end = p;
+        while (end > start && blank(end[-1]))
+            end--;
+        if (*p == ',')
+            p++;
+    } while (end == start && *p);
+
+    *list = p;
+    len = end - start;
+    if (cap) {
+        for (i = 0; i < len && i < cap - 1; i++)
+            out[i] = start[i];
+        out[i] = 0;
+    }
+    return len;
+}
