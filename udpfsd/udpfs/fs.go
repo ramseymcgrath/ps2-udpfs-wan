@@ -55,6 +55,7 @@ const (
 	ENOENT = 2
 	EIO    = 5
 	EBADF  = 9
+	EAGAIN = 11
 	EACCES = 13
 	EEXIST = 17
 	ENODEV = 19

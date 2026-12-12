@@ -90,11 +90,3 @@ func (s *Backend) canModify(hostPath string) bool {
 	}
 	return false
 }
-
-func (s *Backend) pathExists(p string) bool {
-	if s.root == nil {
-		return false
-	}
-	_, err := s.root.Stat(s.rel(p))
-	return err == nil
-}
