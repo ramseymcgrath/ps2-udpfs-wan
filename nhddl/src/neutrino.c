@@ -98,6 +98,8 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
     fprintf(f, "%s\n", vmcLaunchStatus());
   if (cheatLaunchStatus()[0])
     fprintf(f, "%s\n", cheatLaunchStatus());
+  if (target->device->mode == MODE_UDPFS && udpfsLaunchStatus()[0])
+    fputs(udpfsLaunchStatus(), f);
   // The paths passed in the launch config instead
   if (launchConfigSettings()[0])
     fprintf(f, "\n" LAUNCH_CONFIG_NAME ".toml:\n%s", launchConfigSettings());
@@ -164,13 +166,13 @@ void launchTitle(Target *target, ArgumentList *arguments) {
   // nhddl.yaml is then the one place they are configured.
   if (target->device->mode == MODE_UDPFS) {
     char spec[UDPFS_LEASE_SPEC_LEN];
-    int hasServer = LAUNCHER_OPTIONS.udpfsServer[0] != '\0';
+    char *server = udpfsLaunchServer();
     int hasKey = LAUNCHER_OPTIONS.udpfsKey[0] != '\0';
     int r = udpfsGetAddressSpec(spec);
-    if (r == 0 || (r == 1 && (hasServer || hasKey)))
+    if (r == 0 || (r == 1 && (LAUNCHER_OPTIONS.udpfsServer[0] || hasKey)))
       appendArgument(arguments, newArgument("ip", spec));
-    if (hasServer)
-      appendArgument(arguments, newArgument("server", LAUNCHER_OPTIONS.udpfsServer));
+    if (server[0])
+      appendArgument(arguments, newArgument("server", server));
     if (hasKey)
       appendArgument(arguments, newArgument("key", LAUNCHER_OPTIONS.udpfsKey));
   }
