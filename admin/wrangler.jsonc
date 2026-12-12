@@ -1,0 +1,29 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "ps2-admin",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": false,
+	"preview_urls": false,
+	"routes": [
+		{ "pattern": "ps2-admin.ramseymcgrath.com", "custom_domain": true }
+	],
+	"assets": {
+		"directory": "./public",
+		"binding": "ASSETS",
+		"run_worker_first": true
+	},
+	"vpc_services": [
+		{
+			"binding": "UDPFSD",
+			// Replace this UUID with the VPC Service ID.
+			"service_id": "00000000-0000-0000-0000-000000000000",
+			"remote": true
+		}
+	],
+	"vars": {
+		"ACCESS_TEAM_DOMAIN": "https://<team>.cloudflareaccess.com",
+		"ACCESS_AUD": "<application audience>"
+	}
+	// Set ADMIN_TOKEN with wrangler secret put ADMIN_TOKEN.
+}
