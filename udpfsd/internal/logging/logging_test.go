@@ -35,7 +35,7 @@ func TestBridgeMakesLogLinesStructured(t *testing.T) {
 	}
 	log.Printf("udpfsd2: new session %08x", 0x1234)
 	log.Printf("fs: refusing to open %s", "/share/x")
-	log.Printf("no component here")
+	log.Printf("keys required: no component here")
 	Component("fs").Debug("hidden at info")
 	Component("fs").Info("card made", "path", "VMC/A.bin")
 
@@ -49,7 +49,7 @@ func TestBridgeMakesLogLinesStructured(t *testing.T) {
 	if got[1]["level"] != "WARN" || got[1]["component"] != "fs" {
 		t.Errorf("line 2: %v", got[1])
 	}
-	if _, ok := got[2]["component"]; ok || got[2]["msg"] != "no component here" {
+	if _, ok := got[2]["component"]; ok || got[2]["msg"] != "keys required: no component here" {
 		t.Errorf("line 3: %v", got[2])
 	}
 	if got[3]["path"] != "VMC/A.bin" || got[3]["component"] != "fs" {

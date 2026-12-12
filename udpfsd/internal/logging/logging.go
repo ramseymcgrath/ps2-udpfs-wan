@@ -47,7 +47,9 @@ func Component(name string) *slog.Logger {
 	return slog.Default().With("component", name)
 }
 
-var prefix = regexp.MustCompile(`^([a-z][a-z0-9 _-]*[a-z0-9]): `)
+// A component is one lowercase word ("fs", "udpfsd2"): a longer prefix,
+// like "keys required: ...", is part of the message
+var prefix = regexp.MustCompile(`^([a-z][a-z0-9_-]*[a-z0-9]): `)
 
 // bridge writes standard log package lines as slog records.
 type bridge struct{ h slog.Handler }
