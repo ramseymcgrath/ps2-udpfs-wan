@@ -3,7 +3,6 @@ package udpfsd2
 import (
 	"bufio"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"strings"
@@ -70,10 +69,10 @@ func (d *deviceList) admit(dev udprdma2.DeviceID, from *net.UDPAddr) bool {
 	}
 	d.ids[dev] = fmt.Sprintf("first seen %s from %s", time.Now().Format("2006-01-02 15:04"), from.IP)
 	d.seq = append(d.seq, dev)
-	log.Printf("udpfsd2: new device %s from %s: remembered (%d of %d)", dev, from.IP, len(d.ids), d.max)
+	logger().Info("new device remembered", "device", dev.String(), "ip", from.IP.String(), "known", len(d.ids), "max", d.max)
 	if err := d.saveLocked(); err != nil {
 		// Still admitted: it is forgotten at the next restart, and says so.
-		log.Printf("udpfsd2: could not save the device list: %v", err)
+		logger().Warn("could not save the device list", "err", err)
 	}
 	return true
 }

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"github.com/pcm720/udpfsd/internal/logging"
+	"go.opentelemetry.io/otel/metric"
+	"log/slog"
 	"os"
 	"os/signal"
 	"slices"
@@ -36,7 +40,9 @@ var (
 	bindIP               = flag.String("bind", "", "Address and port for data connection (e.g. 0.0.0.0:62966 or 192.168.1.1:0)\nEnvironment variable: BIND (default :0 = any port)")
 	sectorSize           = flag.Int("sector-size", 512, "Sector size for block device\nEnvironment variable: SECTOR_SIZE")
 	readOnly             = flag.Bool("ro", false, "Serve in read-only mode\nEnvironment variable: RO")
-	verbose              = flag.Bool("verbose", false, "Verbose output\nEnvironment variable: VERBOSE")
+	verbose              = flag.Bool("verbose", false, "Verbose output (with -log-level unset, also logs at debug level)\nEnvironment variable: VERBOSE")
+	logFormat            = flag.String("log-format", "text", "Log format: text (key=value) or json\nEnvironment variable: LOG_FORMAT")
+	logLevel             = flag.String("log-level", "", "Lowest level logged: debug, info, warn or error (default info, or debug with -verbose)\nEnvironment variable: LOG_LEVEL")
 	followSymlinks       = flag.Bool("follow-symlinks", false, "Let symlinks under -fsroot point anywhere on the host. By default a path that leaves -fsroot through a symlink is refused\nEnvironment variable: FOLLOW_SYMLINKS")
 	v1AllowPublic        = flag.Bool("v1-allow-public", false, "v1 only: also serve clients with public IP addresses. v1 has no handshake, so a spoofed request can make the server send data to a third party; use -v2 for internet access instead\nEnvironment variable: V1_ALLOW_PUBLIC")
 	logMetrics           = flag.Bool("metrics", false, "Log metrics\nEnvironment variable: METRICS")
@@ -73,11 +79,22 @@ func main() {
 	}
 	flag.Parse()
 	loadEnvironment()
+	level := *logLevel
+	if level == "" {
+		level = "info"
+		if *verbose {
+			level = "debug"
+		}
+	}
+	if err := logging.Setup(os.Stderr, *logFormat, level); err != nil {
+		fmt.Fprintf(os.Stderr, "udpfsd: %v\n", err)
+		os.Exit(2)
+	}
 
 	if *genKey {
 		k := make([]byte, udprdma2.AuthKeyLen)
 		if _, err := rand.Read(k); err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 		fmt.Println(hex.EncodeToString(k))
 		return
@@ -96,9 +113,11 @@ func main() {
 	}
 	if *vmcTemplate != "" {
 		fsopts = append(fsopts, fs.WithVMCTemplate(*vmcTemplate))
+		log.Printf("fs: missing per-game cards are made from VMC/%s", *vmcTemplate)
 	}
 	if *vmcHistory > 0 {
 		fsopts = append(fsopts, fs.WithVMCHistory(*vmcHistory))
+		log.Printf("fs: keeping the last %d versions of each card in %s", *vmcHistory, fs.HistoryDir)
 	}
 	if *writablePaths != "" {
 		fsopts = append(fsopts, fs.WithWritablePaths(strings.Split(*writablePaths, ",")))
@@ -136,7 +155,7 @@ func main() {
 	if *keysFile != "" && !*protoV2 {
 		// v1 has no key check: starting it here would serve everyone
 		// while looking protected.
-		log.Fatalf("-keys needs the v2 protocol: add -v2 (or PROTO=2)")
+		fatalf("-keys needs the v2 protocol: add -v2 (or PROTO=2)")
 	}
 	if *protoV2 {
 		runV2(fsbackend, peerTimeoutDuration)
@@ -164,11 +183,11 @@ func main() {
 	// Initialize server
 	server, err := udpfsd.New(opts...)
 	if err != nil {
-		log.Fatalf("failed to initialize server: %v", err)
+		fatalf("failed to initialize server: %v", err)
 	}
 
 	if err := server.Start(); err != nil {
-		log.Fatalf("failed to start server: %v", err)
+		fatalf("failed to start server: %v", err)
 	}
 	defer server.Close()
 
@@ -197,28 +216,45 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *deadPeer != "" {
 		var err error
 		if dp, err = time.ParseDuration(*deadPeer); err != nil {
-			log.Fatalf("bad dead-peer duration %q: %v", *deadPeer, err)
+			fatalf("bad dead-peer duration %q: %v", *deadPeer, err)
 		}
 	}
 	var sink metrics.Sink = metrics.Nop()
 	if addr := os.Getenv("DOGSTATSD_ADDR"); addr != "" {
 		st, err := metrics.NewStatsd(addr)
 		if err != nil {
-			log.Fatalf("bad DOGSTATSD_ADDR %q: %v", addr, err)
+			fatalf("bad DOGSTATSD_ADDR %q: %v", addr, err)
 		}
 		sink = st
 		log.Printf("emitting DogStatsD metrics to %s", addr)
+	}
+	var meter metric.Meter
+	if otelEnabled() {
+		m, mp, err := setupOTel(context.Background())
+		if err != nil {
+			fatalf("OpenTelemetry metrics: %v", err)
+		}
+		meter = m
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := mp.Shutdown(ctx); err != nil {
+				logging.Component("telemetry").Warn("flushing the metrics failed", "err", err)
+			}
+		}()
+		sink = metrics.Multi(sink, metrics.NewOTel(meter))
+		logging.Component("telemetry").Info("exporting OpenTelemetry metrics over OTLP/HTTP")
 	}
 	var keys udprdma2.KeySet
 	if *keysFile != "" {
 		f, err := os.Open(*keysFile)
 		if err != nil {
-			log.Fatalf("keys: %v", err)
+			fatalf("keys: %v", err)
 		}
 		keys, err = udprdma2.ParseKeys(f)
 		f.Close()
 		if err != nil {
-			log.Fatalf("keys: %s: %v", *keysFile, err)
+			fatalf("keys: %s: %v", *keysFile, err)
 		}
 		// An empty file still means "keys required": it lets nobody in.
 		if _, any := keys[udprdma2.AnyDevice]; any {
@@ -238,7 +274,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *authLockout != "" {
 		var err error
 		if lockout, err = time.ParseDuration(*authLockout); err != nil {
-			log.Fatalf("bad auth-lockout duration %q: %v", *authLockout, err)
+			fatalf("bad auth-lockout duration %q: %v", *authLockout, err)
 		}
 	}
 	nstatAddr := ""
@@ -263,17 +299,21 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		Verbose:       *verbose,
 	})
 	if err != nil {
-		log.Fatalf("failed to start v2 server: %v", err)
+		fatalf("failed to start v2 server: %v", err)
 	}
 	defer server.Close()
+	if meter != nil {
+		registerServerMetrics(meter, server, fsbackend)
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, append([]os.Signal{syscall.SIGINT, syscall.SIGTERM}, statsSignals...)...)
 	for s := range sig {
 		st := server.Stats()
 		// SIGUSR1 (or shutdown) logs the counters; tests and operators read them.
-		log.Printf("udpfsd2 stats: sessions=%d resets=%d rebinds=%d resumes=%d dead_peers=%d write_dups=%d writes_applied=%d reissues_dropped=%d mutating_overlap=%d evicted=%d",
-			st.Sessions, st.Resets, st.Rebinds, st.Resumes, st.DeadPeers, st.WriteDups, st.WritesApplied,
-			st.ReissuesDropped, st.MutatingOverlap, st.Evicted)
+		slog.Info("udpfsd2 stats", "component", "udpfsd2", "sessions", st.Sessions, "resets", st.Resets,
+			"rebinds", st.Rebinds, "resumes", st.Resumes, "dead_peers", st.DeadPeers, "write_dups", st.WriteDups,
+			"writes_applied", st.WritesApplied, "reissues_dropped", st.ReissuesDropped,
+			"mutating_overlap", st.MutatingOverlap, "evicted", st.Evicted)
 		if !slices.Contains(statsSignals, s) {
 			log.Printf("%s signal received, shutting down gracefully", s)
 			return
@@ -393,6 +433,22 @@ func loadEnvironment() {
 			*compressionCacheSize = cacheSizeVal
 		}
 	}
+	if value := envVarLookup("log-format", ""); value != "" {
+		*logFormat = value
+	}
+	if value := envVarLookup("log-level", *logLevel); value != "" {
+		*logLevel = value
+	}
+	if value := envVarLookup("vmc-template", *vmcTemplate); value != "" {
+		*vmcTemplate = value
+	}
+	if value := envVarLookup("vmc-history", ""); value != "" {
+		if n, err := strconv.Atoi(value); err == nil {
+			*vmcHistory = n
+		} else {
+			log.Printf("ignoring VMC_HISTORY=%q: not a number", value)
+		}
+	}
 	if value := envVarLookup("peer-timeout", ""); value != "" {
 		*peerTimeout = value
 	}
@@ -403,4 +459,18 @@ func envVarLookup(key string, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+// fatalf logs a startup error at error level, so it shows at every
+// LOG_LEVEL, and exits. log.Fatal would go through the log bridge, which
+// logs at most a warning.
+func fatalf(format string, args ...any) {
+	slog.Error(fmt.Sprintf(format, args...))
+	os.Exit(1)
+}
+
+// fatal is fatalf for a plain value, like log.Fatal.
+func fatal(args ...any) {
+	slog.Error(fmt.Sprint(args...))
+	os.Exit(1)
 }
