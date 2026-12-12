@@ -53,12 +53,13 @@ type req struct {
 // "queue a reply" and "HELLO resets the epoch" are atomic with respect to
 // each other).
 type peer struct {
-	srv    *Server
-	id     uint32
-	addr   atomic.Pointer[net.UDPAddr]
-	sess   *udprdma2.Session
-	lastRx atomic.Int64      // UnixNano of the last packet from the client
-	dev    udprdma2.DeviceID // with Config.Keys: the device that opened the session (s.mu)
+	srv     *Server
+	id      uint32
+	addr    atomic.Pointer[net.UDPAddr]
+	sess    *udprdma2.Session
+	started time.Time         // when the session was created
+	lastRx  atomic.Int64      // UnixNano of the last packet from the client
+	dev     udprdma2.DeviceID // with Config.Keys: the device that opened the session (s.mu)
 
 	cc        *udprdma2.BBRLite
 	txBytes   atomic.Uint64 // bytes handed to the UDP socket for this session
@@ -98,6 +99,7 @@ type peer struct {
 func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload int) *peer {
 	p := &peer{
 		srv:     s,
+		started: time.Now(),
 		id:      id,
 		epoch:   epoch,
 		gen:     1,
