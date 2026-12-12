@@ -27,8 +27,10 @@ static struct
 } R[MAXREQ];
 static uint32_t next_id = 1, posted_max, nposted;
 static uint32_t slot_limit = MAXREQ; /* transport request slots */
+static uint32_t demand_wait_calls, fill_wait_calls, demand_sector, demand_count;
 static int in_worker;                /* the prefetch thread is running */
-static uint32_t demand_waits_on_fill; /* must stay 0: only the worker collects fills */
+static uint32_t demand_waits_on_prefetch; /* only the worker collects these */
+static int invalidate_read_through;
 static uint32_t file_sect_known;      /* ops.file_sect answer (0 = unknown) */
 static int sum_mode;       /* 1: the server answers RP_BREAD_WANT_SUM with a checksum */
 static int corrupt_every;  /* > 0: every n-th fill lands in the ring with a wrong byte */
@@ -127,10 +129,14 @@ static int f_wait(void *ctx, uint32_t id, uint32_t timeout_ms, uint32_t *rhl)
     uint32_t sec, cnt, n = 0;
     int32_t h;
     (void)ctx;
+    if (!in_worker)
+        demand_wait_calls++;
     if (i < 0)
         return RP_EGONE;
-    if (!in_worker && R[i].buf >= ring_base && R[i].buf < ring_base + ring_len)
-        demand_waits_on_fill++;
+    if (!in_worker && R[i].buf >= ring_base && R[i].buf < ring_base + ring_len) {
+        uint32_t slot = (uint32_t)(R[i].buf - ring_base) / rp.ra.slot_bytes;
+        demand_waits_on_prefetch += rp.fill[slot].used;
+    }
     if (blackhole) {
         fake_now += timeout_ms ? timeout_ms : 1000;
         return RP_ETIMEDOUT;
@@ -139,6 +145,10 @@ static int f_wait(void *ctx, uint32_t id, uint32_t timeout_ms, uint32_t *rhl)
     h = (int32_t)(R[i].hdr[4] | (R[i].hdr[5] << 8) | (R[i].hdr[6] << 16) | ((uint32_t)R[i].hdr[7] << 24));
     cnt = R[i].hdr[2] | (R[i].hdr[3] << 8);
     memcpy(&sec, R[i].hdr + 8, 4);
+    if (!in_worker) {
+        demand_sector = sec;
+        demand_count = cnt;
+    }
     CHECK_EQ(R[i].hdr[0], 0x28);
     CHECK_EQ(h, HANDLE);
     if (sec < FSECT512)
@@ -161,6 +171,11 @@ static int f_wait(void *ctx, uint32_t id, uint32_t timeout_ms, uint32_t *rhl)
         }
         if (n && corrupt_every && ++fills_seen % (uint32_t)corrupt_every == 0)
             R[i].buf[n / 2] ^= 0x40; /* what the console did: wrong bytes in the slot */
+    }
+    if (!in_worker && invalidate_read_through && (R[i].hdr[1] & RP_BREAD_WANT_SUM)) {
+        invalidate_read_through = 0;
+        disk[sec * 512u] ^= 0x40;
+        rp_invalidate_file(&rp, HANDLE);
     }
     *rhl = 8;
     fake_now += 1;
@@ -233,6 +248,7 @@ static void f_signal(void *ctx)
 static int f_fill_wait(void *ctx, const volatile uint32_t *gen, uint32_t seen, uint32_t timeout_ms)
 {
     (void)ctx;
+    fill_wait_calls++;
     CHECK(timeout_ms > 0);
     if (timeout_ms > fill_wait_max_ms)
         fill_wait_max_ms = timeout_ms;
@@ -298,8 +314,10 @@ static void setup(uint32_t ring_bytes, uint32_t pf_max)
     blackhole = 0;
     fake_now = 1000;
     slot_limit = MAXREQ;
-    kicks = fill_wait_max_ms = miss_wakes = 0;
-    demand_waits_on_fill = 0;
+    signals = kicks = fill_wait_max_ms = miss_wakes = 0;
+    demand_waits_on_prefetch = demand_wait_calls = fill_wait_calls = 0;
+    demand_sector = demand_count = 0;
+    invalidate_read_through = 0;
     file_sect_known = 0;
     in_worker = 0;
     sum_mode = corrupt_every = 0;
@@ -351,6 +369,48 @@ static void test_sequential(void)
     CHECK(posted_max <= 11 + RP_DIRECT_DEPTH);
 }
 
+static void test_cdvd_replay(void)
+{
+    static const uint32_t walks[] = {13, 2713, 117, 3950, 506, 1900};
+    uint32_t i, j, lsn, rng = 216;
+
+    setup(sizeof(ring), RP_PF_MAX(16));
+    slot_limit = 16;
+    for (i = 0; i < 40; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        lsn = 8 * ((rng >> 16) % (FSECT512 / 32));
+        CHECK(read_check(lsn * 4, 32));
+        worker_once();
+    }
+    for (i = 0; i < sizeof(walks) / sizeof(walks[0]); i++) {
+        for (j = 0; j < 3; j++) {
+            CHECK(read_check((walks[i] + j * 8) * 4, 32));
+            worker_once();
+        }
+    }
+    for (i = 0; i < 400; i++) {
+        CHECK(read_check((640 + i * 8) * 4, 32));
+        worker_once();
+    }
+    drain();
+    printf("  cdvd replay: %u blocking round trips (%u demand, %u fill waits)\n",
+           demand_wait_calls + fill_wait_calls, demand_wait_calls, fill_wait_calls);
+    printf("  cdvd counters: hits %u waited hits %u misses %u read-throughs %u partial %u stalls %u\n",
+           rp.st.hits, rp.st.pending_hits, rp.st.misses, rp.st.rthru, rp.st.partial, rp.st.stalls);
+    /* Before read-through, partial hits and adaptive windows: 59 (53 demand, 6 fill waits). */
+    CHECK(demand_wait_calls + fill_wait_calls < 59);
+    CHECK_EQ(rp.st.ring_reads, 458);
+    CHECK_EQ(rp.st.hits + rp.st.pending_hits + rp.st.misses, rp.st.ring_reads);
+    CHECK_EQ(rp.st.misses, demand_wait_calls);
+    CHECK_EQ(rp.st.direct + rp.st.rthru, rp.st.misses);
+    CHECK(rp.st.rthru > 0);
+    CHECK(rp.st.partial <= rp.st.misses);
+    CHECK_EQ(rp.st.pending_waits, fill_wait_calls);
+    CHECK_EQ(rp.st.stalls, rp.st.pending_hits);
+    CHECK_EQ(demand_waits_on_prefetch, 0);
+    CHECK_EQ(bad_copies, 0);
+}
+
 /* Demand reads that find their range in flight wait for the worker's
  * completion signal; they never wait on (or collect) a prefetch id. */
 static void test_pending_waits_for_worker(void)
@@ -362,10 +422,14 @@ static void test_pending_waits_for_worker(void)
         bad += !read_check(s, 32);
     CHECK_EQ(bad, 0);
     CHECK(rp.st.pending_hits > 0);
-    CHECK_EQ(demand_waits_on_fill, 0);
+    CHECK_EQ(demand_waits_on_prefetch, 0);
     CHECK(signals > 0);
-    CHECK_EQ(rp.st.hits + rp.st.pending_hits + rp.st.direct, rp.st.ring_reads);
-    CHECK(rp.st.direct <= 3);
+    CHECK_EQ(rp.st.hits + rp.st.pending_hits + rp.st.misses, rp.st.ring_reads);
+    CHECK_EQ(rp.st.stalls, rp.st.pending_hits);
+    CHECK_EQ(rp.st.pending_waits, fill_wait_calls);
+    CHECK_EQ(rp.st.stall_max_ms, 1);
+    CHECK_EQ(rp.st.rthru, 1);
+    CHECK_EQ(rp.st.direct, 0);
     drain();
     CHECK_EQ(bad_copies, 0);
 }
@@ -400,11 +464,11 @@ static void test_worker_gone_makes_progress(void)
     CHECK_EQ(rp.st.worker_gone, n0);
     CHECK_EQ(steps, n0);
     CHECK_EQ(narmed, 0);
-    /* the stream recovers: reads are served (direct, then prefetch again) */
+    /* The stream recovers and can prefetch again. */
     for (s = 64; s < 512; s += 32)
         CHECK(read_check(s, 32));
     drain();
-    CHECK_EQ(demand_waits_on_fill, 0);
+    CHECK_EQ(demand_waits_on_prefetch, 0);
 }
 
 /* Fix round 1, issue 2: with every transport slot busy, a direct read
@@ -483,6 +547,7 @@ static void test_direct_paths(void)
     CHECK(read_check(32, 32));
     CHECK(read_check(64, 512));
     CHECK_EQ(rp.st.direct, 3);
+    CHECK_EQ(rp.st.misses, 3);
     CHECK_EQ(nposted, 0);
     setup(sizeof(ring), 7);
     CHECK(read_check(FSECT512 - 64, 32));
@@ -502,15 +567,20 @@ static void test_rlim(void)
         CHECK(read_check(s, 32));
     blackhole = 1;
     t0 = fake_now;
-    r = rp_read(&rp, HANDLE, 2048, buf, 32); /* miss: direct */
+    r = rp_read(&rp, HANDLE, 2048, buf, 32); /* miss: read-through */
     CHECK_EQ(r, RP_ERLIM);
     CHECK(fake_now - t0 >= 600000 && fake_now - t0 < 620000);
     CHECK(rp_inflight(&rp) > 0);
-    CHECK_EQ(nposted, rp_inflight(&rp)); /* the direct request was cancelled */
+    CHECK_EQ(nposted, rp_inflight(&rp)); /* the demand fill was cancelled */
     s = rp_read(&rp, HANDLE, 192, buf, 32) == RP_ERLIM; /* [48,80) in flight: waits, gives up */
     CHECK(s);
     CHECK(rp_inflight(&rp) > 0); /* prefetches stay with the worker */
     CHECK(rp.st.rlim_fail >= 2);
+    CHECK_EQ(rp.st.misses, 2); /* the pending-only timeout adds no miss */
+    CHECK_EQ(rp.st.stalls, 1);
+    CHECK_EQ(rp.st.stall_max_ms, 600000);
+    CHECK(rp.st.pending_waits > rp.st.stalls);
+    CHECK_EQ(narmed, rp_inflight(&rp));
     blackhole = 0;
     CHECK(read_check(192, 32)); /* the link is back */
     drain();
@@ -552,6 +622,116 @@ static void test_fill_slice_and_kicks(void)
     drain();
 }
 
+static void test_read_through(void)
+{
+    setup(sizeof(ring), 7);
+    CHECK(read_check(0, 32));
+    CHECK_EQ(demand_count, 128);
+    CHECK_EQ(rp.st.rthru, 1);
+    CHECK_EQ(rp.st.misses, 1);
+    CHECK_EQ(rp.st.direct, 0);
+    CHECK_EQ(rp.st.pf_issued, 0);
+    CHECK_EQ(rp_inflight(&rp), 0);
+    CHECK_EQ(narmed, 0);
+    CHECK_EQ(signals, 1);
+    CHECK(read_check(32, 32));
+    CHECK_EQ(rp.st.hits, 1);
+    CHECK_EQ(demand_wait_calls, 1);
+    CHECK_EQ(bad_copies, 0);
+    drain();
+}
+
+static void test_partial_hit(void)
+{
+    setup(sizeof(ring), 7);
+    CHECK(read_check(0, 32));
+    CHECK(read_check(112, 32)); /* valid prefix [112, 128) */
+    CHECK_EQ(demand_sector, 128);
+    CHECK_EQ(demand_count, 128); /* read-through starts at the hole */
+    CHECK_EQ(demand_wait_calls, 2);
+    CHECK_EQ(rp.st.partial, 1);
+    CHECK_EQ(rp.st.rthru, 2);
+    CHECK_EQ(rp.st.misses, 2);
+    CHECK_EQ(rp.st.hits, 0);
+
+    setup(sizeof(ring), 7);
+    CHECK(read_check(128, 32));
+    CHECK(read_check(112, 32)); /* valid suffix [128, 144) */
+    CHECK_EQ(demand_sector, 112);
+    CHECK_EQ(demand_count, 16); /* the next slot clips the read-through */
+    CHECK_EQ(demand_wait_calls, 2);
+    CHECK_EQ(rp.st.partial, 1);
+    CHECK_EQ(rp.st.rthru, 2);
+    CHECK_EQ(rp.st.misses, 2);
+    CHECK_EQ(rp.st.hits, 0);
+    CHECK_EQ(bad_copies, 0);
+
+    setup(sizeof(ring), 7);
+    CHECK(read_check(0, 32));
+    CHECK(read_check(160, 32));
+    CHECK(read_check(112, 64)); /* a hole between a valid prefix and suffix */
+    CHECK_EQ(demand_sector, 128);
+    CHECK_EQ(demand_count, 32);
+    CHECK_EQ(rp.st.partial, 1);
+}
+
+static void test_read_through_bad_checksum(void)
+{
+    setup(sizeof(ring), 7);
+    sum_mode = corrupt_every = 1;
+    CHECK(read_check(128, 32));
+    CHECK_EQ(demand_wait_calls, 2);
+    CHECK_EQ(demand_sector, 128);
+    CHECK_EQ(demand_count, 32); /* direct retry only reads the requested range */
+    CHECK_EQ(rp.st.pf_sum, 1);
+    CHECK_EQ(rp.st.pf_badsum, 1);
+    CHECK_EQ(rp.st.rthru, 0);
+    CHECK_EQ(rp.st.direct, 1);
+    CHECK_EQ(rp.st.misses, 1);
+    CHECK_EQ(narmed, 0);
+    CHECK_EQ(ra_probe(&rp.ra, HANDLE, 32, 8, NULL), RA_MISS);
+}
+
+static void test_read_through_invalidate(void)
+{
+    setup(sizeof(ring), 7);
+    invalidate_read_through = 1;
+    CHECK(read_check(128, 32));
+    CHECK_EQ(demand_wait_calls, 2);
+    CHECK_EQ(rp.st.rthru, 0);
+    CHECK_EQ(rp.st.direct, 1);
+    CHECK_EQ(rp.st.misses, 1);
+    CHECK_EQ(rp.ra.st.stale_drop, 1);
+    CHECK_EQ(narmed, 0);
+}
+
+static void test_read_through_eof(void)
+{
+    setup(sizeof(ring), 7);
+    sum_mode = 1;
+    CHECK(read_check(FSECT512 - 64, 32));
+    CHECK_EQ(demand_count, 128);
+    CHECK_EQ(rp.st.rthru, 1);
+    CHECK_EQ(rp.st.pf_sum, 1);
+    CHECK_EQ(rp.ra.st.fill_fail, 0);
+    CHECK_EQ(ra_probe(&rp.ra, HANDLE, (FSECT512 - 64) / 4, 8, NULL), RA_MISS);
+    CHECK_EQ(rp_read(&rp, HANDLE, FSECT512 - 16, buf, 32), 16);
+    CHECK(memcmp(buf, disk + (FSECT512 - 16) * 512u, 16 * 512u) == 0);
+    CHECK_EQ(rp.st.rthru, 2);
+    CHECK_EQ(rp.st.misses, 2);
+    CHECK_EQ(rp.st.direct, 0);
+    CHECK_EQ(narmed, 0);
+
+    setup(sizeof(ring), 7);
+    file_sect_known = FSECT512 / 4;
+    CHECK(read_check(FSECT512 - 64, 32));
+    CHECK_EQ(demand_count, 64);
+    CHECK(read_check(FSECT512 - 32, 32));
+    CHECK_EQ(demand_wait_calls, 1);
+    CHECK_EQ(rp.st.hits, 1);
+    drain();
+}
+
 /* Known answers shared with the server (udpfsd udpfs.Sum24 test). */
 static void test_sum24_vectors(void)
 {
@@ -582,7 +762,7 @@ static void test_checksum_clean(void)
     CHECK_EQ(bad, 0);
     CHECK(sum_requests > 0);
     CHECK(rp.st.pf_sum > 0);
-    CHECK_EQ(rp.st.pf_sum, rp.st.pf_ok);
+    CHECK_EQ(rp.st.pf_sum, rp.st.pf_ok + rp.st.rthru);
     CHECK_EQ(rp.st.pf_badsum, 0);
     CHECK_EQ(rp.pf_off, 0);
     CHECK(rp.st.hits + rp.st.pending_hits > rp.st.ring_reads * 90 / 100);
@@ -633,7 +813,7 @@ static void test_checksum_rare_corruption_recovers(void)
  * turns itself off; later reads go direct. */
 static void test_checksum_frequent_corruption_backs_off(void)
 {
-    uint32_t s, issued;
+    uint32_t s, issued, checked;
     int bad = 0;
     setup(sizeof(ring), 7);
     sum_mode = 1;
@@ -647,11 +827,13 @@ static void test_checksum_frequent_corruption_backs_off(void)
     CHECK(rp.st.pf_badsum >= RP_BADSUM_MIN);
     CHECK_EQ(rp.pf_off, 1);
     issued = rp.st.pf_issued;
+    checked = rp.st.pf_sum;
     for (; s < 12288; s += 32)
         bad += !read_check(s, 32);
     drain();
     CHECK_EQ(bad, 0);
-    CHECK_EQ(rp.st.pf_issued, issued); /* no prefetch after the back-off */
+    CHECK_EQ(rp.st.pf_issued, issued);
+    CHECK_EQ(rp.st.pf_sum, checked); /* the back-off also stops read-through */
 }
 
 /* Without the check the same corruption reaches the reader: this is the
@@ -682,6 +864,12 @@ int main(void)
     RUN(test_checksum_frequent_corruption_backs_off);
     RUN(test_corruption_undetected_without_checksum);
     RUN(test_sequential);
+    RUN(test_cdvd_replay);
+    RUN(test_read_through);
+    RUN(test_partial_hit);
+    RUN(test_read_through_bad_checksum);
+    RUN(test_read_through_invalidate);
+    RUN(test_read_through_eof);
     RUN(test_pending_waits_for_worker);
     RUN(test_worker_gone_makes_progress);
     RUN(test_slot_pressure);
