@@ -14,6 +14,7 @@ static int blackhole;          /* wait never completes; time runs */
 static uint32_t armed_lo[RA_MAX_SLOTS], armed_len[RA_MAX_SLOTS];
 static int narmed;
 static uint32_t bad_copies, copies_into_ring;
+static uint32_t bwrite_calls, bwrite_count;
 static uint8_t *ring_base;
 static uint32_t ring_len;
 
@@ -181,6 +182,8 @@ static int f_bwrite(void *ctx, int32_t h, uint32_t sector, const void *buf, uint
 {
     (void)ctx;
     CHECK_EQ(h, HANDLE);
+    bwrite_calls++;
+    bwrite_count = count;
     memcpy(disk + sector * 512u, buf, count * 512u);
     return (int)count;
 }
@@ -295,6 +298,7 @@ static void setup(uint32_t ring_bytes, uint32_t pf_max)
     nposted = posted_max = 0;
     narmed = 0;
     bad_copies = copies_into_ring = 0;
+    bwrite_calls = bwrite_count = 0;
     blackhole = 0;
     fake_now = 1000;
     slot_limit = MAXREQ;
@@ -448,6 +452,18 @@ static void test_file_clip(void)
     CHECK(rp.st.pf_clipped > 0);
     CHECK(rp.st.pf_issued <= 1024u / 128u + 2);
     printf("  clip: issued %u short %u clipped %u\n", rp.st.pf_issued, rp.st.pf_short, rp.st.pf_clipped);
+}
+
+static void test_write_vmc_block(void)
+{
+    static uint8_t block[16 * 512];
+
+    setup(sizeof(ring), 7);
+    memset(block, 0xFF, sizeof(block));
+    CHECK_EQ(rp_write(&rp, HANDLE, 32, block, 16), 16);
+    CHECK_EQ(bwrite_calls, 1);
+    CHECK_EQ(bwrite_count, 16);
+    CHECK_EQ(memcmp(disk + 32 * 512u, block, sizeof(block)), 0);
 }
 
 /* A write inside the prefetched window is never served stale. */
@@ -687,6 +703,7 @@ int main(void)
     RUN(test_slot_pressure);
     RUN(test_file_clip);
     RUN(test_fill_slice_and_kicks);
+    RUN(test_write_vmc_block);
     RUN(test_write_invalidates);
     RUN(test_direct_paths);
     RUN(test_rlim);
