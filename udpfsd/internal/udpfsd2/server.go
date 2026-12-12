@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pcm720/udpfsd/internal/metrics"
+	"github.com/pcm720/udpfsd/internal/plays"
 	"github.com/pcm720/udpfsd/udpfs"
 	"github.com/pcm720/udpfsd/udprdma2"
 )
@@ -21,6 +22,9 @@ type Config struct {
 	DiscoveryAddr string // HELLO listen address; default ":62976"
 	DataAddr      string // DATA/ACK (and HELLO) address; default ":62977"
 	FS            udpfs.PositionalFS
+	// Plays records sessions and serves console summaries. Nil disables both.
+	// The server closes it on shutdown.
+	Plays *plays.Log
 	// MaxPayload caps the negotiated payload: a HELLO probing P is answered
 	// only if P <= MaxPayload. Default 1408.
 	MaxPayload int
@@ -267,6 +271,7 @@ func (s *Server) Close() {
 		if s.nstat != nil {
 			s.nstat.Close()
 		}
+		s.wg.Wait()
 		s.mu.Lock()
 		peers := make([]*peer, 0, len(s.peers))
 		for _, p := range s.peers {
@@ -278,7 +283,11 @@ func (s *Server) Close() {
 			p.close()
 			s.releasePeer(p)
 		}
-		s.wg.Wait()
+		if s.cfg.Plays != nil {
+			if err := s.cfg.Plays.Close(); err != nil {
+				logger().Warn("could not close play log", "err", err)
+			}
+		}
 	})
 }
 
@@ -391,8 +400,7 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 			evict = s.oldestLocked()
 			s.dropLocked(evict)
 		}
-		pr = s.newPeer(h.SessionID, &a, h.Epoch, p)
-		pr.dev = dev
+		pr = s.newPeer(h.SessionID, &a, h.Epoch, p, dev, signed)
 		s.peers[h.SessionID] = pr
 		displaced = s.takeAddrLocked(pr, &a)
 		pr.lastRx.Store(time.Now().UnixNano())
@@ -592,7 +600,11 @@ func (s *Server) janitor() {
 			return
 		case <-t.C:
 		}
-		cutoff := time.Now().Add(-s.cfg.IdleTTL).UnixNano()
+		now := time.Now()
+		if s.cfg.Plays != nil {
+			s.cfg.Plays.Expire(now)
+		}
+		cutoff := now.Add(-s.cfg.IdleTTL).UnixNano()
 		var idle []*peer
 		s.mu.Lock()
 		for _, p := range s.peers {

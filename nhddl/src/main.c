@@ -145,6 +145,11 @@ int main(int argc, char *argv[]) {
     goto fail;
   }
 
+  for (int i = 0; i < MAX_DEVICES && deviceModeMap[i].mountpoint; i++) {
+    if (deviceModeMap[i].mode == MODE_UDPFS)
+      udpfsLoadPlays(titles, &deviceModeMap[i]);
+  }
+
   stopUISplashThread();
   if ((res = uiLoop(titles))) {
     init_scr();

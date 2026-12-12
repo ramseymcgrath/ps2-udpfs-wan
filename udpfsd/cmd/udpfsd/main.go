@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/pcm720/udpfsd/internal/fs"
 	"github.com/pcm720/udpfsd/internal/fs/compression"
 	"github.com/pcm720/udpfsd/internal/metrics"
+	"github.com/pcm720/udpfsd/internal/plays"
 	"github.com/pcm720/udpfsd/internal/udpfsd"
 	"github.com/pcm720/udpfsd/internal/udpfsd2"
 	"github.com/pcm720/udpfsd/udprdma"
@@ -63,6 +65,7 @@ var (
 	authFailLimit        = flag.Int("auth-fail-limit", 0, "v2 with -keys: refused connection attempts from one IP address within a minute before it is ignored for -auth-lockout (0 = server default, 10; negative = never). An address with a live session is never ignored\nEnvironment variable: AUTH_FAIL_LIMIT")
 	authLockout          = flag.String("auth-lockout", "", "v2 with -keys: how long such an address is ignored, in Go time.Duration format\nEnvironment variable: AUTH_LOCKOUT (default 10m)")
 	genKey               = flag.Bool("genkey", false, "Print a new random key for a -keys file and exit")
+	trackPlays           = flag.Bool("plays", true, "v2: record recent games and play time per console when serving a folder\nEnvironment variable: PLAYS")
 	nstatPort            = flag.Int("nstat-port", 18194, "v2: UDP port receiving the PS2's NSTAT lines (udptty broadcast), forwarded as ps2.client.<key> metrics, other IOP lines logged as \"ps2: <ip> ...\"; 0 disables\nEnvironment variable: NSTAT_PORT")
 )
 
@@ -281,6 +284,18 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *nstatPort > 0 {
 		nstatAddr = fmt.Sprintf(":%d", *nstatPort)
 	}
+	var playLog *plays.Log
+	if *trackPlays && *root != "" {
+		logPath := filepath.Join(*root, ".udpfsd", "plays.jsonl")
+		var err error
+		playLog, err = plays.Open(logPath, 15*time.Minute)
+		if err != nil {
+			logging.Component("fs").Warn("could not open play log", "path", logPath, "err", err)
+		} else {
+			games, consoles := playLog.Counts()
+			logging.Component("fs").Info("recording play time", "path", logPath, "games", games, "consoles", consoles)
+		}
+	}
 	server, err := udpfsd2.New(udpfsd2.Config{
 		Metrics:       sink,
 		NSTATAddr:     nstatAddr,
@@ -292,6 +307,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		DevicesFile:   *devicesFile,
 		AuthLockout:   lockout,
 		FS:            fsbackend,
+		Plays:         playLog,
 		DeadPeer:      dp,
 		IdleTTL:       idleTTL,
 		QueuedReplies: *queuedReplies,
@@ -438,6 +454,11 @@ func loadEnvironment() {
 	}
 	if value := envVarLookup("log-level", *logLevel); value != "" {
 		*logLevel = value
+	}
+	if value := envVarLookup("plays", ""); value != "" {
+		if v, err := strconv.ParseBool(value); err == nil {
+			*trackPlays = v
+		}
 	}
 	if value := envVarLookup("vmc-template", *vmcTemplate); value != "" {
 		*vmcTemplate = value
