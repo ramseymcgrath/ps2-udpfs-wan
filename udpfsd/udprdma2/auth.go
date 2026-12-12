@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 )
 
@@ -120,16 +121,45 @@ func (ks KeySet) Lookup(id DeviceID) []byte {
 	return ks[AnyDevice]
 }
 
-// ParseKeys reads a key file: one device per line, its MAC address then its
-// key (32 hex digits), separated by spaces. "*" in place of the MAC gives a
-// key that any device may use: simpler to set up, since the MAC a console
-// reports (its adapter's own) is not always the one the network shows for
-// it. Empty lines and anything after a '#' are ignored.
-//
-//	00:15:c1:12:34:56  000102030405060708090a0b0c0d0e0f  # living room
-//	*                  0f0e0d0c0b0a09080706050403020100  # anyone with this key
+// Profiles maps each device with a named VMC profile to that name.
+type Profiles map[DeviceID]string
+
+// For returns the profile of device id, or "" for none. A device with a key
+// line of its own gets that line's profile and never the shared one. With
+// perDevice, a device on the shared key gets a folder of its own below the
+// shared profile, named for its MAC (guests/00-15-c1-12-34-56).
+func (p Profiles) For(ks KeySet, id DeviceID, perDevice bool) string {
+	if _, own := ks[id]; own {
+		return p[id]
+	}
+	profile := p[AnyDevice]
+	if profile != "" && perDevice {
+		return profile + "/" + strings.ReplaceAll(id.String(), ":", "-")
+	}
+	return profile
+}
+
+var profileName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// ParseKeys reads a key file like ParseKeyFile and drops the profiles.
 func ParseKeys(r io.Reader) (KeySet, error) {
+	ks, _, err := ParseKeyFile(r)
+	return ks, err
+}
+
+// ParseKeyFile reads a key file: one device per line, its MAC address, its
+// key (32 hex digits) and optionally a profile name, separated by spaces.
+// "*" in place of the MAC gives a key that any device may use. That is
+// simpler to set up, since the MAC a console reports (its adapter's own) is
+// not always the one the network shows for it. The profile names the
+// device's folder below VMC (see Profiles.For). Empty lines and anything
+// after a '#' are ignored.
+//
+//	00:15:c1:12:34:56  000102030405060708090a0b0c0d0e0f  ramsey  # living room
+//	*                  0f0e0d0c0b0a09080706050403020100  guests  # anyone with this key
+func ParseKeyFile(r io.Reader) (KeySet, Profiles, error) {
 	ks := KeySet{}
+	profiles := Profiles{}
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
@@ -140,24 +170,30 @@ func ParseKeys(r io.Reader) (KeySet, error) {
 		if len(f) == 0 {
 			continue
 		}
-		if len(f) != 2 {
-			return nil, fmt.Errorf("line %d: want \"<mac> <key>\"", n)
+		if len(f) != 2 && len(f) != 3 {
+			return nil, nil, fmt.Errorf("line %d: want \"<mac> <key> [profile]\"", n)
 		}
 		id := AnyDevice
 		if f[0] != "*" {
 			var err error
 			if id, err = DeviceIDFromMAC(f[0]); err != nil {
-				return nil, fmt.Errorf("line %d: %w", n, err)
+				return nil, nil, fmt.Errorf("line %d: %w", n, err)
 			}
 		}
 		key, err := ParseKey(f[1])
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", n, err)
+			return nil, nil, fmt.Errorf("line %d: %w", n, err)
 		}
 		if _, dup := ks[id]; dup {
-			return nil, fmt.Errorf("line %d: %s is listed twice", n, f[0])
+			return nil, nil, fmt.Errorf("line %d: %s is listed twice", n, f[0])
+		}
+		if len(f) == 3 {
+			if !profileName.MatchString(f[2]) {
+				return nil, nil, fmt.Errorf("line %d: profile %q must be 1 to 32 characters from [A-Za-z0-9_-]", n, f[2])
+			}
+			profiles[id] = f[2]
 		}
 		ks[id] = key
 	}
-	return ks, sc.Err()
+	return ks, profiles, sc.Err()
 }
