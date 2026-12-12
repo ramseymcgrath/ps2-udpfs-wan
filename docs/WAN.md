@@ -76,6 +76,15 @@ get three seconds to answer the HELLO. The last entry gets the usual 15
 seconds. NHDDL and ps2sync show which entry answered and why earlier
 attempts failed.
 
+**Note:** the server's HELLO reply is not signed. On another network that
+uses the same private subnet, any host at your LAN address answers and is
+trusted. Put the LAN address first only if you accept that risk on other
+networks. Otherwise put the public name first.
+
+Neutrino takes one server. NHDDL passes it the entry that answered, and a
+list given to Neutrino directly (`-server=` or `server=` in its config) uses
+only its first entry.
+
 With a static address, also set `udpfs_mask`, `udpfs_gw` (your router) and,
 for a host name, `udpfs_dns`.
 
