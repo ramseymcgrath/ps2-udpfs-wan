@@ -160,6 +160,16 @@ Network games save to memory card images in the share's `VMC/` folder.
   - Pick "Memory card" in a game's options to use the shared card instead,
     or to turn memory card emulation off for that game.
 - **Undoing a bad session:** run the server with `-vmc-history N` (`VMC_HISTORY`). It keeps the last N versions of each card in `.vmc-history/<card>/`, saved each time a game opens the card. To go back, copy a version over the card while the PS2 is off.
+- **One set of cards per console:** with `-keys`, add a profile name as a
+  third column of a console's line (see [docs/WAN.md](docs/WAN.md)). The
+  server keeps that console's cards in `VMC/<profile>/` while the PS2 keeps
+  asking for `VMC/...`.
+  - The first time a card is opened in a profile, the server copies the card
+    with the same name from `VMC/`, so existing saves carry over. A per-game
+    card that isn't in `VMC/` either is made from the `-vmc-template` card,
+    in the profile's folder or else in `VMC/`.
+  - History for a profile's cards goes to `.vmc-history/<profile>/<card>/`.
+  - A console without a profile uses `VMC/` as before.
 
 ## Cheats
 

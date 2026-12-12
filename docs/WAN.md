@@ -44,6 +44,23 @@ clients and logs `ignored HELLO from ...: not signed`.
   refused, even with the right key. Delete a line to forget a console.
   Without `-devices-file`, they are forgotten at restart.
 
+### Memory card profiles
+
+An optional third column gives a console a profile: its own memory cards in
+`VMC/<profile>/` on the server. Without one, a console uses `VMC/` as before.
+
+```
+00:04:1f:aa:bb:cc  0123456789abcdef0123456789abcdef  ramsey
+*                  fedcba9876543210fedcba9876543210  guests
+```
+
+A profile name is 1 to 32 letters, digits, `_` or `-`. On a `*` line, every
+console using the shared key shares the profile. With `-max-devices` as well,
+each console it admits gets a folder of its own named for its MAC, for
+example `VMC/guests/00-04-1f-aa-bb-cc/`. The first time a card is opened in a
+profile, it starts as a copy of the card with the same name in `VMC/`. See
+"Memory cards" in the [README](../README.md).
+
 ## 2. Port forward
 
 Forward **UDP 62977** from your router to the server. That one port carries
