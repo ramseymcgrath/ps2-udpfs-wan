@@ -203,12 +203,13 @@ static void test_ra_two_streams(void)
     CHECK(hb >= 90);
 }
 
-/* Prime a stream so slots for [16, 80) of fid 1 are filled. */
+/* Prime a stream so slots for [16, 64) of fid 1 are filled. */
 static void prime(void)
 {
     setup();
     sync_read(1, 0, 8);
     sync_read(1, 8, 8);
+    sync_read(1, 16, 8);
     CHECK_EQ(ra_lookup(&ra, 1, 16, 16, dst), 16);
 }
 
@@ -251,9 +252,10 @@ static void test_ra_invalidate(void)
     CHECK_EQ(ra_lookup(&ra, 1, 64, 16, dst), 0);
     /* ... and its stream is forgotten: continuing at 16 starts a new one */
     CHECK_EQ(ra_on_read(&ra, 1, 16, 8, req, 4), 0);
-    CHECK(ra_on_read(&ra, 1, 24, 8, req, 4) >= 1);
-    for (k = 0; k < 4; k++)
-        ra_fill_done(&ra, &req[k], 0);
+    k = ra_on_read(&ra, 1, 24, 8, req, 4);
+    CHECK(k >= 1);
+    while (k > 0)
+        ra_fill_done(&ra, &req[--k], 0);
 
     /* Invalidate while a fill is in flight: the fill is dropped. */
     setup();
@@ -532,52 +534,125 @@ static void test_ra_probe_pending(void)
     /* probe neither copies nor counts */
     CHECK_EQ(ra.st.hits, 0);
     /* abort: slot freed, no prefetch stop, counted */
-    ra_fill_abort(&ra, &req[2]);
+    ra_fill_abort(&ra, &req[1]);
     CHECK_EQ(ra.st.aborts, 1);
     CHECK_EQ(ra.st.fill_fail, 0);
-    CHECK_EQ(ra.slot[req[2].slot].state, RA_SLOT_FREE);
-    ra_fill_abort(&ra, &req[2]); /* twice: ignored */
+    CHECK_EQ(ra.slot[req[1].slot].state, RA_SLOT_FREE);
+    ra_fill_abort(&ra, &req[1]); /* twice: ignored */
     CHECK_EQ(ra.st.aborts, 1);
     for (i = 1; i < k; i++)
         ra_fill_done(&ra, &req[i], 0);
 }
 
-/* Task 11: a lone stream gets nslots - 1 slots ahead; refill tops up a
- * window that a small max_out left short; two live streams split it. */
+static void test_ra_claim(void)
+{
+    ra_req_t q, next, other;
+
+    setup();
+    CHECK_EQ(ra_claim(&ra, 1, 20, 1, 16, &next), 1);
+    CHECK_EQ(ra_claim(&ra, 1, 19, 2, 16, &q), 0); /* hits the next busy slot */
+    CHECK_EQ(ra_claim(&ra, 1, 22, 1, 16, &q), 0); /* starts in a busy slot */
+    CHECK_EQ(ra_claim(&ra, 1, 12, 4, 16, &q), 1);
+    CHECK_EQ(q.nsect, 8);
+    CHECK_EQ(ra_probe(&ra, 1, 12, 8, NULL), RA_PENDING);
+    disk_read(1, 12, 8, ra_fill_begin(&ra, &q));
+    ra_fill_done(&ra, &q, 1);
+    CHECK_EQ(ra_lookup(&ra, 1, 12, 8, dst), 8);
+    CHECK(read_ok(1, 12, 8, dst));
+    ra_fill_abort(&ra, &next);
+    CHECK_EQ(ra.st.prefetches, 0);
+
+    CHECK_EQ(ra_init(&ra, ring, 2 * 32768, 32768), 0);
+    sync_read(1, 0, 8);
+    sync_read(1, 8, 8); /* [16, 32) is protected */
+    CHECK_EQ(ra_claim(&ra, 2, 0, 8, 32, &other), 1);
+    CHECK_EQ(other.nsect, 16);
+    CHECK_EQ(ra_claim(&ra, 3, 0, 8, 16, &q), 0); /* protected or filling */
+    ra_fill_done(&ra, &other, 1);
+    CHECK_EQ(ra_claim(&ra, 3, 0, 8, 16, &q), 1);
+    CHECK_EQ(q.slot, other.slot);
+    CHECK_EQ(ra_probe(&ra, 1, 16, 16, NULL), RA_HIT);
+    ra_fill_abort(&ra, &q);
+}
+
+static void test_ra_classify_partial(void)
+{
+    ra_req_t q;
+    uint32_t hole_lsn, hole_n;
+
+    setup();
+    CHECK_EQ(ra_claim(&ra, 1, 8, 4, 4, &q), 1);
+    ra_fill_done(&ra, &q, 1);
+    CHECK_EQ(ra_classify(&ra, 1, 4, 12, NULL, &hole_lsn, &hole_n), RA_MISS); /* two holes */
+    CHECK_EQ(ra_claim(&ra, 1, 16, 4, 4, &q), 1);
+    CHECK_EQ(ra_classify(&ra, 1, 8, 12, NULL, &hole_lsn, &hole_n), RA_MISS); /* hole + filling */
+    CHECK_EQ(ra_classify(&ra, 1, 12, 8, NULL, &hole_lsn, &hole_n), RA_MISS); /* no valid sectors */
+    ra_fill_done(&ra, &q, 1);
+    CHECK_EQ(ra_classify(&ra, 1, 8, 12, NULL, &hole_lsn, &hole_n), RA_PARTIAL);
+    CHECK_EQ(hole_lsn, 12);
+    CHECK_EQ(hole_n, 4);
+}
+
+/* Refill tops up a starting window that a small max_out left short. */
 static void test_ra_window_refill(void)
 {
-    ra_req_t req[16];
-    int k, k2, i;
+    ra_req_t req[8];
+    int i;
+
     setup(); /* 8 slots of 16 sectors */
     CHECK_EQ(ra.ahead_sect, 7 * 16);
     sync_read(1, 0, 8);
-    k = ra_on_read(&ra, 1, 8, 8, req, 2); /* transport allows 2 */
-    CHECK_EQ(k, 2);
-    k2 = ra_refill(&ra, req + k, 16);
-    CHECK_EQ(k2, 5); /* [16, 128): 7 slots in total */
-    for (i = 0; i < k + k2; i++)
+    CHECK_EQ(ra_on_read(&ra, 1, 8, 8, req, 1), 1);
+    CHECK_EQ(ra_refill(&ra, req + 1, 7), 1);
+    for (i = 0; i < 2; i++) {
         CHECK(ra_fill_begin(&ra, &req[i]) != NULL);
-    CHECK_EQ(ra_refill(&ra, req, 16), 0); /* all slots busy */
-    for (i = 0; i < k + k2; i++)
         ra_fill_done(&ra, &req[i], 1);
-    CHECK_EQ(ra_probe(&ra, 1, 16, 112, NULL), RA_HIT);
+    }
+    CHECK_EQ(ra_refill(&ra, req, 8), 0);
+    CHECK_EQ(ra_probe(&ra, 1, 16, 32, NULL), RA_HIT);
+    CHECK_EQ(ra_probe(&ra, 1, 48, 1, NULL), RA_MISS);
+}
 
-    /* a second live stream: each gets (8 - 1) / 2 = 3 slots */
+static void test_ra_window_widen_reset(void)
+{
+    ra_req_t req[8];
+    uint32_t i;
+    ra_stream_t *st = &ra.stream[0];
+
     setup();
-    sync_read(1, 0, 8);
-    sync_read(1, 8, 8);
-    sync_read(2, 0, 8);
-    sync_read(2, 8, 8);
-    for (i = 0; i < (int)ra.nslots; i++)
-        CHECK(ra.slot[i].state == RA_SLOT_VALID || ra.slot[i].state == RA_SLOT_FREE);
-    CHECK_EQ(ra_probe(&ra, 2, 16, 48, NULL), RA_HIT);
-    CHECK_EQ(ra_probe(&ra, 2, 64, 1, NULL), RA_MISS);
+    for (i = 0; i < 5; i++)
+        sync_read(1, i * 8, 8);
+    CHECK_EQ(st->win, RA_WIN_START);
+    sync_read(1, 40, 8); /* 32 sequential sectors since the window started */
+    CHECK_EQ(st->win, 4);
+    CHECK_EQ(ra_probe(&ra, 1, 48, 64, NULL), RA_HIT);
+    for (i = 6; i < 14; i++)
+        sync_read(1, i * 8, 8);
+    CHECK_EQ(st->win, 7);
 
-    /* an idle stream stops protecting its window: the other gets it back */
-    for (i = 2; i < 200; i++)
-        sync_read(1, (uint32_t)i * 8, 8);
-    CHECK_EQ(ra_probe(&ra, 1, 200 * 8, 6 * 16, NULL), RA_HIT);
-    CHECK_EQ(ra_refill(&ra, req, 16), 0);
+    /* An active peer caps both effective windows at three slots. */
+    for (i = 0; i < 6; i++)
+        sync_read(2, i * 8, 8);
+    CHECK_EQ(ra.stream[1].win, 3);
+    CHECK_EQ(ra_probe(&ra, 2, 48, 48, NULL), RA_HIT);
+    CHECK_EQ(ra_probe(&ra, 2, 96, 1, NULL), RA_MISS);
+
+    ra.clock += RA_STREAM_IDLE(ra.nslots) + 1;
+    CHECK_EQ(ra_refill(&ra, req, 8), 0);
+    sync_read(1, 112, 8);
+    CHECK_EQ(st->win, RA_WIN_START);
+    CHECK_EQ(st->win_read, 0);
+
+    /* A replacement also starts over. */
+    setup();
+    for (i = 0; i < 14; i++)
+        sync_read(1, i * 8, 8);
+    CHECK_EQ(st->win, 7);
+    for (i = 0; i < RA_MAX_STREAMS; i++)
+        sync_read(2, 100 + i * 16, 1);
+    CHECK_EQ(st->fid, 2);
+    CHECK_EQ(st->run, 1);
+    CHECK_EQ(st->win, RA_WIN_START);
 }
 
 /* Fix round 1: refill tops up only the most recently read stream. */
@@ -615,7 +690,10 @@ int main(void)
     RUN(test_ra_filling_and_fail);
     RUN(test_ra_reference_10k);
     RUN(test_ra_probe_pending);
+    RUN(test_ra_claim);
+    RUN(test_ra_classify_partial);
     RUN(test_ra_window_refill);
+    RUN(test_ra_window_widen_reset);
     RUN(test_ra_refill_newest);
     return DONE("test_ra");
 }

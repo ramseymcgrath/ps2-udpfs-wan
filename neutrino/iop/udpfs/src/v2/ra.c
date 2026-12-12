@@ -2,14 +2,14 @@
  * Read-ahead cache; see ra.h for the caller protocol.
  *
  * Slots: nslots fixed slots of slot_sect sectors each. A slot is FREE,
- * FILLING (owned by a prefetch request; invisible to lookups) or VALID.
+ * FILLING (owned by a fill request, invisible to lookups) or VALID.
  * Lookups return data only when every requested sector lies in VALID
  * slots of the same fid.
  *
  * Streams: up to RA_MAX_STREAMS (fid, next_lsn) cursors. A read starting
- * exactly at a stream's next_lsn continues it; anything else replaces the
- * least recently used stream. From the second sequential read on, the
- * stream keeps [next_lsn, next_lsn + ahead_sect) covered by VALID or
+ * exactly at a stream's next_lsn continues it. Other reads can replace
+ * the least recently used stream. From the second sequential read on, the
+ * stream keeps [next_lsn, next_lsn + window) covered by VALID or
  * FILLING slots, issuing one request per uncovered gap (at most slot_sect
  * sectors, clipped to the next cached slot).
  *
@@ -124,7 +124,7 @@ static int live(const ra_t *ra, const ra_stream_t *st)
 
 /* Prefetch depth of each live stream: the single-stream depth split
  * between the live streams, at least one slot. */
-static uint32_t stream_ahead(const ra_t *ra)
+static uint32_t stream_share(const ra_t *ra)
 {
     uint32_t j, nlive = 0, slots;
     for (j = 0; j < RA_MAX_STREAMS; j++)
@@ -132,23 +132,28 @@ static uint32_t stream_ahead(const ra_t *ra)
     slots = ra->ahead_sect / ra->slot_sect;
     if (nlive > 1)
         slots /= nlive;
-    return ra->slot_sect * (slots ? slots : 1);
+    return slots ? slots : 1;
+}
+
+static uint32_t stream_ahead(const ra_t *ra, const ra_stream_t *st, uint32_t share)
+{
+    return ra->slot_sect * (st->win < share ? st->win : share);
 }
 
 /* Is VALID slot s inside the prefetch window of a live stream? */
-static int protected_slot(const ra_t *ra, const ra_slot_t *s, uint32_t ahead)
+static int protected_slot(const ra_t *ra, const ra_slot_t *s, uint32_t share)
 {
     uint32_t j;
     for (j = 0; j < RA_MAX_STREAMS; j++) {
         const ra_stream_t *st = &ra->stream[j];
         if (live(ra, st) && st->fid == s->fid && slot_end(s) > st->next_lsn &&
-            s->lsn < sat_add(st->next_lsn, ahead))
+            s->lsn < sat_add(st->next_lsn, stream_ahead(ra, st, share)))
             return 1;
     }
     return 0;
 }
 
-static int alloc_slot(ra_t *ra, uint32_t ahead)
+static int alloc_slot(ra_t *ra, uint32_t share)
 {
     uint32_t i, best_stamp = NONE;
     int best = -1;
@@ -157,7 +162,7 @@ static int alloc_slot(ra_t *ra, uint32_t ahead)
             return (int)i;
     for (i = 0; i < ra->nslots; i++) {
         const ra_slot_t *s = &ra->slot[i];
-        if (s->state == RA_SLOT_VALID && (best < 0 || s->stamp < best_stamp) && !protected_slot(ra, s, ahead)) {
+        if (s->state == RA_SLOT_VALID && (best < 0 || s->stamp < best_stamp) && !protected_slot(ra, s, share)) {
             best = (int)i;
             best_stamp = s->stamp;
         }
@@ -181,45 +186,61 @@ static uint32_t next_cached(const ra_t *ra, uint32_t fid, uint32_t p)
     return best;
 }
 
-static int prefetch(ra_t *ra, ra_stream_t *st, ra_req_t *out, int max_out)
+/* Start a fill at an uncovered lsn. */
+static int claim(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t min_n, uint32_t n,
+                 uint32_t share, ra_req_t *out)
 {
-    uint32_t ahead = stream_ahead(ra);
-    uint32_t p = st->next_lsn, lim = sat_add(p, ahead);
+    uint32_t gap = next_cached(ra, fid, lsn) - lsn;
+    ra_slot_t *s;
+    int i;
+
+    if (n > gap)
+        n = gap;
+    if (n < min_n || sat_add(lsn, n) == NONE)
+        return 0;
+    i = alloc_slot(ra, share);
+    if (i < 0)
+        return 0;
+    s = &ra->slot[i];
+    s->fid = fid;
+    s->lsn = lsn;
+    s->nsect = (uint16_t)n;
+    s->state = RA_SLOT_FILLING;
+    s->stale = 0;
+    s->stamp = tick(ra);
+    out->fid = fid;
+    out->lsn = lsn;
+    out->nsect = n;
+    out->slot = i;
+    return 1;
+}
+
+int ra_claim(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t min_n, uint32_t max_n, ra_req_t *out)
+{
+    if (!ra->nslots || !min_n || max_n < min_n || find_slot(ra, fid, lsn, M_BUSY) >= 0)
+        return 0;
+    if (max_n > ra->slot_sect)
+        max_n = ra->slot_sect;
+    return claim(ra, fid, lsn, min_n, max_n, stream_share(ra), out);
+}
+
+static int prefetch(ra_t *ra, ra_stream_t *st, uint32_t share, ra_req_t *out, int max_out)
+{
+    uint32_t p = st->next_lsn, lim = sat_add(p, stream_ahead(ra, st, share));
     int k = 0;
 
     if (st->pf_limit < lim)
         lim = st->pf_limit;
     while (p < lim && k < max_out) {
-        ra_slot_t *s;
-        uint32_t n, nx;
         int i = find_slot(ra, st->fid, p, M_BUSY);
         if (i >= 0) {
             p = slot_end(&ra->slot[i]);
             continue;
         }
-        n = ra->slot_sect;
-        nx = next_cached(ra, st->fid, p);
-        if (nx - p < n)
-            n = nx - p;
-        if (sat_add(p, n) == NONE)
+        if (!claim(ra, st->fid, p, 1, ra->slot_sect, share, &out[k]))
             break;
-        i = alloc_slot(ra, ahead);
-        if (i < 0)
-            break;
-        s = &ra->slot[i];
-        s->fid = st->fid;
-        s->lsn = p;
-        s->nsect = (uint16_t)n; /* <= slot_sect */
-        s->state = RA_SLOT_FILLING;
-        s->stale = 0;
-        s->stamp = tick(ra);
-        out[k].fid = st->fid;
-        out[k].lsn = p;
-        out[k].nsect = n;
-        out[k].slot = i;
-        k++;
+        p += out[k++].nsect;
         ra->st.prefetches++;
-        p += n;
     }
     return k;
 }
@@ -227,7 +248,8 @@ static int prefetch(ra_t *ra, ra_stream_t *st, ra_req_t *out, int max_out)
 int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *out, int max_out)
 {
     ra_stream_t *st = NULL;
-    uint32_t j, end;
+    uint32_t j, end, share;
+    int widen = 0, issue = max_out > 0 && out != NULL;
 
     if (ra->nslots == 0 || nsect == 0)
         return 0;
@@ -242,6 +264,14 @@ int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *o
     if (st != NULL) {
         if (st->run < 0xFFFF)
             st->run++;
+        if (st->run == 2 || !live(ra, st)) {
+            st->win = RA_WIN_START;
+            st->win_read = 0;
+        } else if (st->win < ra->nslots - 1u) {
+            uint32_t window = st->win * ra->slot_sect;
+            widen = nsect >= window - st->win_read;
+            st->win_read = (uint16_t)(widen ? window : st->win_read + nsect);
+        }
     } else {
         /* New stream: an unused entry, else the least recently used. */
         st = &ra->stream[0];
@@ -257,6 +287,8 @@ int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *o
         st->used = 1;
         st->fid = fid;
         st->run = 1;
+        st->win = RA_WIN_START;
+        st->win_read = 0;
         st->pf_limit = NONE;
     }
     st->next_lsn = end;
@@ -264,9 +296,15 @@ int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *o
     /* The stream read past a failed prefetch: that data exists. */
     if (st->pf_limit != NONE && end > st->pf_limit)
         st->pf_limit = NONE;
-    if (st->run < 2 || max_out <= 0 || out == NULL)
+    if (st->run < 2 || (!widen && !issue))
         return 0;
-    return prefetch(ra, st, out, max_out);
+    share = stream_share(ra);
+    if (widen && st->win < share) {
+        uint32_t win = st->win * 2u;
+        st->win = (uint8_t)(win < share ? win : share);
+        st->win_read = 0;
+    }
+    return issue ? prefetch(ra, st, share, out, max_out) : 0;
 }
 
 /* The slot req owns, if req is a pending fill. */
@@ -316,24 +354,52 @@ void ra_fill_done(ra_t *ra, const ra_req_t *req, int ok)
     s->stamp = tick(ra);
 }
 
-int ra_probe(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, int *slot)
+int ra_classify(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, int *slot,
+                uint32_t *hole_lsn, uint32_t *hole_n)
 {
-    uint32_t end = lsn + nsect, cur;
-    int i, pending = -1;
+    uint32_t end = lsn + nsect, cur = lsn, lo = 0, hi = 0;
+    int pending = -1;
+
     if (ra->nslots == 0 || nsect == 0 || end < lsn)
         return RA_MISS;
-    for (cur = lsn; cur < end; cur = slot_end(&ra->slot[i])) {
-        i = find_slot(ra, fid, cur, M_BUSY);
-        if (i < 0 || ra->slot[i].stale)
+    while (cur < end) {
+        int i = find_slot(ra, fid, cur, M_BUSY);
+        if (i >= 0) {
+            const ra_slot_t *s = &ra->slot[i];
+            if (s->state == RA_SLOT_FILLING) {
+                if (s->stale || hi)
+                    return RA_MISS;
+                if (pending < 0)
+                    pending = i;
+            }
+            cur = slot_end(s);
+        } else {
+            if (!hole_lsn || !hole_n || hi || pending >= 0)
+                return RA_MISS;
+            lo = cur;
+            hi = next_cached(ra, fid, cur);
+            if (hi > end)
+                hi = end;
+            cur = hi;
+        }
+    }
+    if (hi) {
+        if (lo == lsn && hi == end)
             return RA_MISS;
-        if (ra->slot[i].state == RA_SLOT_FILLING && pending < 0)
-            pending = i;
+        *hole_lsn = lo;
+        *hole_n = hi - lo;
+        return RA_PARTIAL;
     }
     if (pending < 0)
         return RA_HIT;
     if (slot)
         *slot = pending;
     return RA_PENDING;
+}
+
+int ra_probe(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, int *slot)
+{
+    return ra_classify(ra, fid, lsn, nsect, slot, NULL, NULL);
 }
 
 int ra_refill(ra_t *ra, ra_req_t *out, int max_out)
@@ -350,7 +416,7 @@ int ra_refill(ra_t *ra, ra_req_t *out, int max_out)
         if (live(ra, st) && (newest == NULL || (int32_t)(st->stamp - newest->stamp) > 0))
             newest = st;
     }
-    return newest ? prefetch(ra, newest, out, max_out) : 0;
+    return newest ? prefetch(ra, newest, stream_share(ra), out, max_out) : 0;
 }
 
 void ra_fill_abort(ra_t *ra, const ra_req_t *req)
