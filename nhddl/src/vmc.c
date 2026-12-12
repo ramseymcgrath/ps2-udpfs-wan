@@ -56,6 +56,13 @@ static int cardOpens(const char *path) {
   return 1;
 }
 
+// What the last launch decided about the memory card, for the launch record
+static char vmcStatus[PATH_MAX + 96] = "";
+
+const char *vmcLaunchStatus(void) {
+  return vmcStatus;
+}
+
 void prepareVMCArguments(Target *target, ArgumentList *arguments) {
   Argument *arg = getArgument(arguments, VMC_ARGUMENT);
   VMCMode mode = VMC_MODE_GAME;
@@ -69,28 +76,38 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments) {
   if (mode == VMC_MODE_OFF) {
     if (mc0)
       mc0->isDisabled = 1;
+    snprintf(vmcStatus, sizeof(vmcStatus), "memory card: off for this title");
     return;
   }
   // Per-game cards need a shared card to start from, and are only made on
   // the network share. A title config's own mc0 always wins
-  if (mode == VMC_MODE_SHARED || !mc0 || mc0->isDisabled || !mc0->isGlobal || !mc0->value)
+  if (mode == VMC_MODE_SHARED || !mc0 || mc0->isDisabled || !mc0->isGlobal || !mc0->value) {
+    snprintf(vmcStatus, sizeof(vmcStatus), "memory card: no per-game card (%s)",
+             (mode == VMC_MODE_SHARED) ? "title uses the shared card" : !mc0 ? "no mc0 set" : mc0->isDisabled ? "mc0 is off" : !mc0->isGlobal ? "title has its own mc0" : "mc0 is empty");
     return;
-  if (target->device->mode != MODE_UDPFS)
+  }
+  if (target->device->mode != MODE_UDPFS) {
+    snprintf(vmcStatus, sizeof(vmcStatus), "memory card: no per-game card (title isn't on the network share)");
     return;
+  }
 
   char path[PATH_MAX + 1];
   if (vmcGamePath(mc0->value, target->id, path, sizeof(path))) {
     DPRINTF("WARN: no per-game card path for %s\n", target->id);
+    snprintf(vmcStatus, sizeof(vmcStatus), "memory card: no per-game card (no path for ID '%s' from %s)", target->id, mc0->value);
     return;
   }
   // The server makes a missing card from the shared one when it's first
   // opened (udpfsd -vmc-template). Opening it here makes sure it exists
   // before Neutrino needs it; a server that doesn't make cards leaves the
   // game on the shared card
+  errno = 0;
   if (!cardOpens(path)) {
     DPRINTF("WARN: %s isn't available, using the shared card\n", path);
+    snprintf(vmcStatus, sizeof(vmcStatus), "memory card: %s didn't open (errno %d), using the shared card", path, errno);
     return;
   }
+  snprintf(vmcStatus, sizeof(vmcStatus), "memory card: %s", path);
   free(mc0->value);
   mc0->value = strdup(path);
 }

@@ -1,4 +1,5 @@
 #include "cheats.h"
+#include "vmc.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "devices/init.h"
@@ -93,6 +94,8 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
   fprintf(f, "%s (%s), %d of 256 argument bytes\n", target->name, target->id, bytes);
   for (int i = 0; i < argc; i++)
     fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
+  if (vmcLaunchStatus()[0])
+    fprintf(f, "%s\n", vmcLaunchStatus());
   // The paths passed in the launch config instead
   if (launchConfigSettings()[0])
     fprintf(f, "\n" LAUNCH_CONFIG_NAME ".toml:\n%s", launchConfigSettings());
@@ -169,6 +172,10 @@ void launchTitle(Target *target, ArgumentList *arguments) {
     if (hasKey)
       appendArgument(arguments, newArgument("key", LAUNCHER_OPTIONS.udpfsKey));
   }
+
+  // Point mc0 at the title's own card. Done here so every way of launching
+  // a title gets it, the forwarder included
+  prepareVMCArguments(target, arguments);
 
   // Write the launch config: cheats and the long path arguments (adds -cfg)
   prepareCheatArguments(target, arguments, NEUTRINO_ELF_PATH);
