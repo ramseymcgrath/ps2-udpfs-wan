@@ -3,6 +3,7 @@
 
 #include "options.h"
 #include "target.h"
+#include <stddef.h>
 #include <stdint.h>
 
 // Neutrino's cheat engine limits (ee_core cheat_engine.h)
@@ -27,12 +28,23 @@ typedef struct {
   Cheat *cheats;
   uint32_t *codes; // address/value pairs
   int codeTotal;
+  // Game version the codes were written for, from the file's title line,
+  // e.g. "v1.03" ("" if it names none)
+  char version[16];
 } CheatList;
 
 // Loads CHEATS/<title ID>.cht for the target, trying the HDD before a UDPFS
 // server. Returns 0, or -ENOENT if the title has no cheats
 int loadCheats(CheatList *list, Target *target);
 void freeCheats(CheatList *list);
+
+// Finds the version tag of a release name, "(v1.03)" -> "v1.03". Returns
+// 0, or -1 if the name has none
+int findVersionTag(const char *name, char *out, size_t outLen);
+// Reports whether the cheats were written for another release of the game
+// than the target: both name a version and they differ. Codes are memory
+// addresses, so they only work on the release they were made for
+int cheatVersionMismatch(CheatList *list, Target *target);
 
 // Enables the cheats named in a '|'-separated list
 void applyCheatSelection(CheatList *list, const char *selection);
@@ -60,6 +72,10 @@ int writeCheatConfig(CheatList *list, const char *settings, const char *path);
 // taken off the command line to keep it under the kernel's 256 bytes.
 // Called right before launch
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath);
+
+// One line on whether the last launch applied cheats and why not, for the
+// launch record ("" before the first launch)
+const char *cheatLaunchStatus(void);
 
 // The settings lines (default_dvd and so on) of the launch config that
 // prepareCheatArguments wrote, or "" when it wrote none
