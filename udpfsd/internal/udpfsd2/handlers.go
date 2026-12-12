@@ -3,6 +3,7 @@ package udpfsd2
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,9 @@ var le = binary.LittleEndian
 // doesn't show up in directory listings. ps2sync uses it to set the PS2
 // clock
 const NowPath = ".udpfs-now"
+
+// PlaysPath is a reserved read-only file with the console's play summary.
+const PlaysPath = "nhddl/plays.txt"
 
 func nowStat() udpfs.StatInfo {
 	t := udpfs.EncodeTime(time.Now().UTC())
@@ -96,36 +100,44 @@ const (
 // runs its own session), so any session may use any handle. owners is
 // every session (peer) that opened or used the handle; idle GC of a peer
 // removes it from owners and the handle is closed only when no owner is
-// left. Keying by *peer (not session_id) keeps a GC'd session from closing
-// handles of a new session that reuses its session_id.
+// left. Virtual files are private to the peer that opened them. Keying by
+// *peer keeps a GC'd session from closing handles of a new session that
+// reuses its session_id.
 type handleEntry struct {
 	path   string
 	flag   int
 	isDir  bool
 	refs   int
 	owners map[*peer]struct{}
+	data   []byte // non-nil for a virtual file, immutable after open
+	pos    int64  // virtual file position, guarded by handleTable.mu
 }
 
 type handleTable struct {
-	mu sync.Mutex
-	m  map[int32]*handleEntry
+	mu          sync.Mutex
+	m           map[int32]*handleEntry
+	nextVirtual int32
 }
 
 // use validates handle h for peer p and records p as an owner. Handle 0 is
 // the block device and always passes (the backend rejects it if there is
 // none); any other handle must have been opened through this server.
-func (t *handleTable) use(h int32, p *peer) bool {
+func (t *handleTable) use(h int32, p *peer) (*handleEntry, bool) {
 	if h == udpfs.BlockDeviceHandle {
-		return true
+		return nil, true
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e := t.m[h]
 	if e == nil {
-		return false
+		return nil, false
+	}
+	if e.data != nil {
+		_, owns := e.owners[p]
+		return e, owns
 	}
 	e.owners[p] = struct{}{}
-	return true
+	return e, true
 }
 
 // execute runs one request for peer p and builds its reply.
@@ -145,12 +157,13 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		return append(append(make([]byte, 0, len(hdr)+len(data)), hdr...), data...)
 	}
 	fsys := s.cfg.FS
-	handle := func(at int) (int32, bool) {
+	handle := func(at int) (int32, *handleEntry, bool) {
 		if len(fixed) < at+4 {
-			return 0, false
+			return 0, nil, false
 		}
 		h := int32(le.Uint32(fixed[at:]))
-		return h, s.handles.use(h, p)
+		e, ok := s.handles.use(h, p)
+		return h, e, ok
 	}
 	switch t {
 	case udpfs.MsgOpenReq:
@@ -159,40 +172,59 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if len(fixed) < 8 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		return reply{hdr: udpfs.PackCloseReply(s.closeHandle(int32(le.Uint32(fixed[4:]))))}
+		return reply{hdr: udpfs.PackCloseReply(s.closeHandle(p, int32(le.Uint32(fixed[4:]))))}
 	case udpfs.MsgReadReq:
 		if len(fixed) < 12 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
+		h, e, ok := handle(4)
 		if !ok {
 			return errReply(t, -udpfs.EBADF)
+		}
+		if e != nil && e.data != nil {
+			return s.readVirtual(e, hdr, fixed)
 		}
 		return s.handleRead(h, hdr, fixed)
 	case udpfs.MsgWriteReq:
 		if len(hdr) < 12 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
+		h, e, ok := handle(4)
 		if !ok {
 			return errReply(t, -udpfs.EBADF)
+		}
+		if e != nil && e.data != nil {
+			return errReply(t, -udpfs.EACCES)
 		}
 		return s.handleWrite(h, hdr, data)
 	case udpfs.MsgBreadReq:
 		if len(fixed) < 16 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
+		h, e, ok := handle(4)
 		if !ok {
 			return errReply(t, -udpfs.EBADF)
 		}
 		count := int(le.Uint16(fixed[2:]))
-		sector := int64(le.Uint32(fixed[12:]))<<32 | int64(le.Uint32(fixed[8:]))
-		if err := fsys.CheckSectors(h, sector, count, false); err != nil {
-			return errReply(t, -udpfs.ErrnoOf(err))
+		sector := int64(le.Uint64(fixed[8:]))
+		var r reply
+		if e != nil && e.data != nil {
+			const sectorSize = 512
+			if count > MaxRead/sectorSize || sector < 0 || sector > math.MaxInt64/sectorSize-int64(count) {
+				return errReply(t, -udpfs.EINVAL)
+			}
+			r = virtualReadReply(e.data, sector*sectorSize, uint32(count*sectorSize))
+		} else {
+			if err := fsys.CheckSectors(h, sector, count, false); err != nil {
+				return errReply(t, -udpfs.ErrnoOf(err))
+			}
+			ss := fsys.SectorSize(h)
+			r = s.readAt(h, sector*int64(ss), count*ss)
+			if s.cfg.Plays != nil && len(r.data) > 0 && e != nil && !e.isDir &&
+				strings.HasSuffix(strings.ToLower(e.path), ".iso") {
+				s.cfg.Plays.Activity(p.console(), sharePath(e.path), time.Now())
+			}
 		}
-		ss := fsys.SectorSize(h)
-		r := s.readAt(h, sector*int64(ss), count*ss)
 		if fixed[1]&udpfs.BreadWantSum != 0 && len(r.data) > 0 {
 			r.hdr = udpfs.PackResultReplySum(int32(len(r.data)), r.data)
 		}
@@ -201,9 +233,12 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if len(hdr) < 16 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
+		h, e, ok := handle(4)
 		if !ok {
 			return errReply(t, -udpfs.EBADF)
+		}
+		if e != nil && e.data != nil {
+			return errReply(t, -udpfs.EACCES)
 		}
 		count := int(le.Uint16(hdr[2:]))
 		sector := int64(le.Uint32(hdr[12:]))<<32 | int64(le.Uint32(hdr[8:]))
@@ -219,11 +254,14 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if len(fixed) < 16 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
+		h, e, ok := handle(4)
 		if !ok {
 			return errReply(t, -udpfs.EBADF)
 		}
 		off := int64(le.Uint32(fixed[12:]))<<32 | int64(le.Uint32(fixed[8:]))
+		if e != nil && e.data != nil {
+			return s.seekVirtual(e, off, int(fixed[1]))
+		}
 		pos, err := fsys.Lseek(h, off, int(fixed[1]))
 		if err != nil {
 			return errReply(t, -udpfs.EIO)
@@ -233,22 +271,37 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if len(fixed) < 8 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
+		h, e, ok := handle(4)
 		if !ok {
 			return errReply(t, -udpfs.EBADF)
 		}
-		ok, name, st, err := fsys.Dread(h)
-		switch {
-		case err != nil:
-			return errReply(t, -udpfs.ErrnoOf(err))
-		case !ok:
-			return splitReply(udpfs.PackDreadReply(0, "", udpfs.StatInfo{}), 48)
+		if e != nil && e.data != nil {
+			return errReply(t, -udpfs.ENOTDIR)
 		}
-		return splitReply(udpfs.PackDreadReply(1, name, st), 48)
+		root := e != nil && e.isDir && sharePath(e.path) == "."
+		for {
+			ok, name, st, err := fsys.Dread(h)
+			switch {
+			case err != nil:
+				return errReply(t, -udpfs.ErrnoOf(err))
+			case !ok:
+				return splitReply(udpfs.PackDreadReply(0, "", udpfs.StatInfo{}), 48)
+			case !root || !strings.EqualFold(name, playLogDir):
+				return splitReply(udpfs.PackDreadReply(1, name, st), 48)
+			}
+		}
 	case udpfs.MsgGetstatReq:
 		path, ok := pathAt(withPath(), 4)
 		if !ok {
 			return errReply(t, -udpfs.EINVAL)
+		}
+		if privatePath(path) {
+			return errReply(t, -udpfs.ENOENT)
+		}
+		if s.cfg.Plays != nil && strings.EqualFold(sharePath(path), PlaysPath) {
+			now := time.Now()
+			st := playsStat(len(s.cfg.Plays.Summary(p.console(), now)), now)
+			return reply{hdr: udpfs.PackGetstatReply(0, st)}
 		}
 		if strings.TrimLeft(path, "/") == NowPath {
 			return reply{hdr: udpfs.PackGetstatReply(0, nowStat())}
@@ -262,6 +315,12 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		path, ok := pathAt(withPath(), 4)
 		if !ok {
 			return errReply(t, -udpfs.EINVAL)
+		}
+		if privatePath(path) {
+			return errReply(t, -udpfs.ENOENT)
+		}
+		if s.cfg.Plays != nil && strings.EqualFold(sharePath(path), PlaysPath) {
+			return errReply(t, -udpfs.EACCES)
 		}
 		var err error
 		switch t {
@@ -303,7 +362,14 @@ func (s *Server) handleOpen(p *peer, full []byte) reply {
 	}
 	path, _ := pathAt(full, 8)
 	isDir := full[1] != 0
-	flag := udpfs.OSFlags(le.Uint16(full[2:]))
+	flags := le.Uint16(full[2:])
+	if privatePath(path) {
+		return errReply(udpfs.MsgOpenReq, -udpfs.ENOENT)
+	}
+	if s.cfg.Plays != nil && strings.EqualFold(sharePath(path), PlaysPath) {
+		return s.openPlays(p, flags, isDir)
+	}
+	flag := udpfs.OSFlags(flags)
 
 	t := &s.handles
 	if !isDir {
@@ -317,7 +383,7 @@ func (s *Server) handleOpen(p *peer, full []byte) reply {
 		cur, _ := s.cfg.FS.(handleCurrency)
 		t.mu.Lock()
 		for h, e := range t.m {
-			if _, mine := e.owners[p]; !e.isDir && e.path == path && e.flag == flag && !mine &&
+			if _, mine := e.owners[p]; e.data == nil && !e.isDir && e.path == path && e.flag == flag && !mine &&
 				(cur == nil || cur.HandleIsCurrent(h, path)) {
 				e.refs++
 				e.owners[p] = struct{}{}
@@ -343,7 +409,7 @@ func (s *Server) handleOpen(p *peer, full []byte) reply {
 // closeHandle handles CLOSE: the handle is closed when its last open is.
 // A handle this server does not know is -EBADF (never passed to the FS,
 // which may have reused the slot for another file).
-func (s *Server) closeHandle(h int32) int32 {
+func (s *Server) closeHandle(p *peer, h int32) int32 {
 	if h == udpfs.BlockDeviceHandle {
 		return 0
 	}
@@ -353,6 +419,15 @@ func (s *Server) closeHandle(h int32) int32 {
 	if e == nil {
 		t.mu.Unlock()
 		return -udpfs.EBADF
+	}
+	if e.data != nil {
+		if _, owns := e.owners[p]; !owns {
+			t.mu.Unlock()
+			return -udpfs.EBADF
+		}
+		delete(t.m, h)
+		t.mu.Unlock()
+		return 0
 	}
 	e.refs--
 	if e.refs > 0 {
@@ -390,6 +465,10 @@ func (s *Server) releasePeer(p *peer) {
 	t.mu.Lock()
 	for h, e := range t.m {
 		if _, ok := e.owners[p]; !ok {
+			continue
+		}
+		if e.data != nil {
+			delete(t.m, h)
 			continue
 		}
 		delete(e.owners, p)
