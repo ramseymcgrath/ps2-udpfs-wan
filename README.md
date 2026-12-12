@@ -160,6 +160,12 @@ Network games save to memory card images in the share's `VMC/` folder.
   - Pick "Memory card" in a game's options to use the shared card instead,
     or to turn memory card emulation off for that game.
 - **Undoing a bad session:** run the server with `-vmc-history N` (`VMC_HISTORY`). It keeps the last N versions of each card in `.vmc-history/<card>/`, saved each time a game opens the card. To go back, copy a version over the card while the PS2 is off.
+- **Moving single saves:** `scripts/vmctool.py` (Python 3, no packages needed) works on one save at a time.
+  - `list <card>` shows the saves on a card with their size and date.
+  - `export <card> <save> [out.psu]` writes one save as a `.psu` file (the uLaunchELF format).
+  - `import <card> <file.psu>` adds a save to a card.
+  - `merge <from card> <to card> [save ...]` copies saves between cards, for example from a game's card back into the shared card.
+  - `import` and `merge` refuse when the card is full or the save is already there, unless you pass `--replace`. They write a new image and rename it over the card, so a failed run leaves the card as it was. They also refuse a card that has a newer copy in `.vmc-history` (the card is probably in use), unless you pass `--force`.
 
 ## Cheats
 
