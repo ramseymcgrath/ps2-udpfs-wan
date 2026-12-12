@@ -85,3 +85,6 @@ $RECYCLE.BIN/
 *.lnk
 
 # End of https://www.toptal.com/developers/gitignore/api/macos,windows,linux
+
+/tests/test_nhddl
+/tests/test_nhddl.dSYM/

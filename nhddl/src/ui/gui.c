@@ -6,6 +6,7 @@
 #include "neutrino.h"
 #include "options.h"
 #include "ui/args.h"
+#include "ui/copy.h"
 #include "ui/graphics.h"
 #include "ui/pad.h"
 #include "ui/ui.h"
@@ -82,6 +83,12 @@ static char netServer[64];
 static char netPS2Address[16];
 // Round trip and read speed to the UDPFS server, refreshed by updateNetSpeed
 static char netSpeed[32];
+static int serverConnected;
+static const char offlineNote[] = "Server can't be reached";
+
+static int offline(Target *target) {
+  return target->device->mode == MODE_UDPFS && !serverConnected;
+}
 
 // Reads udpfs_ioman's counters. Speed is bytes over the time spent reading
 // them, so idle time doesn't count. It holds the last value until at least
@@ -91,10 +98,17 @@ static void updateNetSpeed() {
   static int haveLast;
   static char speed[16];
   udpfsLinkStats now;
-  if (!netServer[0] || udpfsGetLinkStats(&now)) {
+  static uint64_t nextCheck;
+  uint64_t ticks = GetTimerSystemTime();
+  if (ticks < nextCheck)
+    return;
+  nextCheck = ticks + kBUSCLK / 2;
+  if (!(LAUNCHER_OPTIONS.mode & MODE_UDPFS) || udpfsGetLinkStats(&now)) {
+    serverConnected = 0;
     netSpeed[0] = '\0';
     return;
   }
+  serverConnected = now.connected;
   if (haveLast) {
     uint32_t bytes = now.rd_bytes - last.rd_bytes, us = now.rd_us - last.rd_us;
     if (bytes < 32 * 1024 || !us)
@@ -114,6 +128,14 @@ show:
     snprintf(netSpeed, sizeof(netSpeed), "%lu ms  %s", (unsigned long)now.srtt_ms, speed);
   else
     snprintf(netSpeed, sizeof(netSpeed), "%lu ms", (unsigned long)now.srtt_ms);
+}
+
+static int canLaunch(Target *target) {
+  updateNetSpeed();
+  if (!offline(target))
+    return 1;
+  copyPrompt(target, offlineNote, 0);
+  return 0;
 }
 
 static void initNetStatus() {
@@ -353,7 +375,7 @@ static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *ti
         res = readCoverPNG(&e->tex, deviceModeMap[i].mountpoint, titleID);
   }
   if ((res != 0) && (device->mode == MODE_UDPFS)) {
-    if (!allowNet)
+    if (!allowNet || !serverConnected)
       return NULL; // e was freed above and stays a free slot
     u64 start = GetTimerSystemTime();
     res = readCoverPNG(&e->tex, device->mountpoint, titleID);
@@ -454,10 +476,9 @@ int uiLoop(TargetList *titles) {
   free(lastTitle);
 
   // Load cover art
-  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
   initNetStatus();
   updateNetSpeed();
-  int netFrame = 0;
+  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
 
   // Main UI loop
   int frameCount = 0;
@@ -468,10 +489,7 @@ int uiLoop(TargetList *titles) {
     gsKit_TexManager_nextFrame(gsGlobal);
 
     // Network numbers twice a second: a devctl, no network traffic
-    if (++netFrame >= 30) {
-      netFrame = 0;
-      updateNetSpeed();
-    }
+    updateNetSpeed();
 
     // Reload target if index has changed. The old cover is dropped right
     // away and the new one loads after the selection settles
@@ -492,7 +510,7 @@ int uiLoop(TargetList *titles) {
     }
     if (coverSettle && !--coverSettle) {
       int res = loadCoverArt(curTarget->device, curTarget->id, !coverNetSlow() || coverNetWait);
-      if (res == -2) {
+      if (res == -2 && serverConnected) {
         // Server is slow and the cover isn't on the HDD: wait out a scroll step
         coverSettle = COVER_NET_WAIT_FRAMES;
         coverNetWait = 1;
@@ -541,6 +559,8 @@ int uiLoop(TargetList *titles) {
     prevInput = input;
 
     if (input & (PAD_CROSS | PAD_CIRCLE)) {
+      if (!canLaunch(curTarget))
+        continue;
       // Copy target, free title list and launch
       Target *target = copyTarget(curTarget);
       freeTargetList(titles);
@@ -630,8 +650,8 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   if (netServer[0]) {
     int ledY = headerY + (getFontLineHeight() - 8) / 2;
     int glow = pulse(120, 0x50);
-    // Amber while server cover reads are slow
-    int red = coverNetSlow() ? 0xD0 : 0x30;
+    // Amber when disconnected or cover reads are slow
+    int red = (!serverConnected || coverNetSlow()) ? 0xD0 : 0x30;
     drawRect(baseX - 3, ledY - 3, baseX + 11, ledY + 11, 0, GS_SETREG_RGBA(red, 0xD0, 0x60 - red / 4, 0x08 + glow / 4));
     drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, GS_SETREG_RGBA(red, 0xA0 + glow, 0x60 - red / 4, 0x80));
     drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
@@ -685,16 +705,27 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
       // Draw title ID and device type under the cover art
       int infoY = drawTextWindow(coverArtX1, coverArtY2 + 8, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, curTitle->id);
       infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextAccentColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
-      if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
+      if (offline(curTitle))
+        drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, "Server can't\nbe reached");
+      else if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
         snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
         infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
       }
-      if ((curTitle->device->mode == MODE_UDPFS) && netSpeed[0])
+      if ((curTitle->device->mode == MODE_UDPFS) && serverConnected && netSpeed[0])
         drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
     }
 
     // Draw title name
-    titleY = drawText(baseX, titleY, 0, coverArtX1 - 24, 0, ((selectedTitleIdx == curTitle->idx) ? TextBrightColor : TitleColor), curTitle->name);
+    int right = coverArtX1 - 24;
+    if (curTitle->remoteDevice) {
+      const char *tag = "[on this PS2]";
+      drawTextWindow(baseX, titleY, right, 0, 0, TextAccentColor, ALIGN_RIGHT, tag);
+      right -= getLineWidth(tag) + 12;
+    }
+    uint64_t color = selectedTitleIdx == curTitle->idx ? TextBrightColor : TitleColor;
+    if (offline(curTitle))
+      color = GS_SETREG_RGBA(0x44, 0x44, 0x44, 0x80);
+    titleY = drawText(baseX, titleY, 0, right, 0, color, curTitle->name);
 
   next:
     curTitle = curTitle->next;
@@ -750,6 +781,42 @@ void drawTitleOptionsFooter(int baseX) {
                  gsGlobal->Height, 0, FontMainColor, ALIGN_TOP | ALIGN_LEFT, ICON_R1);
 }
 
+static void drawCopyScreen(Target *target, const char *message, const char *footer) {
+  int lh = getFontLineHeight();
+  drawBackground();
+  drawOptionsBands();
+  snprintf(lineBuffer, sizeof(lineBuffer), "%s\n%s", target->name, target->id);
+  drawTextWindow(30, headerHeight - lh, gsGlobal->Width - 30, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+  drawTextWindow(30, gsGlobal->Height / 2 - 2 * lh, gsGlobal->Width - 30, 0, 0, TextBrightColor, ALIGN_HCENTER, message);
+  drawTextWindow(30, gsGlobal->Height - footerHeight, gsGlobal->Width - 30, gsGlobal->Height, 0, HeaderTextColor, ALIGN_CENTER, footer);
+}
+
+static void showCopyScreen(void) {
+  gsKit_queue_exec(gsGlobal);
+  gsKit_finish();
+  gsKit_sync_flip(gsGlobal);
+}
+
+int copyProgress(Target *target, const char *phase, uint64_t done, uint64_t total, const char *rate) {
+  drawCopyScreen(target, phase, "Triangle to stop");
+  if (total) {
+    int y = gsGlobal->Height / 2;
+    int width = gsGlobal->Width - 120;
+    drawRect(60, y, 60 + width, y + 10, 0, AccentDimColor);
+    drawRect(60, y, 60 + width * done / total, y + 10, 0, AccentColor);
+    snprintf(lineBuffer, sizeof(lineBuffer), "%u%%   %s", (unsigned)(done * 100 / total), rate);
+    drawTextWindow(30, y + getFontLineHeight(), gsGlobal->Width - 30, 0, 0, TextAccentColor, ALIGN_HCENTER, lineBuffer);
+  }
+  showCopyScreen();
+  return pollInput() & PAD_TRIANGLE;
+}
+
+int copyPrompt(Target *target, const char *message, int confirm) {
+  drawCopyScreen(target, message, confirm ? "Cross to delete     Triangle to cancel" : "Cross or Triangle to go back");
+  showCopyScreen();
+  return !(waitForInput(PAD_CROSS | PAD_TRIANGLE) & PAD_TRIANGLE);
+}
+
 // Draws well-known Neutrino arguments
 // Returns -1 if error occurs
 int uiTitleOptionsLoop(Target *target) {
@@ -759,6 +826,12 @@ int uiTitleOptionsLoop(Target *target) {
   ArgumentList *titleArguments = loadLaunchArgumentLists(target);
   int input = 0;
   int activeArgumentIdx = 0;
+  struct DeviceMapEntry *drive = target->device->mode == MODE_UDPFS ? firstLocalDrive() : NULL;
+  const char *action = target->remoteDevice ? "Delete from this PS2" : drive ? "Copy to this PS2" : NULL;
+  int itemCount = uiArgumentsTotal + (action != NULL);
+  int split = 0;
+  while (split < uiArgumentsTotal && strcmp(uiArguments[split].arg, "gsm"))
+    split++;
 
   // Parse arguments
   for (int i = 0; i < (uiArgumentsTotal); i++)
@@ -775,9 +848,19 @@ int uiTitleOptionsLoop(Target *target) {
     drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
 
     int startY = headerHeight + 1.5 * getFontLineHeight();
-    for (i = 0; i < uiArgumentsTotal; i++) {
+    // Split before the video modes so the action fits above the footer on NTSC.
+    int secondPage = action && activeArgumentIdx >= split;
+    int first = secondPage ? split : 0;
+    int end = action && !secondPage ? split : uiArgumentsTotal;
+    for (i = first; i < end; i++) {
       startY = getFontLineHeight() / 2 +
                uiArguments[i].draw(&uiArguments[i], (i == activeArgumentIdx) ? 1 : 0, baseX, startY, 0, gsGlobal->Width - baseX, 0);
+    }
+
+    if (action) {
+      int selected = activeArgumentIdx == uiArgumentsTotal;
+      drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, 0, 0, selected ? ColorSelected : FontMainColor,
+               secondPage ? action : "More options below");
     }
 
     // Draw footer
@@ -799,6 +882,8 @@ int uiTitleOptionsLoop(Target *target) {
       for (i = 0; i < uiArgumentsTotal; i++)
         uiArguments[i].parse(&uiArguments[i], titleArguments);
     } else if (input & PAD_SQUARE) {
+      if (!canLaunch(target))
+        continue;
       // Launch title without saving arguments
       uiLaunchTitle(target, titleArguments);
       res = -1; // If this was somehow reached, something went terribly wrong
@@ -809,13 +894,24 @@ int uiTitleOptionsLoop(Target *target) {
     } else if (input & PAD_TRIANGLE) {
       // Quit to title list
       goto exit;
+    } else if (activeArgumentIdx == uiArgumentsTotal) {
+      if (input & PAD_UP)
+        activeArgumentIdx--;
+      else if (input & PAD_DOWN)
+        activeArgumentIdx = 0;
+      else if (input & (PAD_CROSS | PAD_CIRCLE)) {
+        if (drive && !canLaunch(target))
+          continue;
+        if (drive ? copyGame(target, drive) : deleteGame(target))
+          goto exit;
+      }
     } else {
       switch (uiArguments[activeArgumentIdx].handleInput(&uiArguments[activeArgumentIdx], input)) {
       case ACTION_CHANGED:
         uiArguments[activeArgumentIdx].marshal(&uiArguments[activeArgumentIdx], titleArguments);
         break;
       case ACTION_NEXT_ARGUMENT:
-        if (activeArgumentIdx < uiArgumentsTotal - 1)
+        if (activeArgumentIdx + 1 < itemCount)
           activeArgumentIdx++;
         break;
       case ACTION_PREV_ARGUMENT:
@@ -901,6 +997,8 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
     if (input & (PAD_L1 | PAD_R1)) {
       return 0;
     } else if (input & PAD_SQUARE) {
+      if (!canLaunch(target))
+        continue;
       // Launch title without saving arguments
       uiLaunchTitle(target, titleArguments);
       return -1; // If this was somehow reached, something went terribly wrong
@@ -1037,6 +1135,8 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
         storeCheatSelection(&cheats, titleArguments);
       break;
     } else if (input & PAD_SQUARE) {
+      if (!canLaunch(target))
+        continue;
       // Launch title without saving arguments
       if (loaded) {
         storeCheatSelection(&cheats, titleArguments);
