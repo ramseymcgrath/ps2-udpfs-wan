@@ -1284,6 +1284,11 @@ int main(int argc, char *argv[])
         cheatptr[sys.cheats_count + 1] = 0;
         sys.eecore.CheatList = (int *)irxptr_end;
         irxptr_end = (uint8_t *)(cheatptr + sys.cheats_count + 2);
+        // The kernel clears user memory from irxptr_end in 16-byte blocks
+        // (sbvpp_patch_user_mem_clear). With an even number of code pairs
+        // the list ends 8 bytes into a block, and that block, holding the
+        // last pair, would be cleared
+        irxptr_end = (uint8_t *)(((uintptr_t)irxptr_end + 15) & ~(uintptr_t)15);
     }
 
     // Add simple checksum over the module data

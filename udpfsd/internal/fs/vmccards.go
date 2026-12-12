@@ -25,10 +25,15 @@ func WithVMCTemplate(name string) func(s *Backend) {
 // It copies to a temporary name and renames, so a client never sees half a
 // card. Returns whether the card now exists.
 func (s *Backend) createGameCard(hostPath string) bool {
-	if s.vmcTemplate == "" || !s.inVMC(hostPath) || !gameCardName.MatchString(filepath.Base(hostPath)) {
+	if !s.inVMC(hostPath) {
 		return false
 	}
 	rel := s.rel(hostPath)
+	if s.vmcTemplate == "" || !gameCardName.MatchString(filepath.Base(hostPath)) {
+		log.Printf("fs: vmc: %s doesn't exist (not made: %s)", rel,
+			map[bool]string{true: "no -vmc-template", false: "not a <title ID>_<slot>.bin name"}[s.vmcTemplate == ""])
+		return false
+	}
 	template := filepath.Join(filepath.Dir(rel), s.vmcTemplate)
 	data, err := s.readAll(template)
 	if err != nil {
