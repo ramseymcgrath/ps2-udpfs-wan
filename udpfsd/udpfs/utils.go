@@ -173,7 +173,7 @@ func PackDreadReply(result int32, name string, st StatInfo) []byte {
 		nameBytes = append(nameBytes, 0)
 	}
 	// Fixed part: msg_type(1) + reserved(1) + name_len(2) + result(4) + mode(4) + attr(4) + size(4) + hisize(4) + ctime(8) + atime(8) + mtime(8) = 48
-	b := make([]byte, 48)
+	b := make([]byte, DreadReplyLen)
 	b[0] = byte(MsgDreadReply)
 	b[1] = 0 // reserved
 	binary.LittleEndian.PutUint16(b[2:], uint16(nameLen))
@@ -189,6 +189,38 @@ func PackDreadReply(result int32, name string, st StatInfo) []byte {
 		b = append(b, nameBytes...)
 	}
 	return b
+}
+
+// PackDreadPage builds the fixed header for a paged DREAD_REPLY.
+func PackDreadPage(result int32, eof bool) []byte {
+	b := PackDreadReply(result, "", StatInfo{})
+	b[1] = DreadFPage
+	if eof {
+		b[1] |= DreadFEOF
+	}
+	return b
+}
+
+// DreadEntrySize includes the entry header, name terminator and padding.
+func DreadEntrySize(name string) int {
+	return DreadEntryLen + ((len(name) + 4) &^ 3)
+}
+
+// AppendDreadEntry appends one entry to the page data.
+func AppendDreadEntry(page []byte, name string, st StatInfo) []byte {
+	start := len(page)
+	page = append(page, make([]byte, DreadEntrySize(name))...)
+	b := page[start:]
+	binary.LittleEndian.PutUint16(b, uint16(len(name)))
+	binary.LittleEndian.PutUint32(b[4:], st.Mode)
+	binary.LittleEndian.PutUint32(b[8:], st.Attr)
+	binary.LittleEndian.PutUint32(b[12:], st.Size)
+	binary.LittleEndian.PutUint32(b[16:], st.Hisize)
+	copy(b[20:], st.Ctime[:])
+	copy(b[28:], st.Atime[:])
+	copy(b[36:], st.Mtime[:])
+	copy(b[DreadEntryLen:], name)
+	return page
 }
 
 // PackGetstatReply builds GETSTAT_REPLY payload
