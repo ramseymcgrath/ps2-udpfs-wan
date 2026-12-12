@@ -9,7 +9,7 @@ import (
 
 // rootFS runs the backend's file operations on names relative to the FS
 // root. By default it is an *os.Root, which refuses any path, including a
-// symlink, that leads outside the root; WithFollowSymlinks swaps in
+// symlink, that leads outside the root. WithFollowSymlinks swaps in
 // hostRoot, which follows symlinks wherever they point.
 type rootFS interface {
 	OpenFile(name string, flag int, perm os.FileMode) (*os.File, error)
@@ -42,7 +42,7 @@ func (r hostRoot) Rename(oldname, newname string) error {
 func (s *Backend) rel(hostPath string) string {
 	r, err := filepath.Rel(s.fsRoot, hostPath)
 	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(os.PathSeparator)) {
-		// resolvePath never returns such a path; make the operation fail.
+		// resolvePath never returns such a path, so make the operation fail.
 		return ".." + string(os.PathSeparator) + "invalid"
 	}
 	return r

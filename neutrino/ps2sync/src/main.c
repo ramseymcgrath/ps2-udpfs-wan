@@ -485,7 +485,7 @@ static char g_dev[8] = "mass0:"; /* the drive synced to */
 
 /* Sets the PS2 clock from the udpfs server's, when they differ by more than
  * a few seconds. The server reports its UTC time on the reserved path
- * /.udpfs-now; an older server doesn't, and the clock is left alone */
+ * /.udpfs-now. An older server doesn't, and the clock is left alone */
 static void sync_clock(void)
 {
     iox_stat_t st;
@@ -785,7 +785,7 @@ int main(int argc, char *argv[])
     if (res.run_id)
         logf_("Backups of replaced files: %s/%04d\n", bak_root, res.run_id);
     if (r == 0) {
-        /* Cover art: the index came in with the verified set; the PNGs go to
+        /* Cover art: the index came in with the verified set, and the PNGs go to
          * <drive>/ART where NHDDL looks first. A failure here is only a warning. */
         static char idx_path[64], art_dir[16];
         sync_result_t cres;

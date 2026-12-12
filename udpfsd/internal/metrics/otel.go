@@ -69,7 +69,7 @@ func (o *OTel) Histogram(name string, v float64, tags ...string) {
 	}
 }
 
-// attrs turns "key:value" tags into attributes; a tag without a colon is
+// attrs turns "key:value" tags into attributes. A tag without a colon is
 // key=true.
 func attrs(tags []string) []attribute.KeyValue {
 	out := make([]attribute.KeyValue, 0, len(tags))

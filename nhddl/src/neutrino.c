@@ -87,7 +87,7 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
   FILE *f = fopen(path, "w");
   if (!f)
     return;
-  // The kernel passes at most 256 bytes of arguments; more hangs the launch
+  // The kernel passes at most 256 bytes of arguments, and more hangs the launch
   int bytes = 0;
   for (int i = 0; i < argc; i++)
     bytes += strlen(argv[i]) + 1;

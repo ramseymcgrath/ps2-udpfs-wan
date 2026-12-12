@@ -84,7 +84,7 @@ static char netPS2Address[16];
 static char netSpeed[32];
 
 // Reads udpfs_ioman's counters. Speed is bytes over the time spent reading
-// them, so idle time doesn't count; it holds the last value until at least
+// them, so idle time doesn't count. It holds the last value until at least
 // 32 KB more has been read
 static void updateNetSpeed() {
   static udpfsLinkStats last;
@@ -129,8 +129,8 @@ static void initNetStatus() {
 
 //
 // Motion: drifting particles, a light sweep, the sliding selection bar
-// and the cover art easing in. Only the title list animates; it is
-// redrawn every frame anyway.
+// and the cover art easing in. Only the title list animates (it is
+// redrawn every frame anyway).
 //
 #define PARTICLE_COUNT 28
 static struct {
@@ -971,7 +971,7 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
       applyCheatSelection(&cheats, arg->value);
   }
 
-  // Only cheats with codes can be selected; headings and mastercodes can't
+  // Only cheats with codes can be selected, not headings or mastercodes
   int selected = -1;
   for (int i = 0; loaded && (i < cheats.total); i++)
     if (!cheats.cheats[i].isHeader && !cheats.cheats[i].isMaster) {
@@ -1077,7 +1077,7 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
         notice = "Too many codes";
       }
     } else if (step) {
-      // Move to the next selectable cheat, wrapping around; left and right
+      // Move to the next selectable cheat, wrapping around. Left and right
       // move ten at a time
       int moves = jump ? jump : 1;
       int i = selected;
