@@ -5,6 +5,7 @@
 #include "dprintf.h"
 #include "neutrino.h"
 #include "options.h"
+#include "plays.h"
 #include "ui/args.h"
 #include "ui/graphics.h"
 #include "ui/pad.h"
@@ -18,6 +19,7 @@
 #include <ps2sdkapi.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <timer.h>
 
@@ -32,7 +34,7 @@ int uiLoop(TargetList *titles);
 int uiTitleOptionsLoop(Target *title);
 int uiArgumentListLoop(Target *target, ArgumentList *titleArguments);
 int uiCheatListLoop(Target *target, ArgumentList *titleArguments);
-void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover);
+static void drawTitleList(TargetList *titles, Target *selected, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover, const char *order);
 void uiLaunchTitle(Target *target, ArgumentList *arguments);
 void drawGameID(const char *game_id);
 int createSplashThread();
@@ -67,7 +69,6 @@ static const char artPath[] = "/ART";
 static int coverArtX2;
 static int coverArtY2;
 static int coverArtX1;
-static int coverArtY1;
 
 static const int keepoutArea = 20;
 static const int headerHeight = 20 + keepoutArea;
@@ -283,7 +284,6 @@ int uiInit() {
   coverArtX2 = (gsGlobal->Width - keepoutArea - 10);
   coverArtY2 = (gsGlobal->Height / 2) + (COVER_ART_RES_H / 2);
   coverArtX1 = coverArtX2 - COVER_ART_RES_W;
-  coverArtY1 = coverArtY2 - COVER_ART_RES_H;
   coverTexture->Delayed = 1;
 
   return 0;
@@ -407,6 +407,30 @@ void closeUI() {
   gsKit_deinit_global(gsGlobal);
 }
 
+static int hasPlayData(const Target *target) {
+  return target->lastPlayed || target->playSeconds;
+}
+
+static int compareRecentTitles(const void *left, const void *right) {
+  const Target *a = *(Target *const *)left;
+  const Target *b = *(Target *const *)right;
+  if (hasPlayData(a) != hasPlayData(b))
+    return hasPlayData(b) - hasPlayData(a);
+  if (a->lastPlayed != b->lastPlayed)
+    return a->lastPlayed > b->lastPlayed ? -1 : 1;
+  return (int)a->idx - (int)b->idx;
+}
+
+static void applyTitleOrder(TargetList *titles, Target *const *order) {
+  titles->first = order[0];
+  titles->last = order[titles->total - 1];
+  for (int i = 0; i < titles->total; i++) {
+    order[i]->idx = i;
+    order[i]->prev = i > 0 ? order[i - 1] : NULL;
+    order[i]->next = i + 1 < titles->total ? order[i + 1] : NULL;
+  }
+}
+
 // Main UI loop. Displays the target list.
 int uiLoop(TargetList *titles) {
   // Reinitialize UI if video mode doesn't match
@@ -415,6 +439,7 @@ int uiLoop(TargetList *titles) {
   }
 
   int res = 0;
+  Target **titleOrder = NULL;
   if ((gsGlobal == NULL) && (res = uiInit())) {
     DPRINTF("ERROR: Failed to init UI: %d\n", res);
     goto exit;
@@ -429,6 +454,23 @@ int uiLoop(TargetList *titles) {
   int selectedTitleIdx = 0;
   int maxTitlesPerPage = (gsGlobal->Height - (headerHeight + footerHeight)) / getFontLineHeight();
   Target *curTarget = titles->first;
+
+  // Keep both orders so ties retain their place and Name restores the exact scan order.
+  int recent = 0;
+  for (Target *title = titles->first; title; title = title->next) {
+    if (hasPlayData(title)) {
+      titleOrder = malloc(2 * titles->total * sizeof(*titleOrder));
+      break;
+    }
+  }
+  if (titleOrder) {
+    int i = 0;
+    for (Target *title = titles->first; title; title = title->next)
+      titleOrder[i++] = title;
+    Target **recentOrder = titleOrder + titles->total;
+    memcpy(recentOrder, titleOrder, titles->total * sizeof(*titleOrder));
+    qsort(recentOrder, titles->total, sizeof(*recentOrder), compareRecentTitles);
+  }
 
   // Get last launched title and find it in the target list
   char *lastTitle = calloc(sizeof(char), PATH_MAX + 1);
@@ -511,10 +553,8 @@ int uiLoop(TargetList *titles) {
     }
 
     // Draw title list
-    if (!isCoverUninitialized)
-      drawTitleList(titles, selectedTitleIdx, maxTitlesPerPage, coverTexture);
-    else
-      drawTitleList(titles, selectedTitleIdx, maxTitlesPerPage, NULL);
+    const char *order = titleOrder ? (recent ? "Recent" : "Name") : NULL;
+    drawTitleList(titles, curTarget, maxTitlesPerPage, isCoverUninitialized ? NULL : coverTexture, order);
 
     gsKit_queue_exec(gsGlobal);
     gsKit_finish();
@@ -538,6 +578,7 @@ int uiLoop(TargetList *titles) {
       continue;
 
     frameCount = 0;
+    int selectPressed = (input & PAD_SELECT) && !(prevInput & PAD_SELECT);
     prevInput = input;
 
     if (input & (PAD_CROSS | PAD_CIRCLE)) {
@@ -546,7 +587,8 @@ int uiLoop(TargetList *titles) {
       freeTargetList(titles);
       uiLaunchTitle(target, NULL);
       // Something went wrong, main loop must exit immediately
-      return -1;
+      res = -1;
+      goto done;
     } else if (input & PAD_UP) {
       // Point to the previous title
       selectedTitleIdx = ((selectedTitleIdx - 1) + titles->total) % titles->total;
@@ -577,21 +619,28 @@ int uiLoop(TargetList *titles) {
       // Enter title options screen
       if ((res = uiTitleOptionsLoop(curTarget)) < 0) {
         // Something went wrong, main loop must exit immediately
-        return -1;
+        goto done;
       }
     } else if (input & PAD_START) {
       // Quit
       break;
+    } else if (titleOrder && selectPressed) {
+      recent = !recent;
+      applyTitleOrder(titles, titleOrder + (recent ? titles->total : 0));
+      selectedTitleIdx = curTarget->idx;
+      prefetched = 0;
     }
   }
 
 exit:
   closePad();
   closeUI();
+done:
+  free(titleOrder);
   return res;
 }
 
-void drawTitleListFooter(int baseX) {
+static void drawTitleListFooter(int baseX, int canSort) {
   int baseY = gsGlobal->Height - footerHeight;
   drawIconWindow(baseX, baseY, 0, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_CIRCLE);
   drawIconWindow(baseX + getIconWidth(ICON_CIRCLE), baseY, 0, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_CROSS);
@@ -601,15 +650,23 @@ void drawTitleListFooter(int baseX) {
   drawIconWindow(0, baseY, gsGlobal->Width - getLineWidth("Exit") - 5, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_START);
   drawTextWindow(5 + getIconWidth(ICON_START), baseY, gsGlobal->Width, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_CENTER, "Exit");
 
+  if (canSort) {
+    int iconWidth = getIconWidth(ICON_SELECT);
+    int sortX = gsGlobal->Width * 5 / 8 - (iconWidth + 5 + getLineWidth("Sort")) / 2;
+    drawIconWindow(sortX, baseY, gsGlobal->Width, gsGlobal->Height, 0, FontMainColor, ALIGN_VCENTER | ALIGN_LEFT, ICON_SELECT);
+    drawTextWindow(sortX + iconWidth + 5, baseY, gsGlobal->Width, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_VCENTER | ALIGN_LEFT, "Sort");
+  }
+
   drawIconWindow(gsGlobal->Width - baseX - 5 - getIconWidth(ICON_TRIANGLE) - getLineWidth("Title options"), baseY, gsGlobal->Width - baseX,
                  gsGlobal->Height, 0, FontMainColor, ALIGN_VCENTER | ALIGN_LEFT, ICON_TRIANGLE);
   drawTextWindow(0, baseY, gsGlobal->Width - baseX, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_VCENTER | ALIGN_RIGHT, "Title options");
 }
 
 // Draws title list
-void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover) {
+static void drawTitleList(TargetList *titles, Target *selected, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover, const char *order) {
   static float barY = -1;
   static int lastPage = -1, coverSlide;
+  int selectedTitleIdx = selected->idx;
   int curPage = selectedTitleIdx / maxTitlesPerPage;
   int lh = getFontLineHeight();
   animFrame++;
@@ -621,9 +678,18 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   int titleY = headerHeight;
   int baseX = keepoutArea + 10;
   int headerY = headerHeight - getFontLineHeight();
-  drawBands(headerHeight + 4, gsGlobal->Height - footerHeight + getFontLineHeight() / 2 + 2);
+  int footerTop = gsGlobal->Height - footerHeight + lh / 2 + 2;
+  drawBands(headerHeight + 4, footerTop);
   drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, TextBrightColor, ALIGN_HCENTER, "Title List");
-  snprintf(lineBuffer, 255, "Page %d/%d   %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
+  int pageCount = DIV_ROUND(titles->total, maxTitlesPerPage);
+  if (order) {
+    snprintf(lineBuffer, sizeof(lineBuffer), "%s  Page %d/%d   %d/%d", order, curPage + 1, pageCount, selectedTitleIdx + 1, titles->total);
+    int pageX = (gsGlobal->Width + getLineWidth("Title List")) / 2 + 12;
+    if (getLineWidth(lineBuffer) > gsGlobal->Width - baseX - pageX)
+      snprintf(lineBuffer, sizeof(lineBuffer), "%s  Page %d/%d", order, curPage + 1, pageCount);
+  } else {
+    snprintf(lineBuffer, sizeof(lineBuffer), "Page %d/%d   %d/%d", curPage + 1, pageCount, selectedTitleIdx + 1, titles->total);
+  }
   drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
 
   // UDPFS status: a status light and the server the titles come from
@@ -637,7 +703,7 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
   }
 
-  drawTitleListFooter(baseX);
+  drawTitleListFooter(baseX, order != NULL);
 
   // Draw title list
   Target *curTitle = titles->first;
@@ -669,6 +735,12 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     coverSlide = coverSlide * 3 / 4;
   coverFresh = 0;
   int cx1 = coverArtX1 + coverSlide, cx2 = coverArtX2 + coverSlide;
+  int cy2 = coverArtY2;
+  // Reserve room for six lines under the cover when play history is available.
+  int maxCoverBottom = footerTop - 2 - 8 - 6 * lh;
+  if ((order || hasPlayData(selected)) && cy2 > maxCoverBottom)
+    cy2 = maxCoverBottom;
+  int cy1 = cy2 - COVER_ART_RES_H;
 
   while (curTitle != NULL) {
     // Do not display titles before the current page
@@ -683,14 +755,25 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Draw title ID for selected title
     if (selectedTitleIdx == curTitle->idx) {
       // Draw title ID and device type under the cover art
-      int infoY = drawTextWindow(coverArtX1, coverArtY2 + 8, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, curTitle->id);
+      int infoY = drawTextWindow(coverArtX1, cy2 + 8, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, curTitle->id);
       infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextAccentColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
       if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
         snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
         infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
       }
       if ((curTitle->device->mode == MODE_UDPFS) && netSpeed[0])
-        drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
+        infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
+      if (hasPlayData(curTitle)) {
+        char time[PLAY_TIME_LEN], date[PLAY_DATE_LEN];
+        formatPlayTime(time, curTitle->playSeconds);
+        snprintf(lineBuffer, sizeof(lineBuffer), "Played %s", time);
+        infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+        if (curTitle->lastPlayed) {
+          formatPlayDate(date, curTitle->lastPlayed);
+          snprintf(lineBuffer, sizeof(lineBuffer), "Last %s", date);
+          drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+        }
+      }
     }
 
     // Draw title name
@@ -701,8 +784,8 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   }
 
   // Draw cover art shadow and frame
-  drawRect(cx1 + 4, coverArtY1 + 6, cx2 + 8, coverArtY2 + 10, 1, ShadowColor);
-  drawRect(cx1 - 2, coverArtY1 - 2, cx2 + 2, coverArtY2 + 2, 1, AccentDimColor);
+  drawRect(cx1 + 4, cy1 + 6, cx2 + 8, cy2 + 10, 1, ShadowColor);
+  drawRect(cx1 - 2, cy1 - 2, cx2 + 2, cy2 + 2, 1, AccentDimColor);
 
   // Draw cover art if it exists
   if (selectedTitleCover != NULL) {
@@ -710,14 +793,14 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Some PNGs require inverted alpha channel value to display properly
     // Since cover art has nothing to blend, we can bypass the issue altogether
     gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
-    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, cx1, coverArtY1, 0.0f, 0.0f, cx2, coverArtY2, selectedTitleCover->Width,
+    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, cx1, cy1, 0.0f, 0.0f, cx2, cy2, selectedTitleCover->Width,
                               selectedTitleCover->Height, 2, FontMainColor);
     gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
   } else {
-    gsKit_prim_sprite(gsGlobal, cx1, coverArtY1, cx2, coverArtY2, 1, BGColor);
+    gsKit_prim_sprite(gsGlobal, cx1, cy1, cx2, cy2, 1, BGColor);
     // Leave the frame empty while scrolling rather than flash "No cover art"
     if (!coverPending)
-      drawTextWindow(cx1, coverArtY1, cx2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
+      drawTextWindow(cx1, cy1, cx2, cy2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
   }
 }
 
@@ -764,19 +847,35 @@ int uiTitleOptionsLoop(Target *target) {
   for (int i = 0; i < (uiArgumentsTotal); i++)
     uiArguments[i].parse(&uiArguments[i], titleArguments);
 
+  char titleInfo[64] = "";
+  if (hasPlayData(target)) {
+    char time[PLAY_TIME_LEN], date[PLAY_DATE_LEN];
+    formatPlayTime(time, target->playSeconds);
+    if (target->lastPlayed) {
+      formatPlayDate(date, target->lastPlayed);
+      snprintf(titleInfo, sizeof(titleInfo), "%s   Played %s   Last %s", target->id, time, date);
+    } else {
+      snprintf(titleInfo, sizeof(titleInfo), "%s   Played %s", target->id, time);
+    }
+  }
+
   int baseX = keepoutArea + 10;
+  int lh = getFontLineHeight();
   int i = 0;
   while (1) {
     drawBackground();
     drawOptionsBands();
 
     // Draw header
-    snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
-    drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+    if (titleInfo[0])
+      snprintf(lineBuffer, sizeof(lineBuffer), "%.*s\n%s", (int)(sizeof(lineBuffer) - strlen(titleInfo) - 2), target->name, titleInfo);
+    else
+      snprintf(lineBuffer, sizeof(lineBuffer), "%s\n%s", target->name, target->id);
+    int headerBottom = drawTextWindow(baseX, headerHeight - lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
 
-    int startY = headerHeight + 1.5 * getFontLineHeight();
+    int startY = (titleInfo[0] ? headerBottom : headerHeight + lh) + lh / 2;
     for (i = 0; i < uiArgumentsTotal; i++) {
-      startY = getFontLineHeight() / 2 +
+      startY = lh / 2 +
                uiArguments[i].draw(&uiArguments[i], (i == activeArgumentIdx) ? 1 : 0, baseX, startY, 0, gsGlobal->Width - baseX, 0);
     }
 

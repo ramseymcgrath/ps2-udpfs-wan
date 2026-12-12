@@ -133,6 +133,11 @@ need no changes. This needs the ps2-netplay Neutrino loader and UDPFS modules, a
 Make sure to set the IP address (or `ip=dhcp`) in Neutrino config files (as of Neutrino 1.8.0, `config/bsd-udpfs.toml`).  
 Consult Neutrino documentation for more details.
 
+If your UDPFS server serves `nhddl/plays.txt`, press Select in the title list to switch between Name and Recent order.
+Recent puts the most recently played titles first and keeps titles without play history in alphabetical order.
+A title's total play time and last played date in UTC appear under its cover art and in its title options.
+If the summary is unavailable, the title list and title options work as before.
+
 Recommended UDPFS server implementations:
 - [udpfsd](https://github.com/pcm720/udpfsd) by pcm720
   - More optimized for unattended server and router installations
