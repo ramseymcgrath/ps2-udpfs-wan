@@ -5,6 +5,7 @@
 #ifndef UDPFS_V2_NETARGS_H
 #define UDPFS_V2_NETARGS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define NA_KEY_LEN 16
@@ -27,5 +28,10 @@ int na_parse_key(const char *s, uint8_t key[NA_KEY_LEN]);
 
 /* If a starts with key ("server="), point *val past it and return 1. */
 int na_arg_is(const char *a, const char *key, const char **val);
+
+/* Find the next nonempty entry after trimming spaces and tabs. Advances
+ * *list and returns the full entry length, or 0 at the end. When cap is
+ * nonzero, out gets a NUL-terminated copy that may be truncated. */
+size_t na_next_server(const char **list, char *out, size_t cap);
 
 #endif

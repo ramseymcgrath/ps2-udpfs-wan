@@ -2,10 +2,11 @@
 #   make test   builds and runs all tests, plain and with ASan/UBSan
 #   make plain  plain build only;  make asan  sanitizer build only
 SRC     := ../../src/v2
+COMMON  := ../../../../common/include
 CC      ?= cc
-CFLAGS  := -Wall -Wextra -Werror -std=c99 -O2 -g -I$(SRC)
+CFLAGS  := -Wall -Wextra -Werror -std=c99 -O2 -g -I$(SRC) -I$(COMMON)
 ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-TESTS   := test_wire test_rxmap test_rto test_ra test_conn test_rapath test_stats test_auth test_rxcopy test_core
+TESTS   := test_wire test_rxmap test_rto test_ra test_conn test_rapath test_stats test_auth test_rxcopy test_core test_servers
 OUT     := build
 
 test_wire_SRCS  := test_wire.c $(SRC)/wire2.c
@@ -17,6 +18,7 @@ test_auth_SRCS  := test_auth.c $(SRC)/conn.c $(SRC)/wire2.c $(SRC)/rxmap.c $(SRC
 test_rapath_SRCS := test_rapath.c $(SRC)/rapath.c $(SRC)/ra.c
 test_stats_SRCS := test_stats.c $(SRC)/stats.c
 test_rxcopy_SRCS := test_rxcopy.c
+test_servers_SRCS := test_servers.c $(SRC)/servers.c $(SRC)/netargs.c
 test_core_SRCS := test_core.c $(SRC)/../udpfs_core.c $(SRC)/netargs.c
 test_core_HDRS := $(wildcard stubs/*.h $(SRC)/../*.h)
 
@@ -24,6 +26,8 @@ $(OUT)/plain/test_core $(OUT)/asan/test_core: CFLAGS += -DFEATURE_UDPFS_IOMAN -I
 
 .PHONY: test plain asan clean
 test: plain asan
+
+$(OUT)/plain/test_servers $(OUT)/asan/test_servers: $(COMMON)/ministack_netcfg.h
 
 plain: $(TESTS:%=$(OUT)/plain/%)
 	@rc=0; for t in $^; do echo "== $$t"; ./$$t || rc=1; done; exit $$rc
