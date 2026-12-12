@@ -19,7 +19,7 @@ typedef struct
     uint32_t up_s;        /* up: seconds since the session came up */
     uint32_t rd;          /* rd: demand reads */
     uint32_t rd_kb;       /* rdkb: KiB read by demand reads */
-    uint32_t hit;         /* hit: demand reads served from the ring */
+    uint32_t hit;         /* hit: demand reads served immediately from the ring */
     uint32_t miss;        /* miss: demand reads sent to the server */
     uint32_t pf;          /* pf: prefetch requests issued */
     uint32_t retx;        /* retx: retransmitted packets */
@@ -38,6 +38,11 @@ typedef struct
     uint32_t rxovr;       /* rxovr: adapter RX overruns (BD overrun + EMAC3 overrun + no free descriptor) */
     uint32_t rxerr;       /* rxerr: received frames dropped for an error bit */
     uint32_t rxq;         /* rxq: most frames ever queued in the adapter's RX FIFO */
+    uint32_t whit;        /* whit: full ring hits after a fill wait */
+    uint32_t rthru;       /* rthru: demand read-throughs served */
+    uint32_t phit;        /* phit: partial ring hits */
+    uint32_t stall;       /* stall: demand reads that waited for a fill */
+    uint32_t stallfill;   /* stallfill: longest total fill wait in ms since the last line */
 } nstat_t;
 
 /*
