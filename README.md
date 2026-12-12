@@ -28,6 +28,8 @@ What is new compared with the stock udpfs:
 - **Per-game memory cards with history**: each network game gets its own
   card on the server, made from your shared card, and the server can keep
   the last versions of each card.
+- **Recently played and play time**: the v2 server tracks play time per
+  console and serves its recent games through `nhddl/plays.txt`.
 - **Cheats**: NHDDL lists a game's codes from `CHEATS/<game ID>.cht` and
   Neutrino applies the ones you pick. Widescreen codes are on by default.
 

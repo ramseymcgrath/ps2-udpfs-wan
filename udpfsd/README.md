@@ -22,6 +22,31 @@ The Go port keeps the same protocol and feature set. Compared to the original, i
 - More handles (64 vs 32) and automatic cleanup of idle peers and opened files.
 - Single binary and environment-variable configuration for containers and embedded devices.
 
+### Recently played and play time
+
+When serving a folder over v2, the server starts a play when the in-game
+module reads sectors from an ISO image. Loader reads do not count. The
+server identifies a console by the MAC address in its signed HELLO, or by
+its IP address for an unsigned HELLO. A play ends when the console starts
+another game, goes more than 15 minutes without an in-game image read, or
+the server shuts down. Play time runs from the first read to the last read,
+rounded down to whole seconds. A single read still counts as a play.
+
+The server appends completed plays to `.udpfsd/plays.jsonl` under the share
+root. Each line contains `console`, `path` relative to the share root,
+`start` in Unix seconds, and `seconds` played. It also contains `game_id`
+when the image file name contains a game ID. The server reads the log and
+computes totals at startup. The `.udpfsd` directory is hidden from v2 clients.
+
+A console can open the read-only file `nhddl/plays.txt` to get a snapshot of
+its own totals, including its current play through the latest read. The
+file has one line per game, most recently played first. Each line is
+`<game ID or -> <last played Unix seconds> <total seconds> <path>`, with
+ties sorted by path. The path is relative to the share root and may
+contain spaces.
+
+Use `-plays=false` or `PLAYS=false` to turn off recording and the summary file.
+
 ## Usage
 
 ### Prerequisites
@@ -95,6 +120,7 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `WRITABLE` | `-writable` | Folders (comma-separated, relative to `-fsroot`) that clients may write to, e.g. `VMC,nhddl`. Everything else is then read-only. Unset: the whole root is writable |
 | `VMC_HISTORY` | `-vmc-history` | Versions of each memory card in `VMC/` to keep in `.vmc-history/<card>/` under the FS root. The server copies a card there before a client opens it for writing, unless it hasn't changed since the last copy. To undo a bad session, copy a version back over the card. 0 (default) turns it off |
 | `VMC_TEMPLATE` | `-vmc-template` | Card in `VMC/` to copy when a client opens a missing per-game card (`VMC/<title ID>_<slot>.bin`), e.g. `shared.bin`. NHDDL gives each network game its own card this way. Empty (default) turns it off |
+| `PLAYS` | `-plays` | Record recent games and play time per console when serving a folder over v2. Default true |
 | `MAX_DEVICES` | `-max-devices` | v2 with a shared (`*`) key: the key works for the first N consoles that connect with it, and is refused from any other afterwards (default: 0 = no limit) |
 | `DEVICES_FILE` | `-devices-file` | v2 with `-max-devices`: file the server keeps those consoles in, one MAC per line. Delete a line to forget one |
 | `AUTH_FAIL_LIMIT` | `-auth-fail-limit` | v2 with `-keys`: refused connection attempts from one IP address within a minute before it is ignored (default: 10, negative = never). An address with a live session is never ignored |
