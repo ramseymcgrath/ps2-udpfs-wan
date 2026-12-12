@@ -14,6 +14,9 @@ typedef struct Target {
   char *name;             // Target name (extracted from file name)
   char *id;               // Title ID
   struct DeviceMapEntry *device; // Device entry
+  char *remotePath;             // Server image when the local copy is selected
+  // Points to the server for a merged title and is NULL otherwise.
+  struct DeviceMapEntry *remoteDevice;
 
   struct Target *prev; // Previous target in the list
   struct Target *next; // Next target in the list
