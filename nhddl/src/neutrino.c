@@ -86,7 +86,11 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
   FILE *f = fopen(path, "w");
   if (!f)
     return;
-  fprintf(f, "%s (%s)\n", target->name, target->id);
+  // The kernel passes at most 256 bytes of arguments; more hangs the launch
+  int bytes = 0;
+  for (int i = 0; i < argc; i++)
+    bytes += strlen(argv[i]) + 1;
+  fprintf(f, "%s (%s), %d of 256 argument bytes\n", target->name, target->id, bytes);
   for (int i = 0; i < argc; i++)
     fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
   fclose(f);
@@ -163,7 +167,7 @@ void launchTitle(Target *target, ArgumentList *arguments) {
       appendArgument(arguments, newArgument("key", LAUNCHER_OPTIONS.udpfsKey));
   }
 
-  // Turn the chosen cheats into a Neutrino config (adds -cfg)
+  // Write the launch config: cheats and the long path arguments (adds -cfg)
   prepareCheatArguments(target, arguments, NEUTRINO_ELF_PATH);
 
   // Assemble argv
