@@ -613,38 +613,71 @@ static void test_ra_window_refill(void)
     CHECK_EQ(ra_probe(&ra, 1, 48, 1, NULL), RA_MISS);
 }
 
-static void test_ra_window_widen_reset(void)
+static void test_ra_set_win_start(void)
+{
+    ra_stream_t *st = &ra.stream[0];
+
+    setup();
+    CHECK_EQ(ra.win_start, RA_WIN_START);
+    sync_read(1, 0, 8);
+    sync_read(1, 8, 8);
+    sync_read(1, 16, 8);
+    CHECK_EQ(st->win_read, 8);
+    ra_set_win_start(&ra, 4);
+    CHECK_EQ(st->win, 4);
+    CHECK_EQ(st->win_read, 0);
+    sync_read(1, 24, 8);
+    ra_set_win_start(&ra, 0);
+    CHECK_EQ(ra.win_start, RA_WIN_START);
+    CHECK_EQ(st->win, 4);
+    CHECK_EQ(st->win_read, 8);
+    ra_set_win_start(&ra, 100);
+    CHECK_EQ(ra.win_start, ra.nslots - 1);
+    CHECK_EQ(st->win, 7);
+
+    CHECK_EQ(ra_init(&ra, ring, 32768, 32768), 0);
+    ra_set_win_start(&ra, 4);
+    CHECK_EQ(ra.win_start, 1);
+    CHECK_EQ(ra_init(&ra, NULL, 0, 32768), -1);
+    ra_set_win_start(&ra, 4);
+    CHECK_EQ(ra.win_start, 0);
+}
+
+static void window_widen_reset(uint32_t start)
 {
     ra_req_t req[8];
     uint32_t i;
     ra_stream_t *st = &ra.stream[0];
 
     setup();
-    for (i = 0; i < 5; i++)
+    ra_set_win_start(&ra, start);
+    for (i = 0; i < 2 + start * 2; i++) {
         sync_read(1, i * 8, 8);
-    CHECK_EQ(st->win, RA_WIN_START);
-    sync_read(1, 40, 8); /* 32 sequential sectors since the window started */
-    CHECK_EQ(st->win, 4);
-    CHECK_EQ(ra_probe(&ra, 1, 48, 64, NULL), RA_HIT);
-    for (i = 6; i < 14; i++)
+        if (i < 1 + start * 2)
+            CHECK_EQ(st->win, start);
+    }
+    CHECK_EQ(st->win, start == 2 ? 4 : 7);
+    CHECK_EQ(ra_probe(&ra, 1, i * 8, 64, NULL), RA_HIT);
+    for (; i < 14; i++)
         sync_read(1, i * 8, 8);
     CHECK_EQ(st->win, 7);
 
     /* An active peer caps both effective windows at three slots. */
     for (i = 0; i < 6; i++)
         sync_read(2, i * 8, 8);
-    CHECK_EQ(ra.stream[1].win, 3);
+    CHECK_EQ(ra.stream[1].win, start == 2 ? 3 : start);
     CHECK_EQ(ra_probe(&ra, 2, 48, 48, NULL), RA_HIT);
     CHECK_EQ(ra_probe(&ra, 2, 96, 1, NULL), RA_MISS);
 
     ra.clock += RA_STREAM_IDLE(ra.nslots) + 1;
     CHECK_EQ(ra_refill(&ra, req, 8), 0);
     sync_read(1, 112, 8);
-    CHECK_EQ(st->win, RA_WIN_START);
+    CHECK_EQ(st->win, start);
     CHECK_EQ(st->win_read, 0);
 
     /* A replacement also starts over. */
     setup();
+    ra_set_win_start(&ra, start);
     for (i = 0; i < 14; i++)
         sync_read(1, i * 8, 8);
     CHECK_EQ(st->win, 7);
@@ -652,7 +685,13 @@ static void test_ra_window_widen_reset(void)
         sync_read(2, 100 + i * 16, 1);
     CHECK_EQ(st->fid, 2);
     CHECK_EQ(st->run, 1);
-    CHECK_EQ(st->win, RA_WIN_START);
+    CHECK_EQ(st->win, start);
+}
+
+static void test_ra_window_widen_reset(void)
+{
+    window_widen_reset(RA_WIN_START);
+    window_widen_reset(4);
 }
 
 /* Fix round 1: refill tops up only the most recently read stream. */
@@ -693,6 +732,7 @@ int main(void)
     RUN(test_ra_claim);
     RUN(test_ra_classify_partial);
     RUN(test_ra_window_refill);
+    RUN(test_ra_set_win_start);
     RUN(test_ra_window_widen_reset);
     RUN(test_ra_refill_newest);
     return DONE("test_ra");
