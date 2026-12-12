@@ -9,7 +9,7 @@
 #define MAXREQ 64
 
 static uint8_t disk[FSECT512 * 512u];
-static uint32_t fake_now;
+static uint32_t fake_now, fake_srtt_us;
 static int blackhole;          /* wait never completes; time runs */
 static uint32_t armed_lo[RA_MAX_SLOTS], armed_len[RA_MAX_SLOTS];
 static int narmed;
@@ -208,6 +208,12 @@ static void f_nop(void *ctx)
     (void)ctx;
 }
 
+static uint32_t f_srtt(void *ctx)
+{
+    (void)ctx;
+    return fake_srtt_us;
+}
+
 static uint32_t f_now(void *ctx)
 {
     (void)ctx;
@@ -295,11 +301,12 @@ static const rp_ops_t OPS = {.post = f_post,
                              .unlock = f_nop,
                              .kick = f_kick,
                              .idle = f_nop,
+                             .srtt_us = f_srtt,
                              .now_ms = f_now,
                              .fill_mark = f_mark};
 
 static uint8_t ring[512 * 1024];
-static uint8_t buf[256 * 1024];
+static uint8_t buf[512 * 1024];
 
 static void worker_once(void)
 {
@@ -317,6 +324,7 @@ static void setup(uint32_t ring_bytes, uint32_t pf_max)
     bwrite_calls = bwrite_count = 0;
     blackhole = 0;
     fake_now = 1000;
+    fake_srtt_us = 0;
     slot_limit = MAXREQ;
     signals = kicks = fill_wait_max_ms = miss_wakes = 0;
     demand_waits_on_prefetch = demand_wait_calls = fill_wait_calls = 0;
@@ -348,6 +356,79 @@ static void drain(void)
         worker_once();
     CHECK_EQ(rp_inflight(&rp), 0);
     CHECK_EQ(nposted, 0);
+}
+
+static void test_rtt_tuning(void)
+{
+    static uint8_t large_ring[768 * 1024];
+    uint32_t s, count = sizeof(buf) / 512u;
+
+    CHECK_EQ(rp_inflight_for_rtt(0, RP_DIRECT_CHUNK), 0);
+    CHECK_EQ(rp_inflight_for_rtt(50000, 0), 0);
+    CHECK_EQ(rp_inflight_for_rtt(1000, RP_DIRECT_CHUNK), 1);
+    CHECK_EQ(rp_inflight_for_rtt(50000, RP_DIRECT_CHUNK), 8);
+    CHECK_EQ(rp_inflight_for_rtt(50000, 50000), 10);
+    CHECK_EQ(rp_inflight_for_rtt(UINT32_MAX, 1), 40000000);
+    CHECK_EQ(rp_inflight_for_rtt(UINT32_MAX, UINT32_MAX), 1);
+
+    setup(sizeof(ring), 11);
+    fake_srtt_us = 1000;
+    CHECK(read_check(1, count));
+    CHECK_EQ(rp.ra.win_start, RA_WIN_START);
+    CHECK_EQ(rp.ddepth, RP_DIRECT_DEPTH);
+    CHECK_EQ(posted_max, RP_DIRECT_DEPTH);
+    fake_srtt_us = 50000;
+    CHECK(read_check(1, count));
+    CHECK_EQ(rp.ra.win_start, 7);
+    CHECK_EQ(rp.ddepth, RP_DIRECT_DEPTH + rp.pf_max / 2);
+    CHECK_EQ(posted_max, rp.ddepth);
+    rp_set_overrides(&rp, 1, 1);
+    CHECK_EQ(rp.ra.win_start, 1);
+    CHECK_EQ(rp.ddepth, 1);
+    fake_srtt_us = 1000;
+    CHECK(read_check(1, count));
+    CHECK_EQ(rp.ra.win_start, 1);
+    CHECK_EQ(rp.ddepth, 1);
+    rp_set_overrides(&rp, 100, 100);
+    CHECK_EQ(rp.ra.win_start, 7);
+    CHECK_EQ(rp.ddepth, 5);
+    rp_set_overrides(&rp, 0, 0);
+    CHECK_EQ(rp.ra.win_start, RA_WIN_START);
+    CHECK_EQ(rp.ddepth, RP_DIRECT_DEPTH);
+    rp_set_overrides(&rp, 7, 0);
+    CHECK(read_check(0, 32));
+    CHECK(read_check(32, 32));
+    CHECK_EQ(rp_inflight(&rp), rp.pf_max);
+    drain();
+
+    setup(sizeof(ring), 11);
+    rp.ops.srtt_us = NULL;
+    CHECK(read_check(1, count));
+    CHECK_EQ(rp.ra.win_start, RA_WIN_START);
+    CHECK_EQ(posted_max, RP_DIRECT_DEPTH);
+    drain();
+
+    setup(0, 11);
+    ring_base = large_ring;
+    ring_len = sizeof(large_ring);
+    rp_init(&rp, &OPS, ring_base, ring_len, RP_DIRECT_CHUNK, 11, 600);
+    fake_srtt_us = 50000;
+    CHECK(read_check(1, count));
+    CHECK_EQ(rp.ra.win_start, 8);
+    CHECK_EQ(rp.ddepth, 6);
+    CHECK_EQ(posted_max, 6);
+    CHECK(read_check(0, 32));
+    CHECK(read_check(32, 32));
+    CHECK_EQ(rp_inflight(&rp), 7);
+    CHECK(read_check(1, count));
+    CHECK_EQ(posted_max, 11 + RP_DIRECT_DEPTH);
+    for (s = 64; s + 32 <= FSECT512; s += 32) {
+        CHECK(read_check(s, 32));
+        worker_once();
+        CHECK(rp_inflight(&rp) <= 7);
+    }
+    drain();
+    CHECK_EQ(bad_copies, 0);
 }
 
 /* cdvdman pattern with the worker keeping up: nearly all hits. */
@@ -879,6 +960,7 @@ int main(void)
     RUN(test_checksum_rare_corruption_recovers);
     RUN(test_checksum_frequent_corruption_backs_off);
     RUN(test_corruption_undetected_without_checksum);
+    RUN(test_rtt_tuning);
     RUN(test_sequential);
     RUN(test_cdvd_replay);
     RUN(test_read_through);
