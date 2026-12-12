@@ -830,6 +830,13 @@ static void test_yamlcfg(void)
         CHECK(yget("udpfs_key: \"\"\n", "udpfs_key", q, sizeof(q)) == 0);
     }
 
+    {
+        char list[160];
+        CHECK(yget("udpfs_server: 192.168.1.10:62978, \t ps2.example.com:62977   # home and away\n",
+                   "udpfs_server", list, sizeof(list)) == 1);
+        CHECK(!strcmp(list, "192.168.1.10:62978, \t ps2.example.com:62977"));
+    }
+
     static const char y[] =
         "mode: udpfs # only this\r\n"
         "#udpfs_server: 10.0.0.1\n"
