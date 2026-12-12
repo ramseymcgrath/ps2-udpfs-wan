@@ -11,6 +11,7 @@ A Go implementation of the UDPFS/UDPRDMA server used for serving filesystems and
 - On-the-fly decompression of CSO, ZSO, and CHD disc images
 - Multiple concurrent clients
 - Read-only mode, or writes limited to some folders (`-writable`)
+- Optional status page for connected consoles, memory cards and one-click restores (`-http`)
 - Per-game memory cards made from a template card on first open (`-vmc-template`), and a history of each card's last versions (`-vmc-history`)
 - The server's time, for clients that set their clock: a stat of `/.udpfs-now` returns the current UTC time as its modification time (ps2sync uses it)
 
@@ -93,7 +94,9 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `FOLLOW_SYMLINKS` | `-follow-symlinks` | Let symlinks under `-fsroot` point anywhere on the host. By default a path that leaves `-fsroot` through a symlink is refused (links that stay inside still work) |
 | `V1_ALLOW_PUBLIC` | `-v1-allow-public` | v1 only: also answer public ip addresses. By default v1 answers private, loopback, link-local and `100.64.0.0/10` addresses only, since it has no handshake and a spoofed request can make it send data to someone else. Use `-v2` for internet access |
 | `WRITABLE` | `-writable` | Folders (comma-separated, relative to `-fsroot`) that clients may write to, e.g. `VMC,nhddl`. Everything else is then read-only. Unset: the whole root is writable |
-| `VMC_HISTORY` | `-vmc-history` | Versions of each memory card in `VMC/` to keep in `.vmc-history/<card>/` under the FS root. The server copies a card there before a client opens it for writing, unless it hasn't changed since the last copy. To undo a bad session, copy a version back over the card. 0 (default) turns it off |
+| `VMC_HISTORY` | `-vmc-history` | Versions of each memory card in `VMC/` to keep in `.vmc-history/<card>/` under the FS root. The server copies a card there before a client opens it for writing, unless it hasn't changed since the last copy. To undo a bad session, restore a version on the status page or copy it back over the card. 0 (default) turns it off |
+| `HTTP` | `-http` | Address for the status page, e.g. `127.0.0.1:8080`. Empty (default) turns it off |
+| `HTTP_PASSWORD_FILE` | `-http-password-file` | File holding the HTTP Basic auth password. Required outside loopback. Any user name works |
 | `VMC_TEMPLATE` | `-vmc-template` | Card in `VMC/` to copy when a client opens a missing per-game card (`VMC/<title ID>_<slot>.bin`), e.g. `shared.bin`. NHDDL gives each network game its own card this way. Empty (default) turns it off |
 | `MAX_DEVICES` | `-max-devices` | v2 with a shared (`*`) key: the key works for the first N consoles that connect with it, and is refused from any other afterwards (default: 0 = no limit) |
 | `DEVICES_FILE` | `-devices-file` | v2 with `-max-devices`: file the server keeps those consoles in, one MAC per line. Delete a line to forget one |
@@ -135,6 +138,31 @@ Exported metrics:
 
 `DOGSTATSD_ADDR` (a DogStatsD `host:port`) still works, alone or together
 with OTLP.
+
+### Status page
+
+Start with `-http 127.0.0.1:8080` and open `http://127.0.0.1:8080/`. The
+page is off by default. Both servers show the cards in `VMC/`, their
+sizes, last write times, whether they are in use and their saved
+versions. The v2 server also shows each console's address, MAC address
+(with `-keys`), game, cards, session age, round trip time, retransmits
+and loss.
+
+Click **Restore** beside a version to put it back. The server refuses
+while the card is open or the share is read-only. It saves the current
+card as a new version first, even with history off, so you can undo the
+restore. It logs each restore.
+
+A card counts as open while any session holds it. With v2 a session
+keeps its cards open until it ends, which can be up to `-peer-timeout`
+after the console goes quiet, so turning the console off doesn't free
+the card at once.
+
+Only loopback addresses can listen without a password. For any other
+address, including `:8080`, set `-http-password-file` to a file
+containing a nonempty password. Use any user name. HTTP Basic auth sends
+the password over plain HTTP, so use a trusted network or a tunnel. The
+page has no file browser. Restore is its only write action.
 
 ### Limitations
 
