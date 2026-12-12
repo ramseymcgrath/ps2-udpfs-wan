@@ -127,9 +127,10 @@ void udprdma_stats_tick(udprdma_socket_t *s);
 void udprdma_get_rtt(udprdma_socket_t *s, uint32_t *srtt_ms, uint32_t *retx);
 
 /* Optional hook for the application layer's keys (rd, rdkb, hit, miss, pf,
- * stallmax, ring, ringsz, mem): called on the network thread each tick with
- * the transport keys already filled; it must not block. No hook = those
- * keys stay 0. */
+ * stallmax, ring, ringsz, mem, sum, sumbad, raoff, whit, rthru, phit, stall,
+ * stallfill). Called on the network thread each tick with the transport
+ * keys filled. The hook must return without blocking. With no hook the
+ * application keys stay 0. */
 typedef void (*udprdma_stats_hook_t)(void *ctx, nstat_t *out);
 void udprdma_set_stats_hook(udprdma_stats_hook_t fn, void *ctx);
 
