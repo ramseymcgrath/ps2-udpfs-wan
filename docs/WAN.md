@@ -98,3 +98,48 @@ The defaults suit a home connection. Server flags for difficult links:
 
 Each of these flags also has an environment variable: the name in upper case,
 with `_` for `-` (`MAX_BURST`, `PEER_TIMEOUT`, ...). Run `udpfsd -h` for every flag.
+
+## Admin page (Cloudflare Worker)
+
+The admin page runs at `ps2-admin.ramseymcgrath.com`. The Worker reaches
+udpfsd through Workers VPC and the home-server tunnel. Keep TCP 8090 private.
+
+1. Run udpfsd with the admin API on the `docker_vlan` address and a token file:
+
+   ```sh
+   udpfsd ... -admin-api 192.168.90.88:8090 -admin-token-file /path/to/token
+   ```
+
+   The environment variables are `ADMIN_API` and `ADMIN_TOKEN_FILE`.
+2. Create an HTTP VPC Service for `192.168.90.88:8090`. The home-server
+   `cloudflared` containers can reach it on `docker_vlan` from
+   `192.168.90.50` and `192.168.90.53`. Find the tunnel ID with
+   `npx wrangler tunnel list` or in the Cloudflare dashboard. Creating
+   the service requires the Connectivity Directory Admin role.
+
+   ```sh
+   npx wrangler vpc service create udpfsd-admin --type http --http-port 8090 \
+     --ipv4 192.168.90.88 --tunnel-id "<home-server tunnel id>"
+   ```
+
+   Or send the same request to the API. Set `ACCOUNT_ID` and
+   `CLOUDFLARE_API_TOKEN` and replace `<TUNNEL_ID>`.
+
+   ```sh
+   curl --fail-with-body -X POST \
+     "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/connectivity/directory/services" \
+     -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+     -H "Content-Type: application/json" \
+     --data '{"type":"http","name":"udpfsd-admin","http_port":8090,"host":{"ipv4":"192.168.90.88","network":{"tunnel_id":"<TUNNEL_ID>"}}}'
+   ```
+
+   Put the returned ID in `service_id` in
+   [admin/wrangler.jsonc](../admin/wrangler.jsonc).
+3. In Cloudflare Access, create a self-hosted application for
+   `ps2-admin.ramseymcgrath.com` with an Allow policy for your email only.
+   Copy the Application Audience (AUD) tag into `ACCESS_AUD` and the HTTPS
+   team domain into `ACCESS_TEAM_DOMAIN` in `wrangler.jsonc`.
+4. From `admin/`, run `npx wrangler secret put ADMIN_TOKEN`. Enter the same
+   token as in the server's token file.
+5. From `admin/`, run `npm ci && npx wrangler deploy`. The `workers.dev`
+   route is off. The Worker checks the Access JWT on every request.
