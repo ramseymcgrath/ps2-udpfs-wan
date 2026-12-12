@@ -165,19 +165,25 @@ typedef struct {
     int32_t  position_hi;  /* New position high 32 bits */
 } __attribute__((packed, aligned(4))) udpfs_msg_lseek_reply_t;
 
-/* Directory read request (8 bytes) */
+#define UDPFS_DREAD_F_PAGE   0x01
+#define UDPFS_DREAD_F_EOF    0x02
+#define UDPFS_DREAD_PAGE_MAX 32
+
+/* Directory read request (12 bytes for paging, 8 bytes for legacy). */
 typedef struct {
     uint8_t  msg_type;     /* UDPFS_MSG_DREAD_REQ */
-    uint8_t  reserved[3];
+    uint8_t  flags;
+    uint16_t reserved;
     int32_t  handle;       /* Server directory handle */
+    uint32_t max_data;     /* Maximum page data bytes */
 } __attribute__((packed, aligned(4))) udpfs_msg_dread_req_t;
 
-/* Directory read reply (variable: 48 + name_len padded) */
+/* Directory read reply. The 48-byte header precedes a legacy name or a page. */
 typedef struct {
     uint8_t  msg_type;     /* UDPFS_MSG_DREAD_REPLY */
-    uint8_t  reserved;
-    uint16_t name_len;     /* Name length (0 = end of dir) */
-    int32_t  result;       /* 1=entry valid, 0=end-of-dir, <0=error */
+    uint8_t  flags;        /* Zero for legacy */
+    uint16_t name_len;     /* Legacy name length, excluding NUL */
+    int32_t  result;       /* Entry count or negative errno */
     uint32_t mode;         /* FIO_S_IFREG / FIO_S_IFDIR */
     uint32_t attr;
     uint32_t size;         /* File size low 32 bits */
@@ -185,8 +191,20 @@ typedef struct {
     uint8_t  ctime[8];     /* Creation time */
     uint8_t  atime[8];     /* Access time */
     uint8_t  mtime[8];     /* Modification time */
-    /* char name[] follows - null-terminated, padded to 4-byte boundary */
 } __attribute__((packed, aligned(4))) udpfs_msg_dread_reply_t;
+
+/* Paged directory entry (44 bytes followed by a NUL-terminated name padded to 4 bytes). */
+typedef struct {
+    uint16_t name_len;
+    uint16_t reserved;
+    uint32_t mode;
+    uint32_t attr;
+    uint32_t size;
+    uint32_t hisize;
+    uint8_t  ctime[8];
+    uint8_t  atime[8];
+    uint8_t  mtime[8];
+} __attribute__((packed, aligned(4))) udpfs_dread_entry_t;
 
 /* Getstat request (variable: 4 + path) */
 typedef struct {
