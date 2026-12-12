@@ -55,6 +55,9 @@ int udpfsGetDHCPAddress(char *addr);
 // Returns 0 for a DHCP lease, 1 for a static address, negative on error.
 int udpfsGetAddressSpec(char *spec);
 
+// Loads play history for the titles on this UDPFS device when the summary is available.
+void udpfsLoadPlays(TargetList *titles, struct DeviceMapEntry *device);
+
 // Live link numbers from udpfs_ioman. Counters wrap: take deltas
 typedef struct {
   uint32_t connected, srtt_ms, retx, rd_bytes, rd_us;

@@ -2,6 +2,8 @@
 #include "common.h"
 #include "devices/devices.h"
 #include "dprintf.h"
+#include "options.h"
+#include "plays.h"
 #include "ui/ui.h"
 #include <errno.h>
 #define NEWLIB_PORT_AWARE
@@ -13,6 +15,36 @@
 #include <string.h>
 
 static char udpfsMountpoint[] = "udpfs0:";
+
+void udpfsLoadPlays(TargetList *titles, struct DeviceMapEntry *device) {
+  char path[PATH_MAX + 1];
+  buildConfigFilePath(path, device->mountpoint, "plays.txt");
+  // The UDPFS summary is generated on open. Older servers may not serve it.
+  FILE *file = fopen(path, "r");
+  if (!file)
+    return;
+  PlayEntry *entries = readPlays(file);
+  fclose(file);
+  if (!entries)
+    return;
+
+  for (Target *title = titles->first; title; title = title->next) {
+    if (title->device != device)
+      continue;
+    int pathIdx = getRelativePathIdx(title->fullPath);
+    if (pathIdx < 0)
+      continue;
+    const char *relativePath = title->fullPath + pathIdx;
+    while (*relativePath == '/' || *relativePath == '\\')
+      relativePath++;
+    const PlayEntry *entry = findPlay(entries, relativePath, title->id);
+    if (entry) {
+      title->lastPlayed = entry->lastPlayed;
+      title->playSeconds = entry->seconds;
+    }
+  }
+  freePlays(entries);
+}
 
 // Mirrors ms_netcfg_t and UDPFS_DEVCTL_GET_NETCFG from Neutrino's
 // common/include/ministack_netcfg.h (ps2-netplay fork; answered by udpfs_ioman)
