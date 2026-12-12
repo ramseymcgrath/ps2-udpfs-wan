@@ -53,7 +53,7 @@ func errReply(t udpfs.MsgType, code int32) reply {
 	case udpfs.MsgLseekReq:
 		return reply{hdr: udpfs.PackLseekReply(-1)}
 	case udpfs.MsgDreadReq:
-		return splitReply(udpfs.PackDreadReply(code, "", udpfs.StatInfo{}), 48)
+		return reply{hdr: udpfs.PackDreadReply(code, "", udpfs.StatInfo{})}
 	case udpfs.MsgGetstatReq:
 		return reply{hdr: udpfs.PackGetstatReply(code, udpfs.StatInfo{})}
 	}
@@ -104,6 +104,16 @@ type handleEntry struct {
 	isDir  bool
 	refs   int
 	owners map[*peer]struct{}
+
+	// dreadMu serializes directory reads and guards dreadPending and dreadErr.
+	dreadMu      sync.Mutex
+	dreadPending *dirEntry
+	dreadErr     int32
+}
+
+type dirEntry struct {
+	name string
+	stat udpfs.StatInfo
 }
 
 type handleTable struct {
@@ -233,18 +243,7 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if len(fixed) < 8 {
 			return errReply(t, -udpfs.EINVAL)
 		}
-		h, ok := handle(4)
-		if !ok {
-			return errReply(t, -udpfs.EBADF)
-		}
-		ok, name, st, err := fsys.Dread(h)
-		switch {
-		case err != nil:
-			return errReply(t, -udpfs.ErrnoOf(err))
-		case !ok:
-			return splitReply(udpfs.PackDreadReply(0, "", udpfs.StatInfo{}), 48)
-		}
-		return splitReply(udpfs.PackDreadReply(1, name, st), 48)
+		return s.handleDread(p, fixed)
 	case udpfs.MsgGetstatReq:
 		path, ok := pathAt(withPath(), 4)
 		if !ok {
@@ -278,6 +277,84 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		return reply{hdr: udpfs.PackResultReply(0)}
 	}
 	return errReply(t, -udpfs.EINVAL)
+}
+
+func (s *Server) handleDread(p *peer, req []byte) reply {
+	h := int32(le.Uint32(req[4:]))
+	paged := len(req) >= udpfs.DreadPageReqLen && req[1]&udpfs.DreadFPage != 0
+	header := func(result int32, eof bool) reply {
+		if paged {
+			return reply{hdr: udpfs.PackDreadPage(result, eof)}
+		}
+		return reply{hdr: udpfs.PackDreadReply(result, "", udpfs.StatInfo{})}
+	}
+
+	if h == udpfs.BlockDeviceHandle {
+		return header(-udpfs.EIO, false)
+	}
+	t := &s.handles
+	t.mu.Lock()
+	e := t.m[h]
+	if e == nil {
+		t.mu.Unlock()
+		return header(-udpfs.EBADF, false)
+	}
+	e.owners[p] = struct{}{}
+	t.mu.Unlock()
+
+	e.dreadMu.Lock()
+	defer e.dreadMu.Unlock()
+	if e.dreadErr != 0 {
+		code := e.dreadErr
+		e.dreadErr = 0
+		return header(code, false)
+	}
+
+	var maxData uint32
+	if paged {
+		maxData = min(le.Uint32(req[8:]), MaxRead)
+	}
+	var data []byte
+	var count int32
+	eof := false
+	for count < udpfs.DreadPageMax {
+		var entry dirEntry
+		if e.dreadPending != nil {
+			entry = *e.dreadPending
+		} else {
+			ok, name, st, err := s.cfg.FS.Dread(h)
+			if err != nil {
+				code := -udpfs.ErrnoOf(err)
+				if count == 0 {
+					return header(code, false)
+				}
+				e.dreadErr = code
+				break
+			}
+			if !ok {
+				eof = true
+				break
+			}
+			entry = dirEntry{name: name, stat: st}
+		}
+		if !paged {
+			e.dreadPending = nil
+			return splitReply(udpfs.PackDreadReply(1, entry.name, entry.stat), udpfs.DreadReplyLen)
+		}
+		if len(entry.name) > 0xffff || uint32(udpfs.DreadEntrySize(entry.name)) > maxData-uint32(len(data)) {
+			e.dreadPending = &dirEntry{name: entry.name, stat: entry.stat}
+			if count == 0 {
+				return header(-udpfs.ENAMETOOLONG, false)
+			}
+			break
+		}
+		e.dreadPending = nil
+		data = udpfs.AppendDreadEntry(data, entry.name, entry.stat)
+		count++
+	}
+	r := header(count, eof)
+	r.data = data
+	return r
 }
 
 func pathAt(b []byte, at int) (string, bool) {
