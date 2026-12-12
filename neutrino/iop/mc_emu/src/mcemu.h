@@ -149,6 +149,7 @@ void CalculateECC(u8 *buf, void *chk);
 /* mcemu_var.c */
 
 #define MCEMU_PORTS 2
+#define MCE_ERASE_PAGES 16
 
 extern const u8 xortable[256];
 
@@ -164,6 +165,7 @@ extern void (*pSio2man67)();
 
 extern u8 mceccbuf[MCEMU_PORTS][0x20];
 extern u8 mcdatabuf[0x200];
+extern u8 mceerasebuf[MCE_ERASE_PAGES * 0x200];
 
 extern SifRpcClientData_t *pClientData;
 extern void *pFastRpcBuf;
