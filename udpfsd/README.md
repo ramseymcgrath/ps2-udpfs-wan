@@ -1,4 +1,4 @@
-# udpfsd — UDPFS server
+# udpfsd: UDPFS server
 
 A Go implementation of the UDPFS/UDPRDMA server used for serving filesystems and block devices to a PlayStation 2 over the network.
 
@@ -15,7 +15,7 @@ A Go implementation of the UDPFS/UDPRDMA server used for serving filesystems and
 - The server's time, for clients that set their clock: a stat of `/.udpfs-now` returns the current UTC time as its modification time (ps2sync uses it)
 
 This server is based on the original [UDPFS server from Neutrino](https://github.com/rickgaiser/neutrino/blob/master/pc/udpfs_server.py), written in Python.  
-The Go port keeps the same protocol and feature set; compared to the original, it adds:
+The Go port keeps the same protocol and feature set. Compared to the original, it adds:
 
 - Isolated session and handle state per client, so several PS2s can use the same server at once.
 - Discovery and data handling run in separate goroutines, so one client’s traffic or decompression does not block others.
@@ -74,7 +74,7 @@ $ udpfsd -bdpath /path/to/image.chd
 
 Both options can be used at the same time.
 
-At least one of `-fsroot` or `-bdpath` is required; if you omit both, the server will attempt to use `fsroot` directory in its current working directory as filesystem root.  
+At least one of `-fsroot` or `-bdpath` is required. If you omit both, the server uses the `fsroot` directory in its current working directory as the filesystem root.  
 If this directory does not exist, the server prints an error and exits.
 
 ### Configuration
@@ -96,7 +96,7 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `VMC_HISTORY` | `-vmc-history` | Versions of each memory card in `VMC/` to keep in `.vmc-history/<card>/` under the FS root. The server copies a card there before a client opens it for writing, unless it hasn't changed since the last copy. To undo a bad session, copy a version back over the card. 0 (default) turns it off |
 | `VMC_TEMPLATE` | `-vmc-template` | Card in `VMC/` to copy when a client opens a missing per-game card (`VMC/<title ID>_<slot>.bin`), e.g. `shared.bin`. NHDDL gives each network game its own card this way. Empty (default) turns it off |
 | `MAX_DEVICES` | `-max-devices` | v2 with a shared (`*`) key: the key works for the first N consoles that connect with it, and is refused from any other afterwards (default: 0 = no limit) |
-| `DEVICES_FILE` | `-devices-file` | v2 with `-max-devices`: file the server keeps those consoles in, one MAC per line; delete a line to forget one |
+| `DEVICES_FILE` | `-devices-file` | v2 with `-max-devices`: file the server keeps those consoles in, one MAC per line. Delete a line to forget one |
 | `AUTH_FAIL_LIMIT` | `-auth-fail-limit` | v2 with `-keys`: refused connection attempts from one IP address within a minute before it is ignored (default: 10, negative = never). An address with a live session is never ignored |
 | `AUTH_LOCKOUT` | `-auth-lockout` | v2 with `-keys`: how long such an address is ignored (default: 10m) |
 | `VERBOSE` | `-verbose` | Enable verbose output. With `LOG_LEVEL` unset, also logs at debug level |
@@ -171,7 +171,7 @@ $ udpfsd
 ## Compression Support
 
 By default, the server enables transparent decompression for **CHD**, **CSO**, and **ZSO** images, serving them as if they were raw disc images.  
-On-the-fly decompression is used **only** when the client opens the virtual name produced by directory listings (the real filename with `.iso` appended; see [Opening a file](#opening-a-file)).  
+On-the-fly decompression is used **only** when the client opens the virtual name produced by directory listings (the real filename with `.iso` appended, see [Opening a file](#opening-a-file)).  
 If the client opens the file by its actual name on disk (e.g. `game.cso`), the server returns the compressed file bytes unchanged.
 
 To disable compression support, use the `-no-compression` flag or set `NO_COMPRESSION=1`.
@@ -231,22 +231,22 @@ If you don't need CHD support:
 CGO_ENABLED=0 go build -o bin/udpfsd ./cmd/udpfsd
 ```
 
-To build all release targets (Linux, macOS, Windows; multiple architectures), run `make` from the repository root. Binaries are written to `build/`.
+To build all release targets (Linux, macOS and Windows, multiple architectures), run `make` from the repository root. Binaries are written to `build/`.
 
 ## Troubleshooting
 
 Common issues and fixes. Run the server with `-verbose` to see more detail about discovery and errors in the server logs.
 
-- **"failed to initialize filesystem"** — The server exits with this when `-fsroot` is not a directory or `-bdpath` cannot be opened. Check that paths exist, that the user has read access (and write access if not using `-ro`), and that the block device or image file is not in use elsewhere.
+- **"failed to initialize filesystem"**: the server exits with this when `-fsroot` is not a directory or `-bdpath` cannot be opened. Check that paths exist, that the user has read access (and write access if not using `-ro`), and that the block device or image file is not in use elsewhere.
 
-- **CHD not working** — Pre-built binaries do not include CHD support. Build from source with CGO and libchdr (see [Building from source](#building-from-source)).
+- **CHD not working**: pre-built binaries do not include CHD support. Build from source with CGO and libchdr (see [Building from source](#building-from-source)).
 
-- **Client can't connect** — Ensure the server discovery port (default 62966) is open in your firewall and that `-bind` matches an 
+- **Client can't connect**: make sure the server discovery port (default 62966) is open in your firewall and that `-bind` matches an 
 interface the client can reach. If required, set the port in the `-bind` argument (e.g. `-bind :41233`).
 
-- **"Wrong packet type 2 (expected 0/DISCOVERY)"** (in server logs) — The client may be using an older Neutrino (pre–v1.8.0-13) with an incompatible UDPFS protocol; upgrade to the latest Neutrino. This can also happen if the client is sending data to the discovery port by mistake—check that the client is not configured to use the discovery port for data.
+- **"Wrong packet type 2 (expected 0/DISCOVERY)"** (in server logs): the client is probably on an older Neutrino (before v1.8.0-13) with an incompatible UDPFS protocol. Upgrade to the latest Neutrino. This also happens when the client sends data to the discovery port by mistake, so check that the client is not configured to use the discovery port for data.
 
-- **Client timeouts / "got unexpected sequence number"** (in server logs) — If the server has multiple interfaces on the same network (e.g., wired and Wi-Fi), the client can receive duplicate packets or bind to the wrong interface. Bind the data connection to a single interface with `-bind` and that interface’s IP (e.g. `-bind 192.168.1.100` or `BIND=192.168.1.100`). Run the server with `-verbose` to see these messages when the client times out.
+- **Client timeouts / "got unexpected sequence number"** (in server logs): if the server has multiple interfaces on the same network (e.g., wired and Wi-Fi), the client can receive duplicate packets or bind to the wrong interface. Bind the data connection to a single interface with `-bind` and that interface’s IP (e.g. `-bind 192.168.1.100` or `BIND=192.168.1.100`). Run the server with `-verbose` to see these messages when the client times out.
 
 ## License
 
