@@ -93,6 +93,9 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
   fprintf(f, "%s (%s), %d of 256 argument bytes\n", target->name, target->id, bytes);
   for (int i = 0; i < argc; i++)
     fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
+  // The paths passed in the launch config instead
+  if (launchConfigSettings()[0])
+    fprintf(f, "\n" LAUNCH_CONFIG_NAME ".toml:\n%s", launchConfigSettings());
   fclose(f);
 }
 

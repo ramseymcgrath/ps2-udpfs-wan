@@ -363,6 +363,14 @@ int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
 static const char *const movedArguments[] = {"dvd", "mc0", "mc1"};
 #define MOVED_ARGUMENT_COUNT (int)(sizeof(movedArguments) / sizeof(movedArguments[0]))
 
+// The settings lines of the launch config that was written last
+static char launchSettings[MOVED_ARGUMENT_COUNT * (PATH_MAX * 2 + 32)];
+static int launchSettingsWritten = 0;
+
+const char *launchConfigSettings(void) {
+  return launchSettingsWritten ? launchSettings : "";
+}
+
 // Appends default_<name> = "<value>" to out as a TOML basic string
 static void appendSetting(char *out, size_t size, const char *name, const char *value) {
   size_t n = strlen(out);
@@ -391,7 +399,8 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
   }
 
   // The long path arguments go into the config file
-  static char settings[MOVED_ARGUMENT_COUNT * (PATH_MAX * 2 + 32)];
+  char *settings = launchSettings;
+  launchSettingsWritten = 0;
   settings[0] = '\0';
   Argument *moved[MOVED_ARGUMENT_COUNT];
   for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++) {
@@ -399,7 +408,7 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
     if (moved[i] && (moved[i]->isDisabled || !moved[i]->value || !moved[i]->value[0]))
       moved[i] = NULL;
     if (moved[i])
-      appendSetting(settings, sizeof(settings), movedArguments[i], moved[i]->value);
+      appendSetting(settings, sizeof(launchSettings), movedArguments[i], moved[i]->value);
   }
 
   CheatList list;
@@ -448,6 +457,7 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
   if (res <= 0)
     return; // the arguments stay on the command line, without cheats
 
+  launchSettingsWritten = 1;
   for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++)
     if (moved[i])
       moved[i]->isDisabled = 1;
