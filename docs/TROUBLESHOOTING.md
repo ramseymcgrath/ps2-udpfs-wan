@@ -23,6 +23,18 @@ while True:
 ps2sync replays the lines it printed before the network came up. Your
 router's DHCP log shows whether the PS2 got an address at all.
 
+## What a launch passed
+
+At every launch NHDDL writes `nhddl/launch-args.txt` on the device the game
+is on, for network games the server's share. It lists:
+
+- the arguments passed to Neutrino (the key is hidden), and how many of the
+  256 bytes the PS2 kernel allows they use
+- the ISO and memory card paths, which go in `nhddl-launch.toml` instead
+- which memory card the game used, and why, when it fell back to the shared
+  card
+- how many cheat codes were applied, or why none were
+
 ## Common messages
 
 | Message | Meaning / fix |
@@ -41,6 +53,9 @@ router's DHCP log shows whether the PS2 got an address at all.
 | `UDPFS: bad server=..., finding the server by broadcast` | `udpfs_server` is neither an address nor a valid host name, or its port is wrong. Fix the value in `nhddl.yaml` |
 | a game folder symlinked in from another drive is missing or won't open | symlinks can't leave `-fsroot` by default. Bind-mount the folder instead, or start the server with `-follow-symlinks` |
 | a v1 console outside the LAN gets no answer, server logs `ignoring <ip>: v1 serves local network clients only` | v1 only answers local addresses. Use `-v2` (or `-v1-allow-public` if you really need v1) |
+| a game stops on a black screen right after launch, and the server logs no new session | the launch arguments may be over 256 bytes. Check the byte count in `nhddl/launch-args.txt` and shorten or remove extra arguments in the game's options |
+| cheats do nothing in a game | check the cheats line in `nhddl/launch-args.txt`. Codes only work on the release they were written for: a cheat file for v1.03 doesn't work on v3.00 of the same game ID |
+| a game saves to the shared card instead of its own | the memory card line in `nhddl/launch-args.txt` says why. Make the card by copying the shared card to `VMC/<game ID>_0.bin`, or run the server with `-vmc-template` |
 | a game boots from USB or HDD but not from udpfs | it may be short on IOP RAM for the 768 KiB read-ahead. Add `cfg: udpfs-ra0` to its `nhddl/<ISO name>.yaml` |
 
 ## Server
