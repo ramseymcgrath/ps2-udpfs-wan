@@ -64,10 +64,10 @@ static int finish(wr_t *w, char *buf, uint32_t len)
  * key ends the list. */
 static const char nstat_keys[] = "up\0rd\0rdkb\0hit\0miss\0pf\0retx\0sack\0to\0reconn\0srtt\0"
                                  "stallmax\0ring\0ringsz\0mem\0pl\0sum\0sumbad\0raoff\0rxovr\0"
-                                 "rxerr\0rxq\0whit\0rthru\0phit\0stall\0stallfill\0";
+                                 "rxerr\0rxq\0whit\0rthru\0phit\0stall\0stallfill\0rawin\0ddepth\0";
 
 /* stats_format reads nstat_t as an array of its uint32_t fields. */
-typedef char nstat_layout_check[(sizeof(nstat_t) == 27 * sizeof(uint32_t)) ? 1 : -1];
+typedef char nstat_layout_check[(sizeof(nstat_t) == 29 * sizeof(uint32_t)) ? 1 : -1];
 
 int stats_format(char *buf, uint32_t len, const nstat_t *s)
 {
