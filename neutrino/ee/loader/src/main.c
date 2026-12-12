@@ -297,7 +297,7 @@ static int setup_dvd_iso(const char *path, off_t *out_iso_size,
                          uint32_t *out_layer1_lba_start)
 {
     int fd;
-    char buffer[6];
+    char buffer[84];
     uint32_t layer0_lba_size;
     int i;
 
@@ -330,16 +330,11 @@ static int setup_dvd_iso(const char *path, off_t *out_iso_size,
         return -1;
     }
 
-    // Get layer0 LBA size
-    lseek64(fd, 16 * 2048 + 80, SEEK_SET);
-    if (read(fd, &layer0_lba_size, sizeof(layer0_lba_size)) != sizeof(layer0_lba_size)) {
-        printf("ISO invalid\n");
-        return -1;
-    }
+    memcpy(&layer0_lba_size, buffer + 80, sizeof(layer0_lba_size));
 
     // Try to detect DVD-DL by looking for a second PVD at the layer1 boundary
     lseek64(fd, (uint64_t)layer0_lba_size * 2048, SEEK_SET);
-    if (read(fd, buffer, sizeof(buffer)) == sizeof(buffer)) {
+    if (read(fd, buffer, 6) == 6) {
         if ((buffer[0x00] == 1) && (!strncmp(&buffer[0x01], "CD001", 5))) {
             *out_layer1_lba_start = layer0_lba_size - 16;
             printf("- DVD-DL detected\n");
