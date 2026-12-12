@@ -2,6 +2,7 @@ package udprdma2
 
 import (
 	"encoding/hex"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -89,11 +90,69 @@ func TestParseKeys(t *testing.T) {
 		"00:15:c1:12:34:56",      // no key
 		"00:15:c1:12:34:56 abcd", // short key
 		"nonsense 000102030405060708090a0b0c0d0e0f",
-		"00:15:c1:12:34:56 000102030405060708090a0b0c0d0e0f extra",
+		"00:15:c1:12:34:56 000102030405060708090a0b0c0d0e0f profile extra",
 		"00:15:c1:12:34:56 000102030405060708090a0b0c0d0e0f\n00:15:C1:12:34:56 000102030405060708090a0b0c0d0e0f",
 	} {
 		if _, err := ParseKeys(strings.NewReader(bad)); err == nil {
 			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+func TestParseKeyFileProfiles(t *testing.T) {
+	const legacy = "00:15:c1:12:34:56 000102030405060708090a0b0c0d0e0f"
+	const own = "00-15-C1-AA-BB-CC ffffffffffffffffffffffffffffffff"
+	const shared = "* 000102030405060708090a0b0c0d0e0f"
+	ownID := DeviceID{0x00, 0x15, 0xc1, 0xaa, 0xbb, 0xcc}
+	guest := DeviceID{0x00, 0x04, 0x1f, 0xaa, 0xbb, 0xcc}
+	input := legacy + "\n" + own + " Family_2-A # console\n" + shared + " guests\n"
+	ks, profiles, err := ParseKeyFile(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Profiles{ownID: "Family_2-A", AnyDevice: "guests"}
+	if !reflect.DeepEqual(profiles, want) {
+		t.Fatalf("profiles = %v, want %v", profiles, want)
+	}
+	for _, tt := range []struct {
+		id        DeviceID
+		perDevice bool
+		want      string
+	}{
+		{ownID, true, "Family_2-A"},
+		{testDev, false, ""},
+		{testDev, true, ""},
+		{guest, false, "guests"},
+		{guest, true, "guests/00-04-1f-aa-bb-cc"},
+	} {
+		if got := profiles.For(ks, tt.id, tt.perDevice); got != tt.want {
+			t.Errorf("For(%s, %t) = %q, want %q", tt.id, tt.perDevice, got, tt.want)
+		}
+	}
+	plain, noProfiles, err := ParseKeyFile(strings.NewReader(legacy + "\n" + own + "\n" + shared))
+	if err != nil || !reflect.DeepEqual(plain, ks) || len(noProfiles) != 0 {
+		t.Fatalf("two columns: keys %v, profiles %v, err %v", plain, noProfiles, err)
+	}
+	parsed, err := ParseKeys(strings.NewReader(input))
+	if err != nil || !reflect.DeepEqual(parsed, plain) {
+		t.Fatalf("ParseKeys: keys %v, err %v", parsed, err)
+	}
+	if got := noProfiles.For(plain, guest, true); got != "" {
+		t.Errorf("profile for an unnamed shared key = %q", got)
+	}
+}
+
+func TestParseKeyFileRejectsInvalidProfiles(t *testing.T) {
+	const line = "* 000102030405060708090a0b0c0d0e0f "
+	for _, bad := range []string{"a/b", `a\b`, ".", "..", "a.b", "🎮", strings.Repeat("a", 33), "four columns"} {
+		_, _, err := ParseKeyFile(strings.NewReader("# profiles\n" + line + bad))
+		if err == nil || !strings.HasPrefix(err.Error(), "line 2: ") || !strings.Contains(err.Error(), "profile") {
+			t.Errorf("profile %q: error = %v", bad, err)
+		}
+	}
+	for _, valid := range []string{"a", strings.Repeat("a", 32)} {
+		if _, p, err := ParseKeyFile(strings.NewReader(line + valid)); err != nil || p[AnyDevice] != valid {
+			t.Errorf("profile %q: profiles %v, err %v", valid, p, err)
 		}
 	}
 }
