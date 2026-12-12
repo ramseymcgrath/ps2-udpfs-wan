@@ -1,4 +1,5 @@
 #include "cheats.h"
+#include "vmc.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "devices/init.h"
@@ -75,6 +76,32 @@ int assembleArgv(ArgumentList *arguments, char **argv[]) {
   return argCount;
 }
 
+// Writes the arguments passed to Neutrino to nhddl/launch-args.txt on the
+// title's device, with the udpfs key hidden, so a launch that goes wrong can
+// be checked from the server
+static void writeLaunchArguments(Target *target, int argc, char **argv) {
+  if (!target->device || !target->device->mountpoint)
+    return;
+  char path[PATH_MAX];
+  buildConfigFilePath(path, target->device->mountpoint, "/launch-args.txt");
+  FILE *f = fopen(path, "w");
+  if (!f)
+    return;
+  // The kernel passes at most 256 bytes of arguments; more hangs the launch
+  int bytes = 0;
+  for (int i = 0; i < argc; i++)
+    bytes += strlen(argv[i]) + 1;
+  fprintf(f, "%s (%s), %d of 256 argument bytes\n", target->name, target->id, bytes);
+  for (int i = 0; i < argc; i++)
+    fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
+  if (vmcLaunchStatus()[0])
+    fprintf(f, "%s\n", vmcLaunchStatus());
+  // The paths passed in the launch config instead
+  if (launchConfigSettings()[0])
+    fprintf(f, "\n" LAUNCH_CONFIG_NAME ".toml:\n%s", launchConfigSettings());
+  fclose(f);
+}
+
 // Launches target, passing arguments to Neutrino.
 // Expects arguments to be initialized
 void launchTitle(Target *target, ArgumentList *arguments) {
@@ -146,12 +173,18 @@ void launchTitle(Target *target, ArgumentList *arguments) {
       appendArgument(arguments, newArgument("key", LAUNCHER_OPTIONS.udpfsKey));
   }
 
-  // Turn the chosen cheats into a Neutrino config (adds -cfg)
+  // Point mc0 at the title's own card. Done here so every way of launching
+  // a title gets it, the forwarder included
+  prepareVMCArguments(target, arguments);
+
+  // Write the launch config: cheats and the long path arguments (adds -cfg)
   prepareCheatArguments(target, arguments, NEUTRINO_ELF_PATH);
 
   // Assemble argv
   char **argv = malloc(((arguments->total) + 1) * sizeof(char *));
   int argCount = assembleArgv(arguments, &argv);
+
+  writeLaunchArguments(target, argCount, argv);
 
   DPRINTF("Launching %s (%s) with arguments:\n", target->name, target->id);
   for (int i = 0; i < argCount; i++) {

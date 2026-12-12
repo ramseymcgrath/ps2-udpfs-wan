@@ -46,12 +46,23 @@ char *getCheatSelection(CheatList *list);
 // Counts the codes and hooks the enabled cheats need, mastercodes included
 void countCheatCodes(CheatList *list, int *codes, int *hooks);
 
-// Writes the enabled cheats as a Neutrino config with a cheats array.
-// Returns the number of codes written or a negative error
-int writeCheatConfig(CheatList *list, const char *path);
+// Name of the Neutrino config NHDDL writes at launch (passed as -cfg)
+#define LAUNCH_CONFIG_NAME "nhddl-launch"
 
-// Resolves the cheats argument into a Neutrino config next to neutrino.elf
-// and replaces it with -cfg. Called right before launch
+// Writes a Neutrino config: the settings lines (may be NULL), then the
+// enabled cheats of list (may be NULL) as the eecore cheats array.
+// Returns a positive number when the file was written, 0 when there was
+// nothing to write, or a negative error
+int writeCheatConfig(CheatList *list, const char *settings, const char *path);
+
+// Writes the launch config next to neutrino.elf and passes it with -cfg:
+// the title's cheats, and the long path arguments (dvd, mc0, mc1), which are
+// taken off the command line to keep it under the kernel's 256 bytes.
+// Called right before launch
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath);
+
+// The settings lines (default_dvd and so on) of the launch config that
+// prepareCheatArguments wrote, or "" when it wrote none
+const char *launchConfigSettings(void);
 
 #endif

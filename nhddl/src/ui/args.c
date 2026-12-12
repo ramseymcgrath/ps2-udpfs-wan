@@ -2,6 +2,7 @@
 #include "ui/args.h"
 #include "options.h"
 #include "ui/graphics.h"
+#include "vmc.h"
 #include <libpad.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,6 +27,12 @@ ActionType cheatsInput(NeutrinoArgument *arg, int input);
 void cheatsMarshal(NeutrinoArgument *arg, ArgumentList *list);
 void cheatsParse(NeutrinoArgument *arg, ArgumentList *list);
 
+// Memory card entry: the title's own card, the shared one, or none
+int vmcDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int maxWidth, int maxHeight);
+ActionType vmcInput(NeutrinoArgument *arg, int input);
+void vmcMarshal(NeutrinoArgument *arg, ArgumentList *list);
+void vmcParse(NeutrinoArgument *arg, ArgumentList *list);
+
 // Generic handlers
 //
 // A simple one-value toggle
@@ -43,6 +50,14 @@ NeutrinoArgument uiArguments[] = {
      .handleInput = cheatsInput,
      .parse = cheatsParse,
      .marshal = cheatsMarshal},
+    {.name = "Memory card",
+     .arg = VMC_ARGUMENT,
+     .activeElementIdx = 0,
+     .state = VMC_MODE_GAME,
+     .draw = vmcDraw,
+     .handleInput = vmcInput,
+     .parse = vmcParse,
+     .marshal = vmcMarshal},
     {.name = "Compatibility modes",
      .arg = "gc",
      .activeElementIdx = 0,
@@ -538,4 +553,48 @@ void toggleParse(NeutrinoArgument *arg, ArgumentList *list) {
     arg->state = 1;
     return;
   }
+}
+
+//
+// Memory card
+//
+int vmcDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int maxWidth, int maxHeight) {
+  static const char *names[] = {"this game's own card", "the shared card", "off"};
+  char line[64];
+  snprintf(line, sizeof(line), "Memory card: %s", names[arg->state % 3]);
+  return drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, ((isActive) ? ColorSelected : FontMainColor), line);
+}
+
+ActionType vmcInput(NeutrinoArgument *arg, int input) {
+  if (input & (PAD_CROSS | PAD_CIRCLE | PAD_RIGHT)) {
+    arg->state = (arg->state + 1) % 3;
+    return ACTION_CHANGED;
+  } else if (input & PAD_LEFT) {
+    arg->state = (arg->state + 2) % 3;
+    return ACTION_CHANGED;
+  } else if (input & PAD_UP) {
+    return ACTION_PREV_ARGUMENT;
+  } else if (input & PAD_DOWN) {
+    return ACTION_NEXT_ARGUMENT;
+  }
+  return ACTION_NONE;
+}
+
+void vmcMarshal(NeutrinoArgument *arg, ArgumentList *list) {
+  Argument *larg = getArgument(list, arg->arg);
+  if (!larg) {
+    if (arg->state == VMC_MODE_GAME)
+      return; // the default
+    larg = insertArgument(list, arg->arg, "");
+  }
+  free(larg->value);
+  larg->value = strdup(vmcModeValue(arg->state));
+  larg->isGlobal = 0;
+  larg->isDisabled = 0;
+}
+
+void vmcParse(NeutrinoArgument *arg, ArgumentList *list) {
+  arg->activeElementIdx = 0;
+  Argument *larg = getArgument(list, arg->arg);
+  arg->state = (larg && !larg->isDisabled) ? vmcModeFromValue(larg->value) : VMC_MODE_GAME;
 }

@@ -258,6 +258,39 @@ static int anyEnabled(CheatList *list) {
 
 static int isHook(uint32_t addr) { return (addr & 0xfe000000) == 0x90000000; }
 
+// Neutrino's engine reads the code list up to the first 0x00000000 0x00000000
+// pair (ee_core cheat_api.c SetupCheats), so that pair can't be written as
+// is. It turns up as the second line of a type 4 serial write that writes
+// zeros, e.g. "40365860 00160001 / 00000000 00000000": those become one
+// type 2 32-bit write per address. Any other all-zero pair is dropped.
+// Returns how many address/value pairs code j of c turns into (written to
+// out when it isn't NULL, which needs room for CHEAT_MAX_CODES pairs: more
+// can't fit in the engine anyway), and sets
+// *used to the number of input pairs it took.
+static int expandCode(CheatList *list, Cheat *c, int j, uint32_t *out, int *used) {
+  uint32_t addr = list->codes[(c->firstCode + j) * 2];
+  uint32_t val = list->codes[(c->firstCode + j) * 2 + 1];
+  *used = 1;
+  if (!addr && !val)
+    return 0;
+  if ((addr >> 28) == 4 && j + 1 < c->codeCount && !list->codes[(c->firstCode + j + 1) * 2] &&
+      !list->codes[(c->firstCode + j + 1) * 2 + 1]) {
+    *used = 2;
+    uint32_t n = (val >> 16) > CHEAT_MAX_CODES ? CHEAT_MAX_CODES : (val >> 16), step = (val & 0xffff) * 4, a = addr & 0x0fffffff;
+    if (out)
+      for (uint32_t k = 0; k < n; k++) {
+        out[k * 2] = 0x20000000 | ((a + k * step) & 0x0fffffff);
+        out[k * 2 + 1] = 0;
+      }
+    return n;
+  }
+  if (out) {
+    out[0] = addr;
+    out[1] = val;
+  }
+  return 1;
+}
+
 void countCheatCodes(CheatList *list, int *codes, int *hooks) {
   *codes = *hooks = 0;
   if (!anyEnabled(list))
@@ -266,57 +299,97 @@ void countCheatCodes(CheatList *list, int *codes, int *hooks) {
     Cheat *c = &list->cheats[i];
     if (!c->isMaster && !c->enabled)
       continue;
-    for (int j = 0; j < c->codeCount; j++) {
+    for (int j = 0, used; j < c->codeCount; j += used) {
+      int n = expandCode(list, c, j, NULL, &used);
       if (c->isMaster && isHook(list->codes[(c->firstCode + j) * 2]))
-        (*hooks)++;
+        *hooks += n;
       else
-        (*codes)++;
+        *codes += n;
     }
   }
 }
 
-int writeCheatConfig(CheatList *list, const char *path) {
-  if (!anyEnabled(list))
+int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
+  int hasCheats = list && anyEnabled(list);
+  if (!hasCheats && !(settings && settings[0]))
     return 0;
   FILE *f = fopen(path, "wb");
   if (!f)
     return -EIO;
-  fputs("# Written by NHDDL at launch: the cheats chosen for this title\ncheats = [\n", f);
+  fputs("# Written by NHDDL at launch: this title's settings and cheats\n", f);
+  if (settings)
+    fputs(settings, f);
+  if (!hasCheats)
+    return fclose(f) ? -EIO : 1;
+  // Neutrino reads the list from the eecore table (loader config.c,
+  // load_config_eecore), like compat.toml's eecore.cheats
+  fputs("[eecore]\ncheats = [\n", f);
   int written = 0, codes = 0, hooks = 0;
+  static uint32_t pairs[CHEAT_MAX_CODES * 2];
   // Mastercodes first, then the chosen cheats, all within the engine limits
   for (int pass = 0; pass < 2; pass++) {
     for (int i = 0; i < list->total; i++) {
       Cheat *c = &list->cheats[i];
       if ((pass == 0) ? !c->isMaster : (c->isMaster || !c->enabled))
         continue;
-      for (int j = 0; j < c->codeCount; j++) {
-        uint32_t addr = list->codes[(c->firstCode + j) * 2];
-        uint32_t val = list->codes[(c->firstCode + j) * 2 + 1];
-        int hook = c->isMaster && isHook(addr);
-        if (hook ? (hooks >= CHEAT_MAX_HOOKS) : (codes >= CHEAT_MAX_CODES)) {
-          DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
-          break;
+      int full = 0;
+      for (int j = 0, used; j < c->codeCount && !full; j += used) {
+        int n = expandCode(list, c, j, pairs, &used);
+        for (int k = 0; k < n; k++) {
+          uint32_t addr = pairs[k * 2], val = pairs[k * 2 + 1];
+          int hook = c->isMaster && isHook(addr);
+          if (hook ? (hooks >= CHEAT_MAX_HOOKS) : (codes >= CHEAT_MAX_CODES)) {
+            DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
+            full = 1;
+            break;
+          }
+          hook ? hooks++ : codes++;
+          fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
+          written++;
         }
-        hook ? hooks++ : codes++;
-        fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
-        written++;
       }
     }
   }
   fputs("]\n", f);
   if (fclose(f))
     return -EIO;
-  return written;
+  return written + 1;
+}
+
+// Arguments that hold long paths. They are passed in the config file, as
+// Neutrino's default_<name> settings, instead of on the command line: the
+// PS2 kernel passes at most 256 bytes of arguments to a program, and a
+// launch with more than that hangs on a black screen before Neutrino starts
+static const char *const movedArguments[] = {"dvd", "mc0", "mc1"};
+#define MOVED_ARGUMENT_COUNT (int)(sizeof(movedArguments) / sizeof(movedArguments[0]))
+
+// The settings lines of the launch config that was written last
+static char launchSettings[MOVED_ARGUMENT_COUNT * (PATH_MAX * 2 + 32)];
+static int launchSettingsWritten = 0;
+
+const char *launchConfigSettings(void) {
+  return launchSettingsWritten ? launchSettings : "";
+}
+
+// Appends default_<name> = "<value>" to out as a TOML basic string
+static void appendSetting(char *out, size_t size, const char *name, const char *value) {
+  size_t n = strlen(out);
+  n += snprintf(out + n, size - n, "default_%s = \"", name);
+  for (const char *c = value; *c && n + 4 < size; c++) {
+    if (*c == '"' || *c == '\\')
+      out[n++] = '\\';
+    out[n++] = *c;
+  }
+  snprintf(out + n, size - n, "\"\n");
 }
 
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath) {
   // Without a cheat setting for the title, the defaults apply
   Argument *arg = getArgument(arguments, CHEAT_ARGUMENT);
+  int wanted = 1;
   if (arg) {
-    int wanted = !arg->isDisabled && arg->value && arg->value[0];
+    wanted = !arg->isDisabled && arg->value && arg->value[0];
     arg->isDisabled = 1; // never passed to Neutrino as is
-    if (!wanted)
-      return;
   }
 
   Argument *cfg = getArgument(arguments, "cfg");
@@ -325,46 +398,73 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
     return;
   }
 
-  CheatList list;
-  if (loadCheats(&list, target)) {
-    DPRINTF("WARN: no cheat file for %s\n", target->id);
-    return;
+  // The long path arguments go into the config file
+  char *settings = launchSettings;
+  launchSettingsWritten = 0;
+  settings[0] = '\0';
+  Argument *moved[MOVED_ARGUMENT_COUNT];
+  for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++) {
+    moved[i] = getArgument(arguments, movedArguments[i]);
+    if (moved[i] && (moved[i]->isDisabled || !moved[i]->value || !moved[i]->value[0]))
+      moved[i] = NULL;
+    if (moved[i])
+      appendSetting(settings, sizeof(launchSettings), movedArguments[i], moved[i]->value);
   }
-  if (arg)
-    applyCheatSelection(&list, arg->value);
-  else
-    applyDefaultCheats(&list);
+
+  CheatList list;
+  int hasList = 0;
+  if (wanted) {
+    if (loadCheats(&list, target))
+      DPRINTF("WARN: no cheat file for %s\n", target->id);
+    else {
+      hasList = 1;
+      if (arg)
+        applyCheatSelection(&list, arg->value);
+      else
+        applyDefaultCheats(&list);
+    }
+  }
 
   // Neutrino reads -cfg files from config/ next to neutrino.elf, or from
-  // the folder itself in the flat layout
+  // the folder itself in the flat layout. Which one it uses can't be checked
+  // reliably from here (access() misreports files on some devices), so the
+  // file is written to both; the write into config/ fails when there is no
+  // such folder
   char path[PATH_MAX + 1];
   strncpy(path, neutrinoPath, PATH_MAX);
   path[PATH_MAX] = '\0';
   char *slash = strrchr(path, '/');
   if (!slash)
     slash = strrchr(path, ':');
-  if (!slash) {
+  int res = 0;
+  if (slash) {
+    slash[1] = '\0';
+    size_t dirLen = strlen(path);
+    static const char *const names[] = {"config/" LAUNCH_CONFIG_NAME ".toml", LAUNCH_CONFIG_NAME ".toml"};
+    for (int i = 0; i < 2; i++) {
+      path[dirLen] = '\0';
+      strncat(path, names[i], PATH_MAX - dirLen);
+      int written = writeCheatConfig(hasList ? &list : NULL, settings, path);
+      if (written > 0) {
+        DPRINTF("Wrote the launch config to %s\n", path);
+        res = written;
+      } else
+        DPRINTF("WARN: failed to write %s: %d\n", path, written);
+    }
+  }
+  if (hasList)
     freeCheats(&list);
-    return;
-  }
-  slash[1] = '\0';
-  size_t dirLen = strlen(path);
-  strncat(path, "config/system.toml", PATH_MAX - dirLen);
-  int hasConfigDir = !access(path, F_OK);
-  path[dirLen] = '\0';
-  strncat(path, hasConfigDir ? "config/nhddl-cheats.toml" : "nhddl-cheats.toml", PATH_MAX - dirLen);
+  if (res <= 0)
+    return; // the arguments stay on the command line, without cheats
 
-  int res = writeCheatConfig(&list, path);
-  freeCheats(&list);
-  if (res <= 0) {
-    DPRINTF("WARN: failed to write %s: %d\n", path, res);
-    return;
-  }
-  DPRINTF("Wrote %d cheat codes to %s\n", res, path);
+  launchSettingsWritten = 1;
+  for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++)
+    if (moved[i])
+      moved[i]->isDisabled = 1;
   if (cfg) {
     free(cfg->value);
-    cfg->value = strdup("nhddl-cheats");
+    cfg->value = strdup(LAUNCH_CONFIG_NAME);
     cfg->isDisabled = 0;
   } else
-    appendArgument(arguments, newArgument("cfg", "nhddl-cheats"));
+    appendArgument(arguments, newArgument("cfg", LAUNCH_CONFIG_NAME));
 }

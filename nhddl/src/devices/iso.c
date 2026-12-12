@@ -196,9 +196,15 @@ void processTitleID(TargetList *result, struct DeviceMapEntry *device) {
     uiSplashLogString(LEVEL_WARN, "Failed to load title ID cache, all ISOs will be rescanned\n");
     free(cache);
     cache = NULL;
-  } else if (cache->total != result->total) {
-    // Set flag if number of entries is different
-    isCacheUpdateNeeded = 1;
+  } else {
+    // Set flag if number of entries is different. The list holds every
+    // device's titles, the cache only this device's
+    int deviceTotal = 0;
+    for (Target *t = result->first; t != NULL; t = t->next)
+      if (t->device == device)
+        deviceTotal++;
+    if (cache->total != deviceTotal)
+      isCacheUpdateNeeded = 1;
   }
 
   // For every entry in target list, try to get title ID from cache
@@ -276,7 +282,7 @@ int storeTitleIDCache(TargetList *list, struct DeviceMapEntry *device) {
   int total = 0;
   Target *curTitle = list->first;
   while (curTitle != NULL) {
-    if (strlen(curTitle->id) == 11) {
+    if (strlen(curTitle->id) == 11 && curTitle->device == device) {
       total++;
     }
     curTitle = curTitle->next;
@@ -300,13 +306,14 @@ int storeTitleIDCache(TargetList *list, struct DeviceMapEntry *device) {
   buildConfigFilePath(cachePath, device->mountpoint, titleIDCacheFile);
 
   // Get path to config directory and make sure it exists
+  // stat() of a directory fails on udpfs even when it exists, and mkdir()
+  // then fails too, so carry on and let fopen() decide (as the last title
+  // file does in options.c)
   struct stat st;
   if (stat(dirPath, &st) == -1) {
     DPRINTF("Creating config directory: %s\n", dirPath);
-    if (mkdir(dirPath, 0777)) {
-      DPRINTF("ERROR: Failed to create directory\n");
-      return -EIO;
-    }
+    if (mkdir(dirPath, 0777))
+      DPRINTF("WARN: Failed to create directory, it may already exist\n");
   }
 
   // Open cache file for writing
