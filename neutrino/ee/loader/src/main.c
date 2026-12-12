@@ -142,6 +142,7 @@ void print_usage()
     printf("  -server=<a.b.c.d or host name>[:port]\n");
     printf("                    udpfs server that broadcast cannot reach (another subnet,\n");
     printf("                    the internet); replaces server= in the config\n");
+    printf("                    (a list uses only its first entry)\n");
     printf("  -key=<32 hex>     udpfs key for a server that requires one; replaces key=\n");
     printf("\n");
     printf("  --b               Break, all following parameters are passed to the ELF\n");
@@ -399,6 +400,42 @@ static void udpfs_set_arg(const char *prefix, const char *value)
         memcpy(m->args, out, n);
         m->arg_len = n;
         printf("%s: %s set by the launcher\n", m->sFileName, prefix);
+    }
+}
+
+/*
+ * Give every udpfs module one server= host. The in-game modules and the
+ * name checks below read server= as a single host, so a list from -server=
+ * or the config is cut to its first entry. NHDDL already passes just one.
+ */
+static void udpfs_use_first_server(void)
+{
+    char val[256], out[256];
+    int i, n;
+
+    for (i = 0; i < drv.mod.count; i++) {
+        struct SModule *m = &drv.mod.mod[i];
+        const char *v;
+        if (m->sFileName == NULL || strncmp(m->sFileName, "udpfs_", 6) != 0)
+            continue;
+        v = modargs_get(m->args, m->arg_len, "server=");
+        if (v == NULL)
+            continue;
+        n = udpfs_server_first(v, val, sizeof(val));
+        if (n == 0)
+            continue;
+        if (n < 0) {
+            printf("%s: server= is empty or too long, leaving it unchanged\n", m->sFileName);
+            continue;
+        }
+        n = modargs_set(m->args, m->arg_len, "server=", val, out, sizeof(out));
+        if (n < 0) {
+            printf("%s: cannot set server= (too long)\n", m->sFileName);
+            continue;
+        }
+        memcpy(m->args, out, n);
+        m->arg_len = n;
+        printf("%s: server= is a list, using only the first entry %s\n", m->sFileName, val);
     }
 }
 
@@ -906,6 +943,7 @@ int main(int argc, char *argv[])
      */
     if (sys.sServer != NULL)
         udpfs_set_arg("server=", sys.sServer);
+    udpfs_use_first_server();
     if (sys.sKey != NULL)
         udpfs_set_arg("key=", sys.sKey);
 
