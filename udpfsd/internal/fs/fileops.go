@@ -3,7 +3,6 @@ package fs
 import (
 	"errors"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,16 +26,19 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	openForWriting := open && !fileReadOnly
 
 	if wantWrite && (s.readOnly || open) {
-		log.Printf("fs: refusing to open %s for writing: file already opened or FS is read-only", fullPath)
+		logger().Warn("refusing to open for writing: already open, or the share is read-only", "path", s.rel(fullPath))
+		s.stats.openRefused.Add(1)
 		return 0, udpfs.StatInfo{}, os.ErrPermission
 	}
 	// Creating or truncating changes the share too, whatever the access mode
 	if (wantWrite || flag&(os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0) && !isDir && !s.canModify(fullPath) {
-		log.Printf("fs: refusing to open %s for writing: not in a writable directory", fullPath)
+		logger().Warn("refusing to open for writing: not in a writable folder", "path", s.rel(fullPath))
+		s.stats.openRefused.Add(1)
 		return 0, udpfs.StatInfo{}, os.ErrPermission
 	}
 	if !wantWrite && openForWriting {
-		log.Printf("fs: refusing to open %s for reading: file already opened for writing", fullPath)
+		logger().Warn("refusing to open for reading: already open for writing", "path", s.rel(fullPath))
+		s.stats.openRefused.Add(1)
 		return 0, udpfs.StatInfo{}, os.ErrPermission
 	}
 
@@ -77,7 +79,7 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 				compressedPath := strings.TrimSuffix(fullPath, filepath.Ext(fullPath))
 				if s.pathExists(compressedPath) {
 					// Handle compressed image
-					log.Printf("fs: decompressing %s\n", compressedPath)
+					logger().Info("decompressing", "path", s.rel(compressedPath))
 					var wrapper interfaces.FileObject
 					if cf, err := s.root.OpenFile(s.rel(compressedPath), os.O_RDONLY, 0); err == nil {
 						wrapper = compression.OpenFile(cf, compressedPath, s.compressionCacheSize)
@@ -115,7 +117,7 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 
 	f, err := s.root.OpenFile(s.rel(fullPath), flag, 0644)
 	if err != nil {
-		log.Printf("fs: failed to open file %s with flag 0x%x: %v\n", fullPath, flag, err)
+		logger().Warn("open failed", "path", s.rel(fullPath), "flag", flag, "err", err)
 		return 0, udpfs.StatInfo{}, err
 	}
 
@@ -149,7 +151,7 @@ func (s *Backend) Read(handle int32, size uint32, readBuffer []byte) (int32, []b
 
 	read, err := f.Read(readBuffer[:size])
 	if err != nil && err != os.ErrClosed && err != io.EOF {
-		log.Printf("fs: failed to read file %s: %v", f.Name(), err)
+		logger().Warn("read failed", "path", f.Name(), "err", err)
 		return 0, nil, err
 	}
 	return int32(read), readBuffer[:read], nil
@@ -232,7 +234,7 @@ func (s *Backend) CompleteWrite(handle int32) (n int32, err error) {
 		}
 		_, err = f.Write(data)
 		if err != nil {
-			log.Printf("fs: failed to write %s: %v", f.Name(), err)
+			logger().Warn("write failed", "path", f.Name(), "err", err)
 			return 0, err
 		}
 		return 0, nil
@@ -242,7 +244,7 @@ func (s *Backend) CompleteWrite(handle int32) (n int32, err error) {
 	}
 	written, err := f.Write(data)
 	if err != nil {
-		log.Printf("fs: failed to write %s: %v", f.Name(), err)
+		logger().Warn("write failed", "path", f.Name(), "err", err)
 		return 0, err
 	}
 	return int32(written), nil
@@ -379,7 +381,7 @@ func (s *Backend) Bread(handle int32, sectorNr int64, sectorCount uint16, readBu
 
 	n, err := f.Read(readBuffer[:readSize])
 	if err != nil && err != io.EOF {
-		log.Printf("fs: failed to read %s: %v", f.Name(), err)
+		logger().Warn("read failed", "path", f.Name(), "err", err)
 		return nil, err
 	}
 	readBuffer = readBuffer[:n]

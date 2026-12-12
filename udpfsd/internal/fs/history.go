@@ -3,7 +3,6 @@ package fs
 import (
 	"bytes"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,18 +41,18 @@ func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
 	name := filepath.Base(hostPath)
 	dir := filepath.Join(HistoryDir, name)
 	if err := s.root.MkdirAll(dir, 0755); err != nil {
-		log.Printf("fs: vmc history: %s: %v", dir, err)
+		logger().Warn("vmc history: can't make the folder", "path", dir, "err", err)
 		return
 	}
 	src, err := s.root.OpenFile(s.rel(hostPath), os.O_RDONLY, 0)
 	if err != nil {
-		log.Printf("fs: vmc history: %s: %v", hostPath, err)
+		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
 		return
 	}
 	defer src.Close()
 	data, err := io.ReadAll(src)
 	if err != nil {
-		log.Printf("fs: vmc history: %s: %v", hostPath, err)
+		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
 		return
 	}
 
@@ -67,21 +66,22 @@ func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
 	stamp := now.UTC().Format("20060102-150405") + ".bin"
 	tmp := filepath.Join(dir, ".tmp-"+stamp)
 	if err := s.writeAll(tmp, data); err != nil {
-		log.Printf("fs: vmc history: %s: %v", tmp, err)
+		logger().Warn("vmc history: can't write the copy", "path", tmp, "err", err)
 		s.root.Remove(tmp)
 		return
 	}
 	if err := s.root.Rename(tmp, filepath.Join(dir, stamp)); err != nil {
-		log.Printf("fs: vmc history: %s: %v", stamp, err)
+		logger().Warn("vmc history: can't rename the copy", "path", stamp, "err", err)
 		s.root.Remove(tmp)
 		return
 	}
-	log.Printf("fs: vmc history: saved %s as %s", name, stamp)
+	logger().Info("vmc history: saved a copy", "card", name, "copy", stamp)
+	s.stats.historySaved.Add(1)
 
 	versions = s.historyVersions(dir)
 	for len(versions) > s.vmcHistory {
 		if err := s.root.Remove(filepath.Join(dir, versions[0])); err != nil {
-			log.Printf("fs: vmc history: %v", err)
+			logger().Warn("vmc history: can't remove an old copy", "err", err)
 			break
 		}
 		versions = versions[1:]

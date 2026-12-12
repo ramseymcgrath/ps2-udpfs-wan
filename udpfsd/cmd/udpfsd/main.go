@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"github.com/pcm720/udpfsd/internal/logging"
+	"go.opentelemetry.io/otel/metric"
+	"log/slog"
 	"os"
 	"os/signal"
 	"slices"
@@ -36,7 +40,9 @@ var (
 	bindIP               = flag.String("bind", "", "Address and port for data connection (e.g. 0.0.0.0:62966 or 192.168.1.1:0)\nEnvironment variable: BIND (default :0 = any port)")
 	sectorSize           = flag.Int("sector-size", 512, "Sector size for block device\nEnvironment variable: SECTOR_SIZE")
 	readOnly             = flag.Bool("ro", false, "Serve in read-only mode\nEnvironment variable: RO")
-	verbose              = flag.Bool("verbose", false, "Verbose output\nEnvironment variable: VERBOSE")
+	verbose              = flag.Bool("verbose", false, "Verbose output (with -log-level unset, also logs at debug level)\nEnvironment variable: VERBOSE")
+	logFormat            = flag.String("log-format", "text", "Log format: text (key=value) or json\nEnvironment variable: LOG_FORMAT")
+	logLevel             = flag.String("log-level", "", "Lowest level logged: debug, info, warn or error (default info, or debug with -verbose)\nEnvironment variable: LOG_LEVEL")
 	followSymlinks       = flag.Bool("follow-symlinks", false, "Let symlinks under -fsroot point anywhere on the host. By default a path that leaves -fsroot through a symlink is refused\nEnvironment variable: FOLLOW_SYMLINKS")
 	v1AllowPublic        = flag.Bool("v1-allow-public", false, "v1 only: also serve clients with public IP addresses. v1 has no handshake, so a spoofed request can make the server send data to a third party; use -v2 for internet access instead\nEnvironment variable: V1_ALLOW_PUBLIC")
 	logMetrics           = flag.Bool("metrics", false, "Log metrics\nEnvironment variable: METRICS")
@@ -73,6 +79,17 @@ func main() {
 	}
 	flag.Parse()
 	loadEnvironment()
+	level := *logLevel
+	if level == "" {
+		level = "info"
+		if *verbose {
+			level = "debug"
+		}
+	}
+	if err := logging.Setup(os.Stderr, *logFormat, level); err != nil {
+		fmt.Fprintf(os.Stderr, "udpfsd: %v\n", err)
+		os.Exit(2)
+	}
 
 	if *genKey {
 		k := make([]byte, udprdma2.AuthKeyLen)
@@ -211,6 +228,23 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		sink = st
 		log.Printf("emitting DogStatsD metrics to %s", addr)
 	}
+	var meter metric.Meter
+	if otelEnabled() {
+		m, mp, err := setupOTel(context.Background())
+		if err != nil {
+			log.Fatalf("OpenTelemetry metrics: %v", err)
+		}
+		meter = m
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := mp.Shutdown(ctx); err != nil {
+				logging.Component("telemetry").Warn("flushing the metrics failed", "err", err)
+			}
+		}()
+		sink = metrics.Multi(sink, metrics.NewOTel(meter))
+		logging.Component("telemetry").Info("exporting OpenTelemetry metrics over OTLP/HTTP")
+	}
 	var keys udprdma2.KeySet
 	if *keysFile != "" {
 		f, err := os.Open(*keysFile)
@@ -268,14 +302,18 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		log.Fatalf("failed to start v2 server: %v", err)
 	}
 	defer server.Close()
+	if meter != nil {
+		registerServerMetrics(meter, server, fsbackend)
+	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, append([]os.Signal{syscall.SIGINT, syscall.SIGTERM}, statsSignals...)...)
 	for s := range sig {
 		st := server.Stats()
 		// SIGUSR1 (or shutdown) logs the counters; tests and operators read them.
-		log.Printf("udpfsd2 stats: sessions=%d resets=%d rebinds=%d resumes=%d dead_peers=%d write_dups=%d writes_applied=%d reissues_dropped=%d mutating_overlap=%d evicted=%d",
-			st.Sessions, st.Resets, st.Rebinds, st.Resumes, st.DeadPeers, st.WriteDups, st.WritesApplied,
-			st.ReissuesDropped, st.MutatingOverlap, st.Evicted)
+		slog.Info("udpfsd2 stats", "component", "udpfsd2", "sessions", st.Sessions, "resets", st.Resets,
+			"rebinds", st.Rebinds, "resumes", st.Resumes, "dead_peers", st.DeadPeers, "write_dups", st.WriteDups,
+			"writes_applied", st.WritesApplied, "reissues_dropped", st.ReissuesDropped,
+			"mutating_overlap", st.MutatingOverlap, "evicted", st.Evicted)
 		if !slices.Contains(statsSignals, s) {
 			log.Printf("%s signal received, shutting down gracefully", s)
 			return
@@ -394,6 +432,12 @@ func loadEnvironment() {
 		if cacheSizeVal, err := strconv.Atoi(value); err == nil {
 			*compressionCacheSize = cacheSizeVal
 		}
+	}
+	if value := envVarLookup("log-format", ""); value != "" {
+		*logFormat = value
+	}
+	if value := envVarLookup("log-level", *logLevel); value != "" {
+		*logLevel = value
 	}
 	if value := envVarLookup("vmc-template", *vmcTemplate); value != "" {
 		*vmcTemplate = value
