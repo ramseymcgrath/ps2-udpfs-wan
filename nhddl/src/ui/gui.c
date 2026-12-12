@@ -1114,9 +1114,6 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
 
   drawLaunchCard(target, NULL);
 
-  // Point mc0 at the title's own card
-  prepareVMCArguments(target, arguments);
-
   // Cleanup the UI and launch title
   closePad();
   closeUI();

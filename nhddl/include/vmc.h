@@ -33,4 +33,8 @@ int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t o
 // on the network share, or the card can't be opened.
 void prepareVMCArguments(Target *target, ArgumentList *arguments);
 
+// One line on what the last prepareVMCArguments call decided and why, for
+// the launch record ("" before the first call)
+const char *vmcLaunchStatus(void);
+
 #endif
