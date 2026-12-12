@@ -309,15 +309,21 @@ void countCheatCodes(CheatList *list, int *codes, int *hooks) {
   }
 }
 
-int writeCheatConfig(CheatList *list, const char *path) {
-  if (!anyEnabled(list))
+int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
+  int hasCheats = list && anyEnabled(list);
+  if (!hasCheats && !(settings && settings[0]))
     return 0;
   FILE *f = fopen(path, "wb");
   if (!f)
     return -EIO;
+  fputs("# Written by NHDDL at launch: this title's settings and cheats\n", f);
+  if (settings)
+    fputs(settings, f);
+  if (!hasCheats)
+    return fclose(f) ? -EIO : 1;
   // Neutrino reads the list from the eecore table (loader config.c,
   // load_config_eecore), like compat.toml's eecore.cheats
-  fputs("# Written by NHDDL at launch: the cheats chosen for this title\n[eecore]\ncheats = [\n", f);
+  fputs("[eecore]\ncheats = [\n", f);
   int written = 0, codes = 0, hooks = 0;
   static uint32_t pairs[CHEAT_MAX_CODES * 2];
   // Mastercodes first, then the chosen cheats, all within the engine limits
@@ -347,26 +353,36 @@ int writeCheatConfig(CheatList *list, const char *path) {
   fputs("]\n", f);
   if (fclose(f))
     return -EIO;
-  return written;
+  return written + 1;
+}
+
+// Arguments that hold long paths. They are passed in the config file, as
+// Neutrino's default_<name> settings, instead of on the command line: the
+// PS2 kernel passes at most 256 bytes of arguments to a program, and a
+// launch with more than that hangs on a black screen before Neutrino starts
+static const char *const movedArguments[] = {"dvd", "mc0", "mc1"};
+#define MOVED_ARGUMENT_COUNT (int)(sizeof(movedArguments) / sizeof(movedArguments[0]))
+
+// Appends default_<name> = "<value>" to out as a TOML basic string
+static void appendSetting(char *out, size_t size, const char *name, const char *value) {
+  size_t n = strlen(out);
+  n += snprintf(out + n, size - n, "default_%s = \"", name);
+  for (const char *c = value; *c && n + 4 < size; c++) {
+    if (*c == '"' || *c == '\\')
+      out[n++] = '\\';
+    out[n++] = *c;
+  }
+  snprintf(out + n, size - n, "\"\n");
 }
 
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath) {
   // Without a cheat setting for the title, the defaults apply
   Argument *arg = getArgument(arguments, CHEAT_ARGUMENT);
+  int wanted = 1;
   if (arg) {
-    int wanted = !arg->isDisabled && arg->value && arg->value[0];
+    wanted = !arg->isDisabled && arg->value && arg->value[0];
     arg->isDisabled = 1; // never passed to Neutrino as is
-    if (!wanted)
-      return;
   }
-
-#ifndef NHDDL_APPLY_CHEATS
-  // Games hang on a black screen before Neutrino reaches the network when
-  // cheats are passed to it, so they are kept in the title settings but not
-  // applied until that is fixed. Build with -DNHDDL_APPLY_CHEATS to apply them
-  DPRINTF("WARN: cheats are turned off in this build\n");
-  return;
-#endif
 
   Argument *cfg = getArgument(arguments, "cfg");
   if (cfg && !cfg->isDisabled) {
@@ -374,46 +390,71 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
     return;
   }
 
-  CheatList list;
-  if (loadCheats(&list, target)) {
-    DPRINTF("WARN: no cheat file for %s\n", target->id);
-    return;
+  // The long path arguments go into the config file
+  static char settings[MOVED_ARGUMENT_COUNT * (PATH_MAX * 2 + 32)];
+  settings[0] = '\0';
+  Argument *moved[MOVED_ARGUMENT_COUNT];
+  for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++) {
+    moved[i] = getArgument(arguments, movedArguments[i]);
+    if (moved[i] && (moved[i]->isDisabled || !moved[i]->value || !moved[i]->value[0]))
+      moved[i] = NULL;
+    if (moved[i])
+      appendSetting(settings, sizeof(settings), movedArguments[i], moved[i]->value);
   }
-  if (arg)
-    applyCheatSelection(&list, arg->value);
-  else
-    applyDefaultCheats(&list);
+
+  CheatList list;
+  int hasList = 0;
+  if (wanted) {
+    if (loadCheats(&list, target))
+      DPRINTF("WARN: no cheat file for %s\n", target->id);
+    else {
+      hasList = 1;
+      if (arg)
+        applyCheatSelection(&list, arg->value);
+      else
+        applyDefaultCheats(&list);
+    }
+  }
 
   // Neutrino reads -cfg files from config/ next to neutrino.elf, or from
-  // the folder itself in the flat layout
+  // the folder itself in the flat layout. Which one it uses can't be checked
+  // reliably from here (access() misreports files on some devices), so the
+  // file is written to both; the write into config/ fails when there is no
+  // such folder
   char path[PATH_MAX + 1];
   strncpy(path, neutrinoPath, PATH_MAX);
   path[PATH_MAX] = '\0';
   char *slash = strrchr(path, '/');
   if (!slash)
     slash = strrchr(path, ':');
-  if (!slash) {
+  int res = 0;
+  if (slash) {
+    slash[1] = '\0';
+    size_t dirLen = strlen(path);
+    static const char *const names[] = {"config/" LAUNCH_CONFIG_NAME ".toml", LAUNCH_CONFIG_NAME ".toml"};
+    for (int i = 0; i < 2; i++) {
+      path[dirLen] = '\0';
+      strncat(path, names[i], PATH_MAX - dirLen);
+      int written = writeCheatConfig(hasList ? &list : NULL, settings, path);
+      if (written > 0) {
+        DPRINTF("Wrote the launch config to %s\n", path);
+        res = written;
+      } else
+        DPRINTF("WARN: failed to write %s: %d\n", path, written);
+    }
+  }
+  if (hasList)
     freeCheats(&list);
-    return;
-  }
-  slash[1] = '\0';
-  size_t dirLen = strlen(path);
-  strncat(path, "config/system.toml", PATH_MAX - dirLen);
-  int hasConfigDir = !access(path, F_OK);
-  path[dirLen] = '\0';
-  strncat(path, hasConfigDir ? "config/nhddl-cheats.toml" : "nhddl-cheats.toml", PATH_MAX - dirLen);
+  if (res <= 0)
+    return; // the arguments stay on the command line, without cheats
 
-  int res = writeCheatConfig(&list, path);
-  freeCheats(&list);
-  if (res <= 0) {
-    DPRINTF("WARN: failed to write %s: %d\n", path, res);
-    return;
-  }
-  DPRINTF("Wrote %d cheat codes to %s\n", res, path);
+  for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++)
+    if (moved[i])
+      moved[i]->isDisabled = 1;
   if (cfg) {
     free(cfg->value);
-    cfg->value = strdup("nhddl-cheats");
+    cfg->value = strdup(LAUNCH_CONFIG_NAME);
     cfg->isDisabled = 0;
   } else
-    appendArgument(arguments, newArgument("cfg", "nhddl-cheats"));
+    appendArgument(arguments, newArgument("cfg", LAUNCH_CONFIG_NAME));
 }
