@@ -19,7 +19,7 @@ test_rapath_SRCS := test_rapath.c $(SRC)/rapath.c $(SRC)/ra.c
 test_stats_SRCS := test_stats.c $(SRC)/stats.c
 test_rxcopy_SRCS := test_rxcopy.c
 test_servers_SRCS := test_servers.c $(SRC)/servers.c $(SRC)/netargs.c
-test_core_SRCS := test_core.c $(SRC)/../udpfs_core.c $(SRC)/netargs.c
+test_core_SRCS := test_core.c $(SRC)/../udpfs_core.c $(SRC)/servers.c $(SRC)/netargs.c
 test_core_HDRS := $(wildcard stubs/*.h $(SRC)/../*.h)
 
 $(OUT)/plain/test_core $(OUT)/asan/test_core: CFLAGS += -DFEATURE_UDPFS_IOMAN -Istubs -I$(SRC)/.. -I../../../ministack/include
