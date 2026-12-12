@@ -4,7 +4,7 @@ UDPFS_FHI   ?= 0
 
 IOP_CFLAGS += -mno-check-zero-division -I../smap/include -I../ministack/include
 
-IOP_OBJS_COMMON = main.o imports.o exports.o v2/conn.o v2/wire2.o v2/rxmap.o v2/rto.o v2/stats.o v2/hmac_sha256.o v2/netargs.o
+IOP_OBJS_COMMON = main.o imports.o exports.o v2/conn.o v2/wire2.o v2/rxmap.o v2/rto.o v2/stats.o v2/hmac_sha256.o v2/netargs.o v2/servers.o
 
 ifeq ($(UDPFS_BD),1)
   IOP_CFLAGS += -DUDPRDMA_MAX_SOCKETS=1 -DFEATURE_UDPFS_BD
