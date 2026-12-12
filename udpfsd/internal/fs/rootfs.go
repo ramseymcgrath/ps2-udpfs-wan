@@ -56,6 +56,9 @@ func (s *Backend) readDir(hostPath string) ([]os.DirEntry, error) {
 	}
 	defer d.Close()
 	entries, err := d.ReadDir(-1)
+	if hostPath == s.fsRoot {
+		entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == ChecksumPath })
+	}
 	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	return entries, err
 }

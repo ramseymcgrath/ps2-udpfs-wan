@@ -15,7 +15,16 @@ import (
 )
 
 func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat udpfs.StatInfo, err error) {
-	// Get full path
+	name, target, _ := strings.Cut(strings.TrimLeft(strings.ReplaceAll(path, "\\", "/"), "/"), "/")
+	checksum := name == ChecksumPath
+	if checksum {
+		if flag != os.O_RDONLY || isDir {
+			s.stats.openRefused.Add(1)
+			return 0, stat, os.ErrPermission
+		}
+		path = target
+	}
+
 	fullPath, ok := s.resolvePath(path)
 	if !ok {
 		return 0, udpfs.StatInfo{}, os.ErrNotExist
@@ -63,38 +72,42 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	// Handle files
 	//
 
-	// Check if file exists
-	exists := fullPath != "" && s.pathExists(fullPath)
+	info, statErr := s.root.Stat(s.rel(fullPath))
+	exists := statErr == nil
 	created := false
-	if !exists && fullPath != "" && s.createGameCard(fullPath) {
-		exists, created = true, true
+	if !exists && s.createGameCard(fullPath) {
+		info, statErr = s.root.Stat(s.rel(fullPath))
+		exists, created = statErr == nil, true
 	}
 
-	if s.enableCompression {
-		if !exists {
-			// If requested file doesn't exist and decompression is enabled,
-			// check if any of supported compressed ISO types are present
-			if strings.ToLower(filepath.Ext(fullPath)) == ".iso" {
-				// If path has .iso extension, trim it and probe every supported extension
-				compressedPath := strings.TrimSuffix(fullPath, filepath.Ext(fullPath))
-				if s.pathExists(compressedPath) {
-					// Handle compressed image
-					logger().Info("decompressing", "path", s.rel(compressedPath))
-					var wrapper interfaces.FileObject
-					if cf, err := s.root.OpenFile(s.rel(compressedPath), os.O_RDONLY, 0); err == nil {
-						wrapper = compression.OpenFile(cf, compressedPath, s.compressionCacheSize)
-					}
-					if wrapper != nil {
-						st, _ := wrapper.Stat()
-						handle := s.allocHandle(s.newFileHandle(wrapper, true))
-						if handle < 0 {
-							wrapper.Close()
-							return handle, udpfs.StatInfo{}, nil
-						}
-						return handle, udpfs.StatInfoFromFile(st), nil
-					}
-				}
-			}
+	src := readSource{path: fullPath}
+	if !exists && s.enableCompression && strings.EqualFold(filepath.Ext(fullPath), ".iso") {
+		image := strings.TrimSuffix(fullPath, filepath.Ext(fullPath))
+		if slices.Contains(compression.GetSupportedExtensions(), strings.ToLower(filepath.Ext(image))) {
+			info, statErr = s.root.Stat(s.rel(image))
+			src = readSource{path: image, compressed: statErr == nil}
+		}
+	}
+	if checksum {
+		if statErr != nil {
+			return 0, stat, os.ErrNotExist
+		}
+		if !info.Mode().IsRegular() {
+			return 0, stat, os.ErrInvalid
+		}
+		f, err := s.openChecksum(src, info, fullPath)
+		if err != nil {
+			return 0, stat, err
+		}
+		return s.registerFile(f, true)
+	}
+	if src.compressed || (exists && flag == os.O_RDONLY) {
+		f, err := s.openReadOnly(src)
+		if err == nil {
+			return s.registerFile(f, true)
+		}
+		if !src.compressed || flag&os.O_CREATE == 0 {
+			return 0, stat, err
 		}
 	}
 
@@ -121,7 +134,32 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		return 0, udpfs.StatInfo{}, err
 	}
 
-	handle = s.allocHandle(s.newFileHandle(f, (flag&(os.O_RDWR|os.O_WRONLY) == 0)))
+	return s.registerFile(f, !wantWrite)
+}
+
+type readSource struct {
+	path       string
+	compressed bool
+}
+
+func (s *Backend) openReadOnly(src readSource) (interfaces.FileObject, error) {
+	f, err := s.root.OpenFile(s.rel(src.path), os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !src.compressed {
+		return f, nil
+	}
+	logger().Info("decompressing", "path", s.rel(src.path))
+	wrapper := compression.OpenFile(f, src.path, s.compressionCacheSize)
+	if wrapper == nil {
+		return nil, os.ErrNotExist
+	}
+	return wrapper, nil
+}
+
+func (s *Backend) registerFile(f interfaces.FileObject, readOnly bool) (int32, udpfs.StatInfo, error) {
+	handle := s.allocHandle(s.newFileHandle(f, readOnly))
 	if handle < 0 {
 		f.Close()
 		return handle, udpfs.StatInfo{}, nil

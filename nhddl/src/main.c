@@ -7,6 +7,7 @@
 #include "neutrino.h"
 #include "options.h"
 #include "target.h"
+#include "localcopy.h"
 #include "ui/ui.h"
 #include <ctype.h>
 #include <debug.h>
@@ -139,6 +140,7 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  mergeTargetLists(titles);
   if (titles->total == 0) {
     freeTargetList(titles);
     uiSplashLogString(LEVEL_WARN, "No targets found\n");

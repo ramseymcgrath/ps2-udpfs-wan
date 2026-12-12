@@ -2,7 +2,9 @@ package udpfsd2
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math/rand"
 	"net"
 	"os"
@@ -877,5 +879,30 @@ func TestGetstatNow(t *testing.T) {
 	got := time.Date(int(m[6])|int(m[7])<<8, time.Month(m[5]), int(m[4]), int(m[3]), int(m[2]), int(m[1]), 0, time.UTC)
 	if got.Before(before.Truncate(time.Second)) || got.After(after) {
 		t.Fatalf("now = %v, want between %v and %v", got, before, after)
+	}
+}
+
+func TestOpenChecksum(t *testing.T) {
+	e := newEnv(t, Config{})
+	data := randBytes(211, 128<<10)
+	e.file(t, "game.iso", data)
+	c := dial(t, e.srv.DiscoveryAddr().String(), 0x1005, udpfs2client.Options{})
+	const path = "/" + fs.ChecksumPath + "/game.iso"
+	h, err := c.Open(path, oRDONLY)
+	if err != udpfs.Errno(-udpfs.EAGAIN) {
+		t.Fatalf("first open: got %v, want EAGAIN", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for err == udpfs.Errno(-udpfs.EAGAIN) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		h, err = c.Open(path, oRDONLY)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Read(h, 0, 128)
+	want := fmt.Sprintf("%x\n", sha256.Sum256(data))
+	if err != nil || string(got) != want {
+		t.Fatalf("checksum = %q, %v, want %q", got, err, want)
 	}
 }

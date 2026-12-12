@@ -255,6 +255,10 @@ func (s *Backend) HandleIsCurrent(handle int32, clientPath string) bool {
 	if f == nil {
 		return false
 	}
+	// A checksum must be checked against the source on every open.
+	if _, ok := f.obj.(*checksumFile); ok {
+		return false
+	}
 	resolved, ok := s.resolvePath(clientPath)
 	if !ok {
 		return false

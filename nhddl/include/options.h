@@ -39,11 +39,11 @@ int getLastLaunchedTitle(char *titlePath);
 int updateLastLaunchedTitle(struct DeviceMapEntry *device, char *titlePath);
 
 // Generates ArgumentList from global config file located on device
-// Will reinitialize result without clearing existing contents. On error, result will contain invalid pointer.
+// Will reinitialize result without clearing existing contents.
 int getGlobalLaunchArguments(ArgumentList *result, struct DeviceMapEntry *device);
 
 // Generates ArgumentList from title-specific config file.
-// Will reinitialize result without clearing existing contents. On error, result will contain invalid pointer.
+// Will reinitialize result without clearing existing contents.
 int getTitleLaunchArguments(ArgumentList *result, Target *target);
 
 // Saves title launch arguments to title-specific config file.

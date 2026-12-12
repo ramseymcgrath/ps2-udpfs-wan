@@ -1,5 +1,6 @@
-// Per-game memory cards on the network share
+// Per-game memory cards on the network share and local drives
 #include "vmc.h"
+#include "localcopy.h"
 #include "devices/devices.h"
 #include "dprintf.h"
 #include <errno.h>
@@ -44,6 +45,35 @@ int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t o
   return 0;
 }
 
+int vmcLocalPath(const char *mountpoint, const char *sharedPath, const char *id, char *out, size_t len) {
+  if (sharedPath && *sharedPath)
+    return vmcGamePath(sharedPath, id, out, len);
+  if (!id || !*id)
+    return -1;
+  int n = snprintf(out, len, "%s/VMC/%s_0.bin", mountpoint, id);
+  return n < 0 || (size_t)n >= len ? -1 : 0;
+}
+
+int vmcDevicePath(struct DeviceMapEntry *device, const char *id, char *out, size_t len) {
+  ArgumentList *globals = calloc(1, sizeof(*globals));
+  if (!globals)
+    return -1;
+  // The options parser already prefixes paths starting with a slash.
+  int res = getGlobalLaunchArguments(globals, device);
+  if (!res || res == -ENOENT) {
+    Argument *mc0 = getArgument(globals, "mc0");
+    const char *shared = mc0 && !mc0->isDisabled ? mc0->value : NULL;
+    if (isLocalDrive(device))
+      res = vmcLocalPath(device->mountpoint, shared, id, out, len);
+    else
+      res = shared && *shared ? vmcGamePath(shared, id, out, len) : 1;
+  } else {
+    res = -1;
+  }
+  freeArgumentList(globals);
+  return res;
+}
+
 // access() and stat() don't report files reliably on udpfs, so a card exists
 // when it opens. It is opened for reading and writing, as Neutrino opens it:
 // after a reboot the server still holds the card open for the last game
@@ -79,6 +109,21 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments) {
     snprintf(vmcStatus, sizeof(vmcStatus), "memory card: off for this title");
     return;
   }
+  char path[PATH_MAX + 1];
+  if (mode == VMC_MODE_GAME && isLocalDrive(target->device) && (!mc0 || (mc0->isGlobal && !mc0->isDisabled))) {
+    if (vmcDevicePath(target->device, target->id, path, sizeof(path)) || !cardOpens(path)) {
+      snprintf(vmcStatus, sizeof(vmcStatus), "memory card: local game card unavailable, keeping configured settings");
+      return;
+    }
+    if (mc0) {
+      free(mc0->value);
+      mc0->value = strdup(path);
+    } else {
+      insertArgument(arguments, "mc0", path);
+    }
+    snprintf(vmcStatus, sizeof(vmcStatus), "memory card: %s", path);
+    return;
+  }
   // Per-game cards need a shared card to start from, and are only made on
   // the network share. A title config's own mc0 always wins
   if (mode == VMC_MODE_SHARED || !mc0 || mc0->isDisabled || !mc0->isGlobal || !mc0->value) {
@@ -91,7 +136,6 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments) {
     return;
   }
 
-  char path[PATH_MAX + 1];
   if (vmcGamePath(mc0->value, target->id, path, sizeof(path))) {
     DPRINTF("WARN: no per-game card path for %s\n", target->id);
     snprintf(vmcStatus, sizeof(vmcStatus), "memory card: no per-game card (no path for ID '%s' from %s)", target->id, mc0->value);
