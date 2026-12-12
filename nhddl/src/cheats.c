@@ -475,7 +475,7 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
   // Neutrino reads -cfg files from config/ next to neutrino.elf, or from
   // the folder itself in the flat layout. Which one it uses can't be checked
   // reliably from here (access() misreports files on some devices), so the
-  // file is written to both; the write into config/ fails when there is no
+  // file is written to both. The write into config/ fails when there is no
   // such folder
   char path[PATH_MAX + 1];
   strncpy(path, neutrinoPath, PATH_MAX);

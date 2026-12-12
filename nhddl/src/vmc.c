@@ -99,7 +99,7 @@ void prepareVMCArguments(Target *target, ArgumentList *arguments) {
   }
   // The server makes a missing card from the shared one when it's first
   // opened (udpfsd -vmc-template). Opening it here makes sure it exists
-  // before Neutrino needs it; a server that doesn't make cards leaves the
+  // before Neutrino needs it. A server that doesn't make cards leaves the
   // game on the shared card
   errno = 0;
   if (!cardOpens(path)) {

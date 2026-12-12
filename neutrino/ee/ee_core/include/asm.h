@@ -18,7 +18,7 @@ void CleanExecPS2(void *epc, void *gp, int argc, char **argv);
 
 // Power button trap (asm.S). g_poff_armed is set while a game runs.
 // g_poff_ksp is the stack pointer Hook_SifSetDma sees for a SifSetDma called
-// from a thread; it is recorded by calling SifSetDma(NULL, 0) once
+// from a thread. It is recorded by calling SifSetDma(NULL, 0) once
 extern u32 g_poff_armed;
 extern u32 g_poff_ksp;
 

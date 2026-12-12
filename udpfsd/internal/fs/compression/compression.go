@@ -159,7 +159,7 @@ func GetStatFile(f *os.File, hostPath string) os.FileInfo {
 	return fstat
 }
 
-// fdPath names the file f has open (Linux and macOS; CHD needs cgo, which
+// fdPath names the file f has open (Linux and macOS only: CHD needs cgo, which
 // Windows builds don't use).
 func fdPath(f *os.File) string {
 	return "/dev/fd/" + strconv.Itoa(int(f.Fd()))

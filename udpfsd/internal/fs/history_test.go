@@ -58,7 +58,7 @@ func TestVMCHistory(t *testing.T) {
 		t.Fatalf("history after create: %v", h)
 	}
 
-	// Each write open of a changed card keeps a copy; reads never do
+	// Each write open of a changed card keeps a copy. Reads never do
 	base := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
 	for i, content := range []string{"one", "one", "two", "three"} {
 		if err := os.WriteFile(card, []byte(content), 0644); err != nil {
@@ -68,7 +68,7 @@ func TestVMCHistory(t *testing.T) {
 		openRW(t, be, "VMC/SLUS_123.45_0.bin", os.O_RDONLY)
 	}
 	h := historyFiles(t, root, "SLUS_123.45_0.bin")
-	// "one" twice is one copy; keep 2 drops it
+	// "one" twice is one copy, and keep 2 drops it
 	want := []string{"20261211-200200.bin", "20261211-200300.bin"}
 	if len(h) != 2 || h[0] != want[0] || h[1] != want[1] {
 		t.Fatalf("history = %v, want %v", h, want)

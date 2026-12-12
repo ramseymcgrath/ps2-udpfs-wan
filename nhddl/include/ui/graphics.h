@@ -16,7 +16,7 @@ static const uint64_t HeaderTextColor = GS_SETREG_RGBA(0x60, 0x60, 0x60, 0x80);
 static const uint64_t WarnTextColor = GS_SETREG_RGBA(0x60, 0x60, 0x00, 0x80);
 static const uint64_t ErrorTextColor = GS_SETREG_RGBA(0x60, 0x00, 0x00, 0x80);
 
-// Shapes (untextured, so 0xFF is full brightness; 0x80 alpha is opaque)
+// Shapes (untextured, so 0xFF is full brightness and 0x80 alpha is opaque)
 static const uint64_t BGTopColor = GS_SETREG_RGBA(0x16, 0x1E, 0x34, 0x80);
 static const uint64_t BGBottomColor = GS_SETREG_RGBA(0x03, 0x04, 0x0A, 0x80);
 static const uint64_t PanelColor = GS_SETREG_RGBA(0x00, 0x00, 0x00, 0x50);
@@ -56,7 +56,7 @@ typedef enum {
 // Fills the screen with the background gradient
 void drawBackground();
 
-// Draws a filled rectangle; alpha below 0x80 blends with what is behind it
+// Draws a filled rectangle. Alpha below 0x80 blends with what is behind it
 void drawRect(float x1, float y1, float x2, float y2, int z, uint64_t color);
 
 // Initializes and uploads graphics resources to GS VRAM
