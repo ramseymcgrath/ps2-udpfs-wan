@@ -46,13 +46,15 @@ Target *copyTarget(Target *src) {
   copy->name = strdup(src->name);
   copy->id = strdup(src->id);
   copy->device = src->device;
+  copy->remotePath = src->remotePath ? strdup(src->remotePath) : NULL;
+  copy->remoteDevice = src->remoteDevice;
 
   return copy;
 }
 
 // Converts lowercase ASCII string into uppercase
 void toUppercase(char *str) {
-  for (int i = 0; i <= strlen(str); i++)
+  for (int i = 0; str[i]; i++)
     if (str[i] >= 0x61 && str[i] <= 0x7A) {
       str[i] -= 32;
     }
@@ -139,6 +141,7 @@ Target *freeTarget(TargetList *targetList, Target *target) {
   }
 
   free(target->fullPath);
+  free(target->remotePath);
   free(target->name);
   if (target->id != NULL)
     free(target->id);
