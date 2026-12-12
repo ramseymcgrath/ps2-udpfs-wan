@@ -94,7 +94,7 @@ func main() {
 	if *genKey {
 		k := make([]byte, udprdma2.AuthKeyLen)
 		if _, err := rand.Read(k); err != nil {
-			log.Fatal(err)
+			fatal(err)
 		}
 		fmt.Println(hex.EncodeToString(k))
 		return
@@ -155,7 +155,7 @@ func main() {
 	if *keysFile != "" && !*protoV2 {
 		// v1 has no key check: starting it here would serve everyone
 		// while looking protected.
-		log.Fatalf("-keys needs the v2 protocol: add -v2 (or PROTO=2)")
+		fatalf("-keys needs the v2 protocol: add -v2 (or PROTO=2)")
 	}
 	if *protoV2 {
 		runV2(fsbackend, peerTimeoutDuration)
@@ -183,11 +183,11 @@ func main() {
 	// Initialize server
 	server, err := udpfsd.New(opts...)
 	if err != nil {
-		log.Fatalf("failed to initialize server: %v", err)
+		fatalf("failed to initialize server: %v", err)
 	}
 
 	if err := server.Start(); err != nil {
-		log.Fatalf("failed to start server: %v", err)
+		fatalf("failed to start server: %v", err)
 	}
 	defer server.Close()
 
@@ -216,14 +216,14 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *deadPeer != "" {
 		var err error
 		if dp, err = time.ParseDuration(*deadPeer); err != nil {
-			log.Fatalf("bad dead-peer duration %q: %v", *deadPeer, err)
+			fatalf("bad dead-peer duration %q: %v", *deadPeer, err)
 		}
 	}
 	var sink metrics.Sink = metrics.Nop()
 	if addr := os.Getenv("DOGSTATSD_ADDR"); addr != "" {
 		st, err := metrics.NewStatsd(addr)
 		if err != nil {
-			log.Fatalf("bad DOGSTATSD_ADDR %q: %v", addr, err)
+			fatalf("bad DOGSTATSD_ADDR %q: %v", addr, err)
 		}
 		sink = st
 		log.Printf("emitting DogStatsD metrics to %s", addr)
@@ -232,7 +232,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if otelEnabled() {
 		m, mp, err := setupOTel(context.Background())
 		if err != nil {
-			log.Fatalf("OpenTelemetry metrics: %v", err)
+			fatalf("OpenTelemetry metrics: %v", err)
 		}
 		meter = m
 		defer func() {
@@ -249,12 +249,12 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *keysFile != "" {
 		f, err := os.Open(*keysFile)
 		if err != nil {
-			log.Fatalf("keys: %v", err)
+			fatalf("keys: %v", err)
 		}
 		keys, err = udprdma2.ParseKeys(f)
 		f.Close()
 		if err != nil {
-			log.Fatalf("keys: %s: %v", *keysFile, err)
+			fatalf("keys: %s: %v", *keysFile, err)
 		}
 		// An empty file still means "keys required": it lets nobody in.
 		if _, any := keys[udprdma2.AnyDevice]; any {
@@ -274,7 +274,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *authLockout != "" {
 		var err error
 		if lockout, err = time.ParseDuration(*authLockout); err != nil {
-			log.Fatalf("bad auth-lockout duration %q: %v", *authLockout, err)
+			fatalf("bad auth-lockout duration %q: %v", *authLockout, err)
 		}
 	}
 	nstatAddr := ""
@@ -299,7 +299,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		Verbose:       *verbose,
 	})
 	if err != nil {
-		log.Fatalf("failed to start v2 server: %v", err)
+		fatalf("failed to start v2 server: %v", err)
 	}
 	defer server.Close()
 	if meter != nil {
@@ -459,4 +459,18 @@ func envVarLookup(key string, defaultValue string) string {
 		return value
 	}
 	return defaultValue
+}
+
+// fatalf logs a startup error at error level, so it shows at every
+// LOG_LEVEL, and exits. log.Fatal would go through the log bridge, which
+// logs at most a warning.
+func fatalf(format string, args ...any) {
+	slog.Error(fmt.Sprintf(format, args...))
+	os.Exit(1)
+}
+
+// fatal is fatalf for a plain value, like log.Fatal.
+func fatal(args ...any) {
+	slog.Error(fmt.Sprint(args...))
+	os.Exit(1)
 }
