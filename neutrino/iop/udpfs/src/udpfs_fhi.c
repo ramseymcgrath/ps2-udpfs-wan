@@ -14,6 +14,8 @@
  * Module args (bsd-udpfs*.toml, udpfs_fhi args):
  *   ra=<KiB>   read-ahead ring (default FHI_RA_DEFAULT_KIB; 0 = off; less
  *              than two 64 KiB slots = off). Halved until it allocates.
+ *   rawin=<slots>  read-ahead start window (0 or absent = from RTT).
+ *   ddepth=<n>     direct reads in flight (0 or absent = from RTT).
  *   mtu=<B>    max payload hint for the connect probe (0 = probe).
  *   rlim=<s>   demand reads give up after this many seconds (default 600,
  *              0 = never). Writes never give up.
@@ -56,6 +58,7 @@ static rp_t g_rp;
 static uint32_t g_gen;
 static uint32_t g_mem_kb; /* IOP free KiB at module start (NSTAT mem) */
 static uint32_t g_ra_kib = FHI_RA_DEFAULT_KIB, g_rlim_s = 600, g_mtu = 0;
+static uint32_t g_rawin, g_ddepth;
 
 /* ---- rapath ops over udprdma ---- */
 
@@ -164,6 +167,14 @@ static void o_idle(void *ctx)
 {
     (void)ctx;
     WaitSema(g_kick);
+}
+
+static uint32_t o_srtt(void *ctx)
+{
+    uint32_t ms, retx;
+    (void)ctx;
+    udpfs_core_get_rtt(&ms, &retx);
+    return ms * 1000u;
 }
 
 static uint32_t o_now(void *ctx)
@@ -332,6 +343,8 @@ static void stats_hook(void *ctx, nstat_t *out)
     out->sum = g_rp.st.pf_sum;
     out->sumbad = g_rp.st.pf_badsum;
     out->raoff = g_rp.pf_off;
+    out->rawin = g_rp.ra.win_start;
+    out->ddepth = g_rp.ddepth;
     {
         static uint32_t prev_bad;
         static uint8_t prev_off;
@@ -398,6 +411,7 @@ int fhi_init(int argc, char *argv[])
                                       .unlock = o_unlock,
                                       .kick = o_kick,
                                       .idle = o_idle,
+                                      .srtt_us = o_srtt,
                                       .now_ms = o_now};
     rp_ops_t ops = ops_tmpl;
     iop_sema_t sema_info;
@@ -413,6 +427,10 @@ int fhi_init(int argc, char *argv[])
         const char *v;
         if (arg_is(argv[i], "ra=", &v))
             g_ra_kib = parse_u32(v);
+        else if (arg_is(argv[i], "rawin=", &v))
+            g_rawin = parse_u32(v);
+        else if (arg_is(argv[i], "ddepth=", &v))
+            g_ddepth = parse_u32(v);
         else if (arg_is(argv[i], "mtu=", &v))
             g_mtu = parse_u32(v);
         else if (arg_is(argv[i], "rlim=", &v))
@@ -459,6 +477,7 @@ int fhi_init(int argc, char *argv[])
         g_mem_kb = (uint32_t)QueryTotalFreeMemSize() / 1024u;
     ops.ctx = udpfs_core_socket();
     rp_init(&g_rp, &ops, ring, ring_bytes, FHI_RA_SLOT, FHI_PF_MAX, g_rlim_s);
+    rp_set_overrides(&g_rp, g_rawin, g_ddepth);
 
     if (g_rp.ra.nslots) {
         th.attr = TH_C;
@@ -474,7 +493,8 @@ int fhi_init(int argc, char *argv[])
         }
     }
     udprdma_set_stats_hook(stats_hook, NULL);
-    printf("udpfs_fhi: ready, ra %u KiB pf_max %u rlim %u s mtu %u\n", (unsigned)(ring_bytes / 1024u),
-        (unsigned)g_rp.pf_max, (unsigned)g_rlim_s, (unsigned)g_mtu);
+    printf("udpfs_fhi: ready, ra %u KiB pf_max %u rlim %u s mtu %u rawin %u ddepth %u\n",
+        (unsigned)(ring_bytes / 1024u), (unsigned)g_rp.pf_max, (unsigned)g_rlim_s, (unsigned)g_mtu,
+        (unsigned)g_rp.ra.win_start, (unsigned)g_rp.ddepth);
     return MODULE_RESIDENT_END;
 }
