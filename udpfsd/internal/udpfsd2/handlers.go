@@ -253,7 +253,7 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if strings.TrimLeft(path, "/") == NowPath {
 			return reply{hdr: udpfs.PackGetstatReply(0, nowStat())}
 		}
-		st, err := fsys.Getstat(path)
+		st, err := fsys.Getstat(profilePath(p.profile, path))
 		if err != nil {
 			return errReply(t, -udpfs.ErrnoOf(err))
 		}
@@ -263,6 +263,7 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 		if !ok {
 			return errReply(t, -udpfs.EINVAL)
 		}
+		path = profilePath(p.profile, path)
 		var err error
 		switch t {
 		case udpfs.MsgMkdirReq:
@@ -302,6 +303,7 @@ func (s *Server) handleOpen(p *peer, full []byte) reply {
 		return errReply(udpfs.MsgOpenReq, -udpfs.EINVAL)
 	}
 	path, _ := pathAt(full, 8)
+	path = profilePath(p.profile, path)
 	isDir := full[1] != 0
 	flag := udpfs.OSFlags(le.Uint16(full[2:]))
 
