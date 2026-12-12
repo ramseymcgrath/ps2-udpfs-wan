@@ -66,7 +66,7 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	// Check if file exists
 	exists := fullPath != "" && s.pathExists(fullPath)
 	created := false
-	if !exists && fullPath != "" && s.createGameCard(fullPath) {
+	if !exists && fullPath != "" && s.createVMCCard(fullPath) {
 		exists, created = true, true
 	}
 

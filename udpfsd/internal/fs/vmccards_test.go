@@ -46,12 +46,47 @@ func TestVMCTemplate(t *testing.T) {
 		t.Fatalf("existing card replaced: %q", b)
 	}
 
-	// Only game card names in VMC
-	for _, p := range []string{"VMC/other.bin", "VMC/slus_999.99_0.bin", "nhddl/SLUS_214.47_0.bin", "VMC/sub/SLUS_214.47_0.bin"} {
+	// Templates apply to game card names under VMC.
+	for _, p := range []string{"VMC/other.bin", "VMC/slus_999.99_0.bin", "nhddl/SLUS_214.47_0.bin"} {
 		if h, _, err := be.Open(p, os.O_RDONLY, false); err == nil {
 			be.Close(h)
 			t.Errorf("%s was created", p)
 		}
+	}
+}
+
+func TestProfileVMCCardCreation(t *testing.T) {
+	be, root := historyBackend(t, 3, WithVMCTemplate("template.bin"))
+	if err := os.Mkdir(filepath.Join(root, "VMC", "alice"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"VMC/shared.bin":         "shared saves",
+		"VMC/SLUS_214.47_0.bin":  "game saves",
+		"VMC/template.bin":       "top-level template",
+		"VMC/alice/template.bin": "profile template",
+	} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, want := range map[string]string{
+		"VMC/guests/00-15-c1-00-00-0a/shared.bin": "shared saves",
+		"VMC/alice/SLUS_214.47_0.bin":             "game saves",
+		"VMC/alice/SCUS_971.99_0.bin":             "profile template",
+		"VMC/bob/SCUS_971.99_0.bin":               "top-level template",
+	} {
+		openRW(t, be, path, os.O_RDWR)
+		got, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, want %q, err %v", path, got, want, err)
+		}
+		if h := historyFiles(t, root, path[len("VMC/"):]); len(h) != 0 {
+			t.Errorf("history of new %s: %v", path, h)
+		}
+	}
+	if got := be.Stats().CardsCreated; got != 4 {
+		t.Errorf("CardsCreated = %d, want 4", got)
 	}
 }
 

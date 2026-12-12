@@ -16,7 +16,7 @@ const HistoryDir = ".vmc-history"
 
 // WithVMCHistory keeps the last keep versions of each memory card image in
 // the root's VMC folder: before a client opens an existing card there for
-// writing, the server copies it to .vmc-history/<card name>/<UTC time>.bin,
+// writing, the server copies it to .vmc-history/<path below VMC>/<UTC time>.bin,
 // unless it is identical to the newest copy. Each game session opens its
 // card for writing once, so a bad session can be undone by copying a
 // version back. keep <= 0 turns it off.
@@ -26,33 +26,40 @@ func WithVMCHistory(keep int) func(s *Backend) {
 	}
 }
 
-// inVMC reports whether hostPath (from resolvePath) is a file directly in
-// the root's VMC folder.
+// inVMC reports whether hostPath (from resolvePath) is below the root's VMC folder.
 func (s *Backend) inVMC(hostPath string) bool {
 	if s.fsRoot == "" {
 		return false
 	}
-	return strings.EqualFold(filepath.Dir(s.rel(hostPath)), "VMC")
+	folder, _, below := splitVMC(s.rel(hostPath))
+	return below && strings.EqualFold(folder, "VMC")
+}
+
+// splitVMC splits a path relative to the root into its first folder and
+// the rest.
+func splitVMC(rel string) (folder, card string, below bool) {
+	return strings.Cut(rel, string(filepath.Separator))
 }
 
 // snapshotVMC copies the card at hostPath into the history, keeping the
 // newest s.vmcHistory copies. Failures are logged: they never stop the open.
 func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
-	name := filepath.Base(hostPath)
-	dir := filepath.Join(HistoryDir, name)
+	rel := s.rel(hostPath)
+	_, card, _ := splitVMC(rel)
+	dir := filepath.Join(HistoryDir, card)
 	if err := s.root.MkdirAll(dir, 0755); err != nil {
 		logger().Warn("vmc history: can't make the folder", "path", dir, "err", err)
 		return
 	}
-	src, err := s.root.OpenFile(s.rel(hostPath), os.O_RDONLY, 0)
+	src, err := s.root.OpenFile(rel, os.O_RDONLY, 0)
 	if err != nil {
-		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
+		logger().Warn("vmc history: can't read the card", "path", rel, "err", err)
 		return
 	}
 	defer src.Close()
 	data, err := io.ReadAll(src)
 	if err != nil {
-		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
+		logger().Warn("vmc history: can't read the card", "path", rel, "err", err)
 		return
 	}
 
@@ -75,7 +82,7 @@ func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
 		s.root.Remove(tmp)
 		return
 	}
-	logger().Info("vmc history: saved a copy", "card", name, "copy", stamp)
+	logger().Info("vmc history: saved a copy", "card", card, "copy", stamp)
 	s.stats.historySaved.Add(1)
 
 	versions = s.historyVersions(dir)

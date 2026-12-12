@@ -90,7 +90,7 @@ func TestVMCHistory(t *testing.T) {
 		t.Fatalf("copy taken on open = %q", b)
 	}
 
-	// Only cards directly in VMC
+	// Only cards under VMC.
 	if err := os.WriteFile(filepath.Join(root, "nhddl", "lastTitle.bin"), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +102,35 @@ func TestVMCHistory(t *testing.T) {
 	// Clients can't touch the history
 	if _, _, err := be.Open(HistoryDir+"/SLUS_123.45_0.bin/"+h[0], os.O_RDWR, false); err == nil {
 		t.Fatal("history writable by clients")
+	}
+}
+
+func TestProfileVMCHistory(t *testing.T) {
+	be, root := historyBackend(t, 2)
+	for card, want := range map[string]string{
+		"alice/SLUS_123.45_0.bin":                    "alice saves",
+		"guests/00-15-c1-00-00-0a/SLUS_123.45_0.bin": "guest saves",
+	} {
+		path := filepath.Join("VMC", card)
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(want), 0644); err != nil {
+			t.Fatal(err)
+		}
+		openRW(t, be, path, os.O_RDWR)
+		h := historyFiles(t, root, card)
+		if len(h) != 1 {
+			t.Fatalf("history of %s = %v", card, h)
+		}
+		got, err := os.ReadFile(filepath.Join(root, HistoryDir, card, h[0]))
+		if err != nil || string(got) != want {
+			t.Errorf("history of %s = %q, want %q, err %v", card, got, want, err)
+		}
+	}
+	if h := historyFiles(t, root, "SLUS_123.45_0.bin"); len(h) != 0 {
+		t.Fatalf("top-level history = %v", h)
 	}
 }
 
