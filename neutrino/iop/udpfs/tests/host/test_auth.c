@@ -282,6 +282,26 @@ static void test_signed_hello(void)
     CHECK_EQ(hmac_locked, 0);
 }
 
+static void test_split_servers(void)
+{
+    const char *list = " , \t192.168.1.10 \t,\t,  ps2.example.com:62977 ,  ,";
+    char entry[64];
+
+    CHECK_EQ(na_next_server(&list, entry, sizeof(entry)), 12);
+    CHECK(!strcmp(entry, "192.168.1.10"));
+    CHECK_EQ(na_next_server(&list, entry, sizeof(entry)), 21);
+    CHECK(!strcmp(entry, "ps2.example.com:62977"));
+    CHECK_EQ(na_next_server(&list, entry, sizeof(entry)), 0);
+    CHECK(!strcmp(entry, ""));
+    CHECK_EQ(na_next_server(&list, entry, sizeof(entry)), 0);
+
+    list = " example.com:1234, last";
+    CHECK_EQ(na_next_server(&list, entry, 8), 16);
+    CHECK(!strcmp(entry, "example"));
+    CHECK_EQ(na_next_server(&list, NULL, 0), 4);
+    CHECK_EQ(na_next_server(&list, NULL, 0), 0);
+}
+
 int main(void)
 {
     RUN(test_sha256_vectors);
@@ -289,6 +309,7 @@ int main(void)
     RUN(test_parse_server);
     RUN(test_parse_host);
     RUN(test_parse_key);
+    RUN(test_split_servers);
     RUN(test_unsigned_hello_unchanged);
     RUN(test_signed_hello);
     return DONE("test_auth");

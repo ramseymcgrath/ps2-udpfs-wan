@@ -13,7 +13,7 @@
 #include <string.h>
 #include <thbase.h>
 #include <thsemap.h>
-#include <mstack.h> /* ms_dns_resolve */
+#include <mstack.h>
 #include <stdio.h>
 #ifdef FEATURE_UDPFS_IOMAN
 #include <io_common.h>
@@ -23,6 +23,7 @@
 #include "udpfs_packet.h"
 #include "udprdma.h"
 #include "v2/netargs.h"
+#include "v2/servers.h"
 #include "main.h"
 
 /*
@@ -165,9 +166,9 @@ void udpfs_core_set_payload_hint(uint16_t hint)
     g_payload_hint = hint;
 }
 
-static uint32_t g_server_ip;   /* server= module arg (0 = broadcast) */
-static char g_server_name[NA_MAX_HOST + 1]; /* server= a host name: looked up at init */
-static uint16_t g_server_port; /* 0 = default data port */
+/* Module arguments occupy at most 252 bytes, including "server=" and NUL. */
+static char g_servers[252 - 7];
+static udpfs_servers_report_t g_server_report;
 static uint8_t g_key[NA_KEY_LEN], g_have_key; /* key= module arg */
 
 void udpfs_core_parse_args(int argc, char *argv[])
@@ -176,22 +177,10 @@ void udpfs_core_parse_args(int argc, char *argv[])
     for (i = 1; i < argc; i++) {
         const char *v;
         if (na_arg_is(argv[i], "server=", &v)) {
-            /* The last server= wins, whole: no port left over from an
-             * earlier one, and a bad one means broadcast, as logged. */
-            uint32_t ip = 0;
-            uint16_t port = 0;
-            g_server_name[0] = 0;
-            if (na_parse_server(v, &ip, &port) != 0) {
-                ip = 0;
-                port = 0;
-                if (na_parse_host(v, g_server_name, &port) != 0) {
-                    printf("UDPFS: bad %s, finding the server by broadcast\n", argv[i]);
-                    g_server_name[0] = 0;
-                    port = 0;
-                }
-            }
-            g_server_ip = ip;
-            g_server_port = port;
+            unsigned int n;
+            for (n = 0; n < sizeof(g_servers) - 1 && v[n]; n++)
+                g_servers[n] = v[n];
+            g_servers[n] = 0;
         } else if (na_arg_is(argv[i], "key=", &v)) {
             g_have_key = na_parse_key(v, g_key) == 0;
             if (!g_have_key) /* the key itself is never printed */
@@ -200,9 +189,42 @@ void udpfs_core_parse_args(int argc, char *argv[])
     }
 }
 
+static int resolve_server(void *ctx, const char *name, int retry, uint32_t *ip)
+{
+    int r;
+    (void)ctx;
+    printf("UDPFS: looking up %s\n", name);
+    while ((r = ms_dns_resolve(name, ip)) != 0) {
+        if (!retry)
+            return r;
+        DelayThread(1000 * 1000);
+    }
+    return 0;
+}
+
+static int connect_server(void *ctx, uint32_t ip, uint16_t port, uint32_t timeout_ms)
+{
+    udprdma_socket_t *socket = ctx;
+    udprdma_config(socket, ip, port, g_have_key ? g_key : NULL);
+    return udprdma_connect(socket, g_payload_hint, timeout_ms);
+}
+
+#ifdef FEATURE_UDPFS_IOMAN
+const udpfs_servers_report_t *udpfs_core_server_report(void)
+{
+    return &g_server_report;
+}
+
+int udpfs_core_has_socket(void)
+{
+    return g_socket != NULL;
+}
+#endif
+
 int udpfs_core_init(void)
 {
     int ret;
+    unsigned int i;
 
     M_DEBUG("UDPFS: initializing core (UDPRDMA v2)\n");
 #ifdef FEATURE_UDPFS_IOMAN
@@ -220,31 +242,33 @@ int udpfs_core_init(void)
         }
     }
 #endif
-    if (g_server_name[0] != 0) {
-        /* Looked up at every load, in-game too: the name is what is
-         * configured, so a changed address is picked up at the next boot */
-        uint32_t ip = 0;
-        int r;
-        printf("UDPFS: looking up %s\n", g_server_name);
-        while ((r = ms_dns_resolve(g_server_name, &ip)) != 0) {
-            if (CONNECT_TIMEOUT_MS != 0) {
-                printf("UDPFS: cannot look up %s (%d)\n", g_server_name, r);
-                return -1;
-            }
-            /* No limit here, as for the connect (I1): keep trying */
-            DelayThread(1000 * 1000);
-        }
-        g_server_ip = ip;
-    }
     g_socket = udprdma_create(UDPFS_PORT);
-    if (g_socket == NULL) {
-        M_DEBUG("UDPFS: failed to create socket\n");
-        return -1;
+    if (g_socket == NULL)
+        printf("UDPFS: failed to create socket\n");
+
+    ret = udpfs_try_servers(g_servers, CONNECT_TIMEOUT_MS, resolve_server,
+                            connect_server, g_socket, &g_server_report);
+    for (i = 0; i < g_server_report.count; i++) {
+        const udpfs_server_entry_t *entry = &g_server_report.entries[i];
+        const char *reason = udpfs_server_reason(entry->result);
+        if (entry->result == UDPFS_SERVER_ANSWERED)
+            printf("UDPFS: using %s\n", entry->text);
+        else if (entry->result == UDPFS_SERVER_LOOKUP_FAILED)
+            printf("UDPFS: %s: %s (%d)\n", entry->text, reason, (int)entry->detail);
+        else if (reason)
+            printf("UDPFS: %s: %s\n", entry->text, reason);
     }
-    udprdma_config(g_socket, g_server_ip, g_server_port, g_have_key ? g_key : NULL);
-    ret = udprdma_connect(g_socket, g_payload_hint, CONNECT_TIMEOUT_MS);
+    if (g_server_report.ignored)
+        printf("UDPFS: ignoring %u extra server entries\n", (unsigned)g_server_report.ignored);
+
+    if (ret == 1) {
+        if (g_server_report.count)
+            printf("UDPFS: no valid server entries, finding the server by broadcast\n");
+        ret = connect_server(g_socket, 0, 0, CONNECT_TIMEOUT_MS);
+        g_server_report.broadcast_result = ret == UDPRDMA_OK ? UDPFS_SERVER_ANSWERED : UDPFS_SERVER_NO_ANSWER;
+    }
     if (ret != UDPRDMA_OK) {
-        M_DEBUG("UDPFS: server not found\n");
+        printf("UDPFS: no server answered\n");
         udprdma_destroy(g_socket);
         g_socket = NULL;
         return -1;
@@ -326,7 +350,7 @@ static int _path_op(uint8_t msg_type, const char *path, uint16_t mode)
     int ret;
 
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     _buf_lock();
     if ((ret = _path_data(path, &plen)) < 0) {
         _buf_unlock();
@@ -356,7 +380,7 @@ int udpfs_core_open(const char *path, int flags, int mode, int is_dir, int32_t *
 
     M_DEBUG("udpfs_core_open(%s, is_dir=%d)\n", path, is_dir);
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     _buf_lock();
     if ((ret = _path_data(path, &plen)) < 0) {
         _buf_unlock();
@@ -402,7 +426,7 @@ int udpfs_core_close(int32_t handle)
     _buf_unlock();
 
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     if (!_handle_ok(handle)) {
         _track_del(handle);
         return -EBADF;
@@ -422,7 +446,7 @@ int udpfs_core_read(int32_t handle, void *buffer, int size)
     int total = 0;
 
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
         return -EBADF;
     while (size > 0) {
@@ -461,7 +485,7 @@ int udpfs_core_write(int32_t handle, const void *buffer, int size)
     int total = 0;
 
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
         return -EBADF;
     while (size > 0) {
@@ -502,7 +526,7 @@ int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
     int ret;
 
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
         return -EBADF;
     if (whence == SEEK_SET || whence == SEEK_CUR || (whence == SEEK_END && t->read_only)) {
@@ -605,7 +629,7 @@ int udpfs_core_dread(int32_t handle, iox_stat_t *stat, char *name, int name_max)
 
     _buf_lock();
     if (!udprdma_is_connected(g_socket)) {
-        ret = -EIO;
+        ret = g_socket ? -EIO : -ENODEV;
         goto out;
     }
     gen = udprdma_session_gen(g_socket);
@@ -705,7 +729,7 @@ int udpfs_core_getstat(const char *path, iox_stat_t *stat)
     int ret;
 
     if (!udprdma_is_connected(g_socket))
-        return -EIO;
+        return g_socket ? -EIO : -ENODEV;
     _buf_lock();
     if ((ret = _path_data(path, &plen)) < 0) {
         _buf_unlock();
