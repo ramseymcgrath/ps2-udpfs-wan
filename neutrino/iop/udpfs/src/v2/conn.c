@@ -533,13 +533,14 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
 
     if (w2_hello_decode(h, len, &hh) != W2_OK || !hh.ack)
         return;
-    if (hh.service_id != W2_SERVICE_ID || hh.version != W2_VERSION ||
-        hh.session_id != c->session_id)
+    if (hh.service_id != W2_SERVICE_ID || hh.version != W2_VERSION)
         return;
     p = hh.max_payload;
     /* R14c: the answer echoes P and is padded to 14 + P (proves the downlink). */
     ok_len = len >= (uint32_t)W2_DATA_HDR_LEN + p;
     enter(c);
+    if (hh.session_id != c->session_id)
+        goto out;
     if (c->state == CONN_S_PROBING && c->confirming) {
         /* Answer to the confirm HELLO: the session is fresh, not resumed. */
         if (hh.epoch == c->hello_epoch && p == c->best_p && ok_len)

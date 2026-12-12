@@ -36,6 +36,9 @@
 #define NET_THREAD_PRIO  6
 #define NET_THREAD_STACK 0x1000
 #define NET_EF_WORK      1
+#define NET_EF_PAUSE     2
+#define NET_EF_PAUSED    4
+#define NET_EF_RESUME    8
 #define STATS_PERIOD_US  5000000u
 #define ETH_UDP_PAYLOAD  0x2A /* eth 14 + ip 20 + udp 8 */
 #define NSTAT_PORT       18194 /* the server's NSTAT listener (also udptty's port) */
@@ -200,7 +203,7 @@ static int _ist(udp_socket_t *udp_socket, void *arg, const uint8_t *hdr, uint16_
     uint32_t tmp[6]; /* PIO stores words: aligned scratch */
     uint32_t ulen, avail, src_ip;
     (void)udp_socket;
-    if (hdr_len < sizeof(udp_packet_t))
+    if (s->c.ops.now_us == NULL || hdr_len < sizeof(udp_packet_t))
         return -1;
     ulen = ntohs(pkt->udp.len);
     if (ulen < 8 + W2_BASE_LEN)
@@ -236,6 +239,7 @@ static void net_thread(void *arg)
     iop_sys_clock_t clk;
     for (;;) {
         uint32_t wait = conn_poll(&s->c), now = op_now(s), since;
+        u32 events;
         since = now - s->last_stats_us;
         if (since >= STATS_PERIOD_US) {
             s->last_stats_us = now;
@@ -250,8 +254,14 @@ static void net_thread(void *arg)
             wait = 200;
         USec2SysClock(wait, &clk);
         SetAlarm(&clk, alarm_cb, s);
-        WaitEventFlag(s->net_ef, NET_EF_WORK, WEF_OR | WEF_CLEAR, NULL);
+        WaitEventFlag(s->net_ef, NET_EF_WORK | NET_EF_PAUSE, WEF_OR, &events);
+        ClearEventFlag(s->net_ef, ~(events & (NET_EF_WORK | NET_EF_PAUSE)));
         CancelAlarm(alarm_cb, s);
+        if (events & NET_EF_PAUSE) {
+            SetEventFlag(s->net_ef, NET_EF_PAUSED);
+            WaitEventFlag(s->net_ef, NET_EF_RESUME, WEF_OR, NULL);
+            ClearEventFlag(s->net_ef, ~NET_EF_RESUME);
+        }
     }
 }
 
@@ -276,11 +286,10 @@ udprdma_socket_t *udprdma_create(uint16_t port)
         return NULL;
     memset(s, 0, sizeof(*s));
     s->port = port ? port : UDPFS_PORT;
-    ef.attr = 0;
+    ef.attr = EA_MULTI; /* the network thread and a reconnect caller can both wait */
     ef.option = 0;
     ef.bits = 0;
     s->net_ef = CreateEventFlag(&ef);
-    ef.attr = EA_MULTI; /* several callers may wait on their slot bits */
     s->req_ef = CreateEventFlag(&ef);
     sem.attr = 0;
     sem.option = 0;
@@ -309,7 +318,7 @@ void udprdma_config(udprdma_socket_t *s, uint32_t server_ip, uint16_t server_por
 
 void udprdma_destroy(udprdma_socket_t *s)
 {
-    if (s == NULL)
+    if (s == NULL || s->c.ops.now_us == NULL)
         return;
     conn_stop(&s->c);
     /* Inert, not freed: ministack cannot unbind (the _ist hook stays
@@ -325,6 +334,7 @@ int udprdma_connect(udprdma_socket_t *s, uint16_t hint, uint32_t timeout_ms)
     conn_ops_t ops;
     iop_thread_t thp;
     iop_sys_clock_t clk;
+    int intr_state;
     uint32_t seed, t0, id;
     const uint8_t *mac;
 
@@ -359,20 +369,30 @@ int udprdma_connect(udprdma_socket_t *s, uint16_t hint, uint32_t timeout_ms)
     ops.copy = op_copy;
     ops.lock = op_lock;
     ops.unlock = op_unlock;
+    /* A timed-out poll may still be sending a HELLO or waiting on ARP.
+     * Let it finish before resetting the connection on this same socket. */
+    if (s->net_tid > 0) {
+        SetEventFlag(s->net_ef, NET_EF_PAUSE);
+        WaitEventFlag(s->net_ef, NET_EF_PAUSED, WEF_OR, NULL);
+        ClearEventFlag(s->net_ef, ~NET_EF_PAUSED);
+    }
+    CpuSuspendIntr(&intr_state);
     if (s->server_ip != 0) {
         /* The data port, not the discovery port: the server answers from
          * its data port, and a NAT only lets back in what comes from the
          * address and port we sent to. */
         conn_init(&s->c, &ops, id, (uint8_t)seed, s->server_ip, s->server_port);
-        printf("udprdma: server %u.%u.%u.%u:%u%s\n", (unsigned)(s->server_ip >> 24),
-            (unsigned)((s->server_ip >> 16) & 0xFF), (unsigned)((s->server_ip >> 8) & 0xFF),
-            (unsigned)(s->server_ip & 0xFF), (unsigned)s->server_port, s->have_key ? ", signed" : "");
     } else {
         conn_init(&s->c, &ops, id, (uint8_t)seed, 0xFFFFFFFF, W2_DISCOVERY_PORT);
     }
     if (s->have_key)
         conn_set_auth(&s->c, s->key, mac);
 
+    CpuResumeIntr(intr_state);
+    if (s->server_ip != 0)
+        printf("udprdma: server %u.%u.%u.%u:%u%s\n", (unsigned)(s->server_ip >> 24),
+            (unsigned)((s->server_ip >> 16) & 0xFF), (unsigned)((s->server_ip >> 8) & 0xFF),
+            (unsigned)(s->server_ip & 0xFF), (unsigned)s->server_port, s->have_key ? ", signed" : "");
     if (s->net_tid <= 0) {
         thp.attr = TH_C;
         thp.option = 0;
@@ -383,7 +403,13 @@ int udprdma_connect(udprdma_socket_t *s, uint16_t hint, uint32_t timeout_ms)
         if (s->net_tid <= 0)
             return UDPRDMA_ERR_NOSOCKET;
         s->last_stats_us = op_now(s);
-        StartThread(s->net_tid, s);
+        if (StartThread(s->net_tid, s) < 0) {
+            DeleteThread(s->net_tid);
+            s->net_tid = 0;
+            return UDPRDMA_ERR_NOSOCKET;
+        }
+    } else {
+        SetEventFlag(s->net_ef, NET_EF_RESUME);
     }
     conn_start(&s->c, hint);
     t0 = op_now(s);
