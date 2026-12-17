@@ -14,6 +14,7 @@ import (
 
 	"github.com/pcm720/udpfsd/internal/fs"
 	"github.com/pcm720/udpfsd/internal/logging"
+	"github.com/pcm720/udpfsd/internal/metrics"
 	"github.com/pcm720/udpfsd/internal/udpfsd2"
 )
 
@@ -33,7 +34,10 @@ func otelEnabled() bool {
 // interval, service name, resource attributes). It returns the meter to
 // record with and the provider, whose Shutdown flushes what is left.
 func setupOTel(ctx context.Context) (metric.Meter, *sdkmetric.MeterProvider, error) {
-	exp, err := otlpmetrichttp.New(ctx)
+	// The selector replaces the SDK's default, which re-exports the last
+	// value of every gauge series ever recorded. See metrics.Temporality.
+	exp, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithTemporalitySelector(
+		metrics.Temporality(os.Getenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"))))
 	if err != nil {
 		return nil, nil, err
 	}
