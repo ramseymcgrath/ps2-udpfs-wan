@@ -91,6 +91,7 @@ The defaults suit a home connection. Server flags for difficult links:
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `-wan-max-payload` | 1280 | data bytes per packet for clients at a public address (LAN clients get 1408). 1280 keeps every packet under a 1420-byte tunnel MTU such as WireGuard's, so it is never split into IP fragments |
 | `-max-burst` | 8 | DATA packets sent back to back (the PS2 adapter's receive buffer holds about 12) |
 | `-queued-replies` | 8 | replies in flight per session |
 | `-dead-peer` | 1m | time without progress before a client counts as gone (its session is kept for resume) |

@@ -24,6 +24,14 @@ type Config struct {
 	// MaxPayload caps the negotiated payload: a HELLO probing P is answered
 	// only if P <= MaxPayload. Default 1408.
 	MaxPayload int
+	// WANMaxPayload is the lower cap for clients whose address is not
+	// private, loopback or link-local. Such a client may reach us through
+	// a tunnel with a smaller MTU, where a 1408-byte payload gets split
+	// into two IP fragments. Default 1280, which the PS2 client probes.
+	// A DATA packet then takes 1280 + 42 = 1322 bytes of IPv4, well under
+	// a WireGuard MTU of 1420. Negative means no lower cap. It never
+	// raises MaxPayload.
+	WANMaxPayload int
 	// DeadPeer is the per-session dead-peer deadline for replies; default
 	// 60 s. After it fires, the session (and its handles) stays until
 	// IdleTTL and a HELLO with the same session_id resumes it.
@@ -81,6 +89,11 @@ const (
 	maxQueuedRequests = 64
 	maxQueuedBytes    = 8 << 20
 )
+
+// defaultWANMaxPayload is the default Config.WANMaxPayload. It is the PS2
+// client's second probe size, so a WAN client settles on it one HELLO
+// interval after its 1408 probe goes unanswered.
+const defaultWANMaxPayload = 1280
 
 // Stats are server-wide counters.
 type Stats struct {
@@ -145,6 +158,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxPayload <= 0 {
 		cfg.MaxPayload = 1408
+	}
+	if cfg.WANMaxPayload == 0 {
+		cfg.WANMaxPayload = defaultWANMaxPayload
+	}
+	if cfg.WANMaxPayload < 0 || cfg.WANMaxPayload > cfg.MaxPayload {
+		cfg.WANMaxPayload = cfg.MaxPayload
 	}
 	if cfg.DeadPeer <= 0 {
 		cfg.DeadPeer = 60 * time.Second
@@ -359,10 +378,13 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 			return
 		}
 	}
-	// MTU probe: answer only if the payload fits our cap and the padding
-	// really arrived (pktLen, not pad_len, is what crossed the path).
+	// MTU probe: answer only if the payload fits our cap for this address
+	// and the padding really arrived (pktLen, not pad_len, is what crossed
+	// the path). The cap check matters even when the padding arrives: a
+	// tunnel fragments and reassembles an oversized probe, so it gets
+	// through, but every DATA packet at that size would be fragmented too.
 	p := int(h.MaxPayload)
-	if p < 64 || p > s.cfg.MaxPayload || pktLen < udprdma2.DataHdrLen+p {
+	if p < 64 || p > s.payloadCap(addr) || pktLen < udprdma2.DataHdrLen+p {
 		return
 	}
 	a := *addr
@@ -454,6 +476,23 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		PadLen:       uint32(p - 8),
 	})
 	s.data.WriteToUDP(ack, &a)
+}
+
+// payloadCap is the largest payload we answer a HELLO from addr with.
+// Private, loopback and link-local addresses are on the LAN and get
+// MaxPayload. Any other address gets WANMaxPayload.
+func (s *Server) payloadCap(addr *net.UDPAddr) int {
+	if isLANAddr(addr.IP) {
+		return s.cfg.MaxPayload
+	}
+	return s.cfg.WANMaxPayload
+}
+
+// isLANAddr reports whether ip is private (RFC 1918 or IPv6 ULA),
+// loopback or link-local. CGNAT space (100.64.0.0/10) is not LAN. That is
+// on purpose, since overlays like Tailscale use it with small MTUs.
+func isLANAddr(ip net.IP) bool {
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
 }
 
 // rejectHello counts an ignored HELLO and logs it, at most one line per 10 s

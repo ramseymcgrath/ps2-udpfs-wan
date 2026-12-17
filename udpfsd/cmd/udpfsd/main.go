@@ -54,6 +54,7 @@ var (
 	deadPeer             = flag.String("dead-peer", "", "v2: time without ACK progress before a client counts as unreachable (its session is kept for resume)\nEnvironment variable: DEAD_PEER (default 60s)")
 	queuedReplies        = flag.Int("queued-replies", 0, "v2: replies handed to the transport per session (0 = server default, 8); each slot is held until its reply is fully ACKed, so at WAN RTTs this bounds pipelined READ throughput\nEnvironment variable: QUEUED_REPLIES")
 	maxBurst             = flag.Int("max-burst", 0, "v2: DATA packets sent back to back to one client (0 = server default, 8; negative = no cap). The PS2 adapter's receive FIFO holds about 12 packets\nEnvironment variable: MAX_BURST")
+	wanMaxPayload        = flag.Int("wan-max-payload", 0, "v2: largest data payload per packet for clients whose address is not private, loopback or link-local (0 = server default, 1280; negative = same as LAN, 1408). An IPv4 packet is the payload plus 42 bytes of headers (14 transport, 8 UDP, 20 IP), so 1280 fits a WireGuard tunnel (MTU 1420) without fragmenting. The PS2 probes 1408, 1280 and 1152\nEnvironment variable: WAN_MAX_PAYLOAD")
 	keysFile             = flag.String("keys", "", "v2: file listing the devices allowed to connect, one per line: the PS2 network adapter's MAC address, then its key (32 hex digits; make one with -genkey). A line with * in place of the MAC is a key any device may use. When set, clients without a listed key are ignored. Use it whenever the port is reachable from the internet\nEnvironment variable: KEYS")
 	writablePaths        = flag.String("writable", "", "Folders (comma-separated, relative to -fsroot) that clients may write to, e.g. VMC,nhddl. Everything else is then read-only. Unset: the whole root is writable (unless -ro)\nEnvironment variable: WRITABLE")
 	vmcHistory           = flag.Int("vmc-history", 0, "Versions of each memory card in the VMC folder to keep in .vmc-history under -fsroot: the server copies a card there before a client opens it for writing, unless it is unchanged since the last copy (0 = off)\nEnvironment variable: VMC_HISTORY")
@@ -296,6 +297,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		IdleTTL:       idleTTL,
 		QueuedReplies: *queuedReplies,
 		MaxBurst:      *maxBurst,
+		WANMaxPayload: *wanMaxPayload,
 		Verbose:       *verbose,
 	})
 	if err != nil {
@@ -347,6 +349,11 @@ func loadEnvironment() {
 	if value := envVarLookup("max-burst", ""); value != "" {
 		if v, err := strconv.Atoi(value); err == nil {
 			*maxBurst = v
+		}
+	}
+	if value := envVarLookup("wan-max-payload", ""); value != "" {
+		if v, err := strconv.Atoi(value); err == nil {
+			*wanMaxPayload = v
 		}
 	}
 	if value := envVarLookup("keys", *keysFile); value != "" {
