@@ -54,6 +54,9 @@ type Config struct {
 	// the key of the device they name (udprdma2.SignHello); all others are
 	// ignored without an answer. nil accepts every HELLO (a trusted LAN).
 	Keys udprdma2.KeySet
+	// Profiles, with Keys: each device's folder below VMC (see profilePath
+	// and udprdma2.Profiles.For). A device without a profile uses VMC itself.
+	Profiles udprdma2.Profiles
 	// MaxDevices, with a shared ("*") key in Keys: the shared key works for
 	// the first MaxDevices devices that sign in with it and is refused from
 	// any other afterwards. Devices with a key line of their own do not
@@ -393,6 +396,9 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		}
 		pr = s.newPeer(h.SessionID, &a, h.Epoch, p)
 		pr.dev = dev
+		if s.cfg.Keys != nil {
+			pr.profile = s.cfg.Profiles.For(s.cfg.Keys, dev, s.cfg.MaxDevices > 0)
+		}
 		s.peers[h.SessionID] = pr
 		displaced = s.takeAddrLocked(pr, &a)
 		pr.lastRx.Store(time.Now().UnixNano())
@@ -401,6 +407,9 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		attrs := []any{"session", sessionID(h.SessionID), "addr", a.String(), "payload", p, "epoch", h.Epoch}
 		if s.cfg.Keys != nil {
 			attrs = append(attrs, "device", dev.String())
+		}
+		if pr.profile != "" {
+			attrs = append(attrs, "profile", pr.profile)
 		}
 		logger().Info("new session", attrs...)
 	} else {

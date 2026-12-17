@@ -54,7 +54,7 @@ var (
 	deadPeer             = flag.String("dead-peer", "", "v2: time without ACK progress before a client counts as unreachable (its session is kept for resume)\nEnvironment variable: DEAD_PEER (default 60s)")
 	queuedReplies        = flag.Int("queued-replies", 0, "v2: replies handed to the transport per session (0 = server default, 8); each slot is held until its reply is fully ACKed, so at WAN RTTs this bounds pipelined READ throughput\nEnvironment variable: QUEUED_REPLIES")
 	maxBurst             = flag.Int("max-burst", 0, "v2: DATA packets sent back to back to one client (0 = server default, 8; negative = no cap). The PS2 adapter's receive FIFO holds about 12 packets\nEnvironment variable: MAX_BURST")
-	keysFile             = flag.String("keys", "", "v2: file listing the devices allowed to connect, one per line: the PS2 network adapter's MAC address, then its key (32 hex digits; make one with -genkey). A line with * in place of the MAC is a key any device may use. When set, clients without a listed key are ignored. Use it whenever the port is reachable from the internet\nEnvironment variable: KEYS")
+	keysFile             = flag.String("keys", "", "v2: file listing the devices allowed to connect, one per line: the PS2 network adapter's MAC address, then its key (32 hex digits, make one with -genkey), then optionally a profile name that gives the device its own memory cards in VMC/<profile>. A line with * in place of the MAC is a key any device may use. When set, clients without a listed key are ignored. Use it whenever the port is reachable from the internet\nEnvironment variable: KEYS")
 	writablePaths        = flag.String("writable", "", "Folders (comma-separated, relative to -fsroot) that clients may write to, e.g. VMC,nhddl. Everything else is then read-only. Unset: the whole root is writable (unless -ro)\nEnvironment variable: WRITABLE")
 	vmcHistory           = flag.Int("vmc-history", 0, "Versions of each memory card in the VMC folder to keep in .vmc-history under -fsroot: the server copies a card there before a client opens it for writing, unless it is unchanged since the last copy (0 = off)\nEnvironment variable: VMC_HISTORY")
 	vmcTemplate          = flag.String("vmc-template", "", "Card in the VMC folder to copy when a client opens a missing per-game card (VMC/<title ID>_<slot>.bin), e.g. shared.bin (empty = off)\nEnvironment variable: VMC_TEMPLATE")
@@ -246,12 +246,13 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		logging.Component("telemetry").Info("exporting OpenTelemetry metrics over OTLP/HTTP")
 	}
 	var keys udprdma2.KeySet
+	var profiles udprdma2.Profiles
 	if *keysFile != "" {
 		f, err := os.Open(*keysFile)
 		if err != nil {
 			fatalf("keys: %v", err)
 		}
-		keys, err = udprdma2.ParseKeys(f)
+		keys, profiles, err = udprdma2.ParseKeyFile(f)
 		f.Close()
 		if err != nil {
 			fatalf("keys: %s: %v", *keysFile, err)
@@ -261,6 +262,9 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 			log.Printf("keys required: any device with the shared key, %d device(s) with their own", len(keys)-1)
 		} else {
 			log.Printf("keys required: %d device(s) allowed", len(keys))
+		}
+		if len(profiles) > 0 {
+			log.Printf("memory card profiles: %d", len(profiles))
 		}
 	}
 	if *maxDevices > 0 {
@@ -287,6 +291,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		DiscoveryAddr: fmt.Sprintf(":%d", discPort),
 		DataAddr:      dataAddr,
 		Keys:          keys,
+		Profiles:      profiles,
 		AuthFailLimit: *authFailLimit,
 		MaxDevices:    *maxDevices,
 		DevicesFile:   *devicesFile,
