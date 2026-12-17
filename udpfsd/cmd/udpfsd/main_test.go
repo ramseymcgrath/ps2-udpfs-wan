@@ -46,3 +46,14 @@ func TestVMCSettingsFromEnvironment(t *testing.T) {
 		t.Fatalf("vmc-template=%q vmc-history=%d", *vmcTemplate, *vmcHistory)
 	}
 }
+
+func TestAdminAPISettingsFromEnvironment(t *testing.T) {
+	t.Setenv("ADMIN_API", "127.0.0.1:8080")
+	t.Setenv("ADMIN_TOKEN_FILE", "token.txt")
+	oldAddr, oldFile := *adminAPIAddr, *adminTokenFile
+	t.Cleanup(func() { *adminAPIAddr, *adminTokenFile = oldAddr, oldFile })
+	loadEnvironment()
+	if *adminAPIAddr != "127.0.0.1:8080" || *adminTokenFile != "token.txt" {
+		t.Fatalf("admin-api=%q admin-token-file=%q", *adminAPIAddr, *adminTokenFile)
+	}
+}
