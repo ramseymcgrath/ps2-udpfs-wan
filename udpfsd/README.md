@@ -131,7 +131,8 @@ Exported metrics:
 
 - **Server counters:** `udpfsd.sessions` (live sessions), `udpfsd.session.resets`, `.rebinds`, `.resumes`, `.dead_peers` and `.evicted`, `udpfsd.writes.applied` and `.duplicates`, and `udpfsd.auth.rejected` and `.lockouts`.
 - **Files:** `udpfsd.vmc.cards_created`, `udpfsd.vmc.history_saved` and `udpfsd.fs.open_refused`.
-- **Per session:** the transport metrics that `DOGSTATSD_ADDR` also sends, with `session` and `peer` attributes: `udpfsd.srtt_ms`, `udpfsd.cwnd`, `udpfsd.loss_ratio`, `udpfsd.queue_depth`, `udpfsd.request_ms`, `udpfsd.retransmits`, `udpfsd.tx_bytes`, `udpfsd.stall` and `udpfsd.rebinds`, and the PS2's own counters as `ps2.client.*`.
+- **Per console:** the transport metrics that `DOGSTATSD_ADDR` also sends, with a `peer` attribute (the client IP): `udpfsd.srtt_ms`, `udpfsd.cwnd`, `udpfsd.loss_ratio`, `udpfsd.queue_depth`, `udpfsd.request_ms`, `udpfsd.retransmits`, `udpfsd.tx_bytes`, `udpfsd.stall` and `udpfsd.rebinds`, and the PS2's own counters as `ps2.client.*`. Sessions from one IP add up: `srtt_ms` is the highest, the other gauges and the counters are sums. A console stops being reported when its session ends or it has sent nothing for the dead-peer time.
+- **Temporality:** gauges, counters and histograms are exported as delta, so a series stops when nothing records it. `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` makes counters and histograms cumulative again. Gauges stay delta.
 
 `DOGSTATSD_ADDR` (a DogStatsD `host:port`) still works, alone or together
 with OTLP.
