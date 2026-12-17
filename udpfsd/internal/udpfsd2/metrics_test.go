@@ -67,7 +67,7 @@ func TestMetricsEmitted(t *testing.T) {
 
 	for _, n := range []string{"udpfsd.srtt_ms", "udpfsd.cwnd", "udpfsd.queue_depth", "udpfsd.loss_ratio"} {
 		got := rs.waitFor(t, "g", n)
-		if !strings.Contains(got[0], "session:a1b2c3d4") || !strings.Contains(got[0], "peer:127.0.0.1") {
+		if !strings.HasSuffix(got[0], " peer:127.0.0.1") {
 			t.Fatalf("%s tags: %q", n, got[0])
 		}
 	}
@@ -77,7 +77,7 @@ func TestMetricsEmitted(t *testing.T) {
 		t.Fatalf("cwnd zero: %q", cw[len(cw)-1])
 	}
 
-	// NSTAT from the live session's IP is forwarded under its session tag.
+	// NSTAT from the live session's IP is forwarded under its peer tag.
 	nc, err := net.Dial("udp4", e.srv.NSTATAddr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -85,8 +85,114 @@ func TestMetricsEmitted(t *testing.T) {
 	defer nc.Close()
 	nc.Write([]byte("NSTAT rtt=81 hit=120\n"))
 	got := rs.waitFor(t, "g", "ps2.client.rtt")
-	if got[0] != "g ps2.client.rtt 81 session:a1b2c3d4" {
+	if got[0] != "g ps2.client.rtt 81 peer:127.0.0.1" {
 		t.Fatalf("nstat: %q", got[0])
+	}
+	rs.noSessionTag(t)
+}
+
+// noSessionTag fails if any metric carries a session tag.
+func (r *recSink) noSessionTag(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.ev {
+		if strings.Contains(e, "session") {
+			t.Fatalf("metric with a session tag: %q", e)
+		}
+	}
+}
+
+// count is the number of events of kind and metric name so far.
+func (r *recSink) count(kind, name string) int { return len(r.find(kind, name)) }
+
+// A session dropped from the server is not reported again.
+func TestMetricsStopWhenSessionEnds(t *testing.T) {
+	rs := &recSink{}
+	every := 20 * time.Millisecond
+	e := newEnv(t, Config{Metrics: rs, MetricsEvery: every, IdleTTL: 300 * time.Millisecond})
+	e.file(t, "m.bin", randBytes(3, 256<<10))
+	c := dial(t, e.srv.DiscoveryAddr().String(), 0x1234, udpfs2client.Options{})
+	h, err := c.Open("m.bin", oRDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readPipelined(t, c, h, 256<<10, 64<<10, 4)
+	rs.waitFor(t, "g", "udpfsd.srtt_ms")
+	c.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for e.srv.Stats().Sessions != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("idle session not dropped")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(3 * every) // a tick that had already walked the sessions
+	n := rs.count("g", "udpfsd.srtt_ms")
+	time.Sleep(10 * every)
+	for _, g := range []string{"udpfsd.srtt_ms", "udpfsd.cwnd", "udpfsd.queue_depth", "udpfsd.loss_ratio"} {
+		if got := rs.find("g", g); len(got) > n {
+			t.Fatalf("%s still reported after the session ended: %q", g, got[n:])
+		}
+	}
+	rs.noSessionTag(t)
+}
+
+// A session kept by the server but silent for longer than DeadPeer is not
+// reported either. Its client is gone.
+func TestMetricsStopWhenClientGoesQuiet(t *testing.T) {
+	rs := &recSink{}
+	every := 20 * time.Millisecond
+	e := newEnv(t, Config{Metrics: rs, MetricsEvery: every, DeadPeer: 300 * time.Millisecond})
+	c := dial(t, e.srv.DiscoveryAddr().String(), 0x5678, udpfs2client.Options{})
+	rs.waitFor(t, "g", "udpfsd.srtt_ms")
+	c.Close()
+
+	time.Sleep(300*time.Millisecond + 3*every)
+	n := rs.count("g", "udpfsd.srtt_ms")
+	time.Sleep(10 * every)
+	if got := rs.find("g", "udpfsd.srtt_ms"); len(got) > n {
+		t.Fatalf("srtt still reported for a silent client: %q", got[n:])
+	}
+	if s := e.srv.Stats().Sessions; s != 1 {
+		t.Fatalf("sessions = %d, want the silent one kept", s)
+	}
+}
+
+// Two sessions from one IP make one series per gauge: the worst RTT, and
+// the sum of windows, queues and packets.
+func TestGaugesAggregateByIP(t *testing.T) {
+	byIP := map[string]gaugeSample{}
+	for _, s := range []struct {
+		ip string
+		g  gaugeSample
+	}{
+		{"10.0.0.2", gaugeSample{srtt: 10 * time.Millisecond, cwnd: 8, depth: 1, retx: 1, sent: 5}},
+		{"10.0.0.2", gaugeSample{srtt: 30 * time.Millisecond, cwnd: 16, depth: 2, retx: 3, sent: 11}},
+		{"10.0.0.3", gaugeSample{srtt: 5 * time.Millisecond, cwnd: 4}},
+	} {
+		byIP[s.ip] = byIP[s.ip].add(s.g)
+	}
+	rs := &recSink{}
+	emitGauges(rs, byIP)
+	want := map[string]bool{
+		"g udpfsd.srtt_ms 30 peer:10.0.0.2":     true,
+		"g udpfsd.cwnd 24 peer:10.0.0.2":        true,
+		"g udpfsd.queue_depth 3 peer:10.0.0.2":  true,
+		"g udpfsd.loss_ratio 0.2 peer:10.0.0.2": true,
+		"g udpfsd.srtt_ms 5 peer:10.0.0.3":      true,
+		"g udpfsd.cwnd 4 peer:10.0.0.3":         true,
+		"g udpfsd.queue_depth 0 peer:10.0.0.3":  true,
+		"g udpfsd.loss_ratio 0 peer:10.0.0.3":   true,
+	}
+	if len(rs.ev) != len(want) {
+		t.Fatalf("events: %q", rs.ev)
+	}
+	for _, e := range rs.ev {
+		if !want[e] {
+			t.Fatalf("unexpected %q in %q", e, rs.ev)
+		}
 	}
 }
 

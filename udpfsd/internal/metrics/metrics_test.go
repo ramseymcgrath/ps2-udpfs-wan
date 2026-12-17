@@ -156,7 +156,7 @@ func TestNSTATOnlyKnownPeers(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	m := map[string]bool{got[0]: true, got[1]: true}
-	if !m["ps2.client.rtt|session:a1b2c3d4"] || !m["ps2.client.hit|session:a1b2c3d4"] {
+	if !m["ps2.client.rtt|peer:127.0.0.1"] || !m["ps2.client.hit|peer:127.0.0.1"] {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -198,7 +198,7 @@ func TestNSTATFraming(t *testing.T) {
 	got := waitN(r, 3)
 	time.Sleep(50 * time.Millisecond)
 	got = r.get()
-	if len(got) != 3 || got[2] != "ps2.client.c|session:a1b2c3d4" {
+	if len(got) != 3 || got[2] != "ps2.client.c|peer:127.0.0.1" {
 		t.Fatalf("got %v", got)
 	}
 	time.Sleep(150 * time.Millisecond)

@@ -80,7 +80,7 @@ func TestNSTATLogsChatter(t *testing.T) {
 			t.Fatalf("line %d: %q, want %q", i, got[i], want[i])
 		}
 	}
-	if g := waitN(r, 1); len(g) != 1 || g[0] != "ps2.client.a|session:a1b2c3d4" {
+	if g := waitN(r, 1); len(g) != 1 || g[0] != "ps2.client.a|peer:127.0.0.1" {
 		t.Fatalf("NSTAT line not forwarded: %v", g)
 	}
 

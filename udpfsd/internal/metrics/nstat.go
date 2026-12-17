@@ -106,7 +106,7 @@ type sessState struct {
 }
 
 // NSTATListener receives NSTAT datagrams and forwards each key as the gauge
-// ps2.client.<key>, tagged session:<hex>.
+// ps2.client.<key>, tagged peer:<ip>.
 type NSTATListener struct {
 	conn *net.UDPConn
 	wg   sync.WaitGroup
@@ -333,7 +333,8 @@ func listenNSTAT(addr string, lookup func(ip net.IP) (session string, ok bool), 
 						droppedGauges++
 					default:
 						sent++
-						sink.Gauge("ps2.client."+k, v, "session:"+sess)
+						// Tag by IP, not session: a new session would be a new series.
+						sink.Gauge("ps2.client."+k, v, "peer:"+ip)
 					}
 				}
 			}
