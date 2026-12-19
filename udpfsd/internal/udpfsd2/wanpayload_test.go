@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcm720/udpfsd/internal/fs"
 	"github.com/pcm720/udpfsd/udprdma2"
 )
 
@@ -57,6 +58,22 @@ func TestWANMaxPayloadConfig(t *testing.T) {
 				t.Errorf("WAN cap %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+// A cap below the smallest PS2 probe would lock out every WAN client, so
+// New refuses it instead of starting.
+func TestWANMaxPayloadBelowSmallestProbe(t *testing.T) {
+	be, err := fs.NewBackend(fs.WithFSRoot(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wan := range []int{1, 1000, minClientPayload - 1} {
+		srv, err := New(Config{FS: be, DiscoveryAddr: "127.0.0.1:0", DataAddr: "127.0.0.1:0", WANMaxPayload: wan})
+		if err == nil {
+			srv.Close()
+			t.Errorf("WANMaxPayload %d: New succeeded, want an error", wan)
+		}
 	}
 }
 

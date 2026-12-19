@@ -95,6 +95,10 @@ const (
 // interval after its 1408 probe goes unanswered.
 const defaultWANMaxPayload = 1280
 
+// minClientPayload is the PS2 client's smallest probe size. A payload cap
+// below it answers no probe, so no client could connect.
+const minClientPayload = 1152
+
 // Stats are server-wide counters.
 type Stats struct {
 	Sessions      int    // live sessions
@@ -122,6 +126,8 @@ type counters struct {
 	reissuesDropped, mutatingOverlap, evicted                     atomic.Uint64
 	authRejected, authLockouts, authLockedDrops                   atomic.Uint64
 	authLogged                                                    atomic.Int64 // UnixNano of the last rejection logged
+	capDropped                                                    atomic.Uint64
+	capLogged                                                     atomic.Int64 // UnixNano of the last cap drop logged
 }
 
 // Server is a v2 UDPFS server.
@@ -158,6 +164,10 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxPayload <= 0 {
 		cfg.MaxPayload = 1408
+	}
+	if cfg.WANMaxPayload > 0 && cfg.WANMaxPayload < minClientPayload {
+		return nil, fmt.Errorf("udpfsd2: WANMaxPayload %d is below %d, the smallest payload the PS2 probes, so no client at a public address could connect",
+			cfg.WANMaxPayload, minClientPayload)
 	}
 	if cfg.WANMaxPayload == 0 {
 		cfg.WANMaxPayload = defaultWANMaxPayload
@@ -384,7 +394,11 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 	// tunnel fragments and reassembles an oversized probe, so it gets
 	// through, but every DATA packet at that size would be fragmented too.
 	p := int(h.MaxPayload)
-	if p < 64 || p > s.payloadCap(addr) || pktLen < udprdma2.DataHdrLen+p {
+	if p < 64 || pktLen < udprdma2.DataHdrLen+p {
+		return
+	}
+	if limit := s.payloadCap(addr); p > limit {
+		s.logCapDrop(addr, p, limit)
 		return
 	}
 	a := *addr
@@ -505,6 +519,20 @@ func (s *Server) rejectHello(addr *net.UDPAddr, why string) {
 		return
 	}
 	logger().Warn("ignored HELLO", "addr", addr.String(), "why", why, "ignored_total", n)
+}
+
+// logCapDrop logs a HELLO probe above the payload cap for its address, at
+// most once a minute. A WAN client's 1408 probe lands here on every connect,
+// so a console that never connects at all shows up here too.
+func (s *Server) logCapDrop(addr *net.UDPAddr, payload, limit int) {
+	n := s.stats.capDropped.Add(1)
+	now := time.Now().UnixNano()
+	last := s.stats.capLogged.Load()
+	if now-last < int64(time.Minute) || !s.stats.capLogged.CompareAndSwap(last, now) {
+		return
+	}
+	logger().Info("ignored HELLO probe above the payload cap", "addr", addr.String(), "payload", payload,
+		"cap", limit, "ignored_total", n)
 }
 
 // authFail counts refused HELLOs from one IP address.
