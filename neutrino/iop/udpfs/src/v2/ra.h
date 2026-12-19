@@ -53,10 +53,10 @@
  * ra_fill_done(.., 0) applies.
  *
  * Window: a live stream (read within the last RA_STREAM_IDLE(n) clock
- * ticks, run >= 2) starts with RA_WIN_START slots ahead and doubles its
- * window after reading a window of sequential sectors. The cap is
- * (nslots - 1) / (live streams), at least one slot. Idle streams take
- * no share, protect no slots and restart with RA_WIN_START.
+ * ticks, run >= 2) starts with win_start slots ahead (default RA_WIN_START)
+ * and doubles its window after reading a window of sequential sectors.
+ * The cap is (nslots - 1) / (live streams), at least one slot. Idle
+ * streams take no share, protect no slots and restart with win_start.
  */
 #ifndef UDPFS_V2_RA_H
 #define UDPFS_V2_RA_H
@@ -116,6 +116,7 @@ struct ra
     uint32_t slot_bytes;
     uint32_t slot_sect;
     uint32_t ahead_sect; /* prefetch depth of a single live stream */
+    uint32_t win_start;  /* slots a stream starts with */
     uint32_t nslots;     /* 0 = disabled */
     uint32_t clock;
     ra_slot_t slot[RA_MAX_SLOTS];
@@ -130,6 +131,9 @@ typedef struct ra ra_t;
  * with the cache disabled (all calls become no-ops / misses).
  */
 int ra_init(ra_t *ra, void *mem, uint32_t bytes, uint32_t slot_bytes);
+
+/* Set the starting window (0 = RA_WIN_START). Raise smaller live windows. */
+void ra_set_win_start(ra_t *ra, uint32_t slots);
 
 /* Copy nsect sectors into dst and return nsect if every sector is in
  * filled slots of fid; otherwise copy nothing and return 0. */

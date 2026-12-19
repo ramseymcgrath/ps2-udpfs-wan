@@ -282,6 +282,11 @@ int udpfs_core_init(void)
     return 0;
 }
 
+void udpfs_core_get_rtt(uint32_t *srtt_ms, uint32_t *retx)
+{
+    udprdma_get_rtt(g_socket, srtt_ms, retx);
+}
+
 #if defined(FEATURE_UDPFS_BD) || defined(FEATURE_UDPFS_IOMAN) /* not used by FHI */
 void udpfs_core_exit(void)
 {
@@ -289,11 +294,6 @@ void udpfs_core_exit(void)
         udprdma_destroy(g_socket);
         g_socket = NULL;
     }
-}
-
-void udpfs_core_get_rtt(uint32_t *srtt_ms, uint32_t *retx)
-{
-    udprdma_get_rtt(g_socket, srtt_ms, retx);
 }
 
 int udpfs_core_is_connected(void)

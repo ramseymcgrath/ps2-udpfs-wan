@@ -61,6 +61,7 @@ int ra_init(ra_t *ra, void *mem, uint32_t bytes, uint32_t slot_bytes)
     ra->slot_bytes = slot_bytes;
     ra->slot_sect = slot_bytes >> RA_SECTOR_SHIFT;
     ra->nslots = n;
+    ra->win_start = RA_WIN_START;
     /* A single live stream may run nslots - 1 slots ahead (at least one);
      * live streams share that (stream_ahead). */
     ra->ahead_sect = ra->slot_sect * (n >= 2 ? n - 1 : 1);
@@ -120,6 +121,25 @@ uint32_t ra_lookup(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, void *d
 static int live(const ra_t *ra, const ra_stream_t *st)
 {
     return st->used && st->run >= 2 && ra->clock - st->stamp <= RA_STREAM_IDLE(ra->nslots);
+}
+
+void ra_set_win_start(ra_t *ra, uint32_t slots)
+{
+    uint32_t j;
+    if (!ra->nslots)
+        return;
+    if (!slots)
+        slots = RA_WIN_START;
+    if (slots >= ra->nslots)
+        slots = ra->nslots > 1 ? ra->nslots - 1 : 1;
+    ra->win_start = slots;
+    for (j = 0; j < RA_MAX_STREAMS; j++) {
+        ra_stream_t *st = &ra->stream[j];
+        if (live(ra, st) && st->win < slots) {
+            st->win = (uint8_t)slots;
+            st->win_read = 0;
+        }
+    }
 }
 
 /* Prefetch depth of each live stream: the single-stream depth split
@@ -265,7 +285,7 @@ int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *o
         if (st->run < 0xFFFF)
             st->run++;
         if (st->run == 2 || !live(ra, st)) {
-            st->win = RA_WIN_START;
+            st->win = (uint8_t)ra->win_start;
             st->win_read = 0;
         } else if (st->win < ra->nslots - 1u) {
             uint32_t window = st->win * ra->slot_sect;
@@ -287,7 +307,7 @@ int ra_on_read(ra_t *ra, uint32_t fid, uint32_t lsn, uint32_t nsect, ra_req_t *o
         st->used = 1;
         st->fid = fid;
         st->run = 1;
-        st->win = RA_WIN_START;
+        st->win = (uint8_t)ra->win_start;
         st->win_read = 0;
         st->pf_limit = NONE;
     }

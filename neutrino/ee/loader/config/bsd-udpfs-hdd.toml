@@ -42,6 +42,8 @@ file = "udpfs_fhi.irx"
 # ra=<KiB>  read-ahead ring in IOP RAM (0 = off). 768 KiB reaches ~1.35 MB/s
 #           at 80 ms +-20 ms / 1% loss; LAN needs far less. A game short on
 #           IOP RAM: use the "-ra0" variant per title (see udpfs-ra0.toml).
+# rawin=<slots>  read-ahead start window (0 or absent = from RTT)
+# ddepth=<n>     direct reads in flight (0 or absent = from RTT)
 # mtu=<B>   max payload override (default: probed, 1408)
 # rlim=<s>  demand reads give up after s seconds (0 = never; writes never do)
 # server=, key=: as for udpfs_ioman.irx above; add them to this list too
