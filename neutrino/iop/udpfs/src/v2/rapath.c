@@ -278,8 +278,12 @@ static int issue_all(rp_t *rp, ra_req_t *req, int k)
 static int budget(const rp_t *rp)
 {
     uint32_t limit = rp->pf_max, b;
-    if (rp->ddepth > RP_DIRECT_DEPTH)
-        limit -= rp->ddepth - RP_DIRECT_DEPTH;
+    /* Direct reads deeper than the base depth borrow prefetch slots, but
+     * only while they run. */
+    if (rp->dres > RP_DIRECT_DEPTH) {
+        uint32_t held = rp->dres - RP_DIRECT_DEPTH;
+        limit = limit > held ? limit - held : 0;
+    }
     b = rp->nfill < limit ? limit - rp->nfill : 0;
     if (rp->slot_waiters)
         return 0; /* a demand read waits for a transport slot: it goes first */
@@ -382,8 +386,11 @@ static int wait_fill(rp_t *rp, uint32_t t0)
 
 /*
  * Pipelined BREADs of count 512-byte sectors straight into buf.
- * Lock held on entry. Snapshot the depth before unlocking so another
- * reader cannot change the queue size mid-read.
+ * Lock held on entry, not held on return. The depth is fixed before
+ * unlocking so another reader cannot change the queue size mid-read. It
+ * only takes slots that prefetch and other direct reads are not using, but
+ * the base depth is always allowed. The slots stay reserved (rp->dres)
+ * until the read ends, so prefetch can't take them back in the meantime.
  * Returns sectors read (short at end of file) or < 0.
  */
 static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint32_t count, uint32_t t0)
@@ -393,11 +400,17 @@ static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint3
         uint32_t id, n;
         uint8_t res[8] __attribute__((aligned(4)));
     } q[RP_DIRECT_MAX];
-    const uint32_t depth = rp->ddepth;
     const uint32_t chunk = RP_DIRECT_CHUNK / 512u;
+    uint32_t depth = rp->ddepth, room = rp->pf_max + RP_DIRECT_DEPTH;
     uint32_t next = 0, done = 0, head = 0, nout = 0;
     int err = 0, eof = 0;
 
+    room = room > rp->nfill + rp->dres ? room - rp->nfill - rp->dres : 0;
+    if (depth > room)
+        depth = room;
+    if (depth < RP_DIRECT_DEPTH)
+        depth = RP_DIRECT_DEPTH;
+    rp->dres += depth;
     rp->ops.unlock(rp->ops.ctx);
     while (nout || (!err && !eof && next < count)) {
         uint32_t rhl = 0;
@@ -444,6 +457,11 @@ static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint3
         head = (head + 1) % depth;
         nout--;
     }
+    rp->ops.lock(rp->ops.ctx);
+    rp->dres -= depth;
+    rp->ops.unlock(rp->ops.ctx);
+    if (depth > RP_DIRECT_DEPTH)
+        rp->ops.kick(rp->ops.ctx); /* prefetch may top up again */
     return err ? err : (int)done;
 }
 
