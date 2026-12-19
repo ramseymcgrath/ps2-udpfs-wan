@@ -419,14 +419,56 @@ static void test_rtt_tuning(void)
     CHECK_EQ(posted_max, 6);
     CHECK(read_check(0, 32));
     CHECK(read_check(32, 32));
-    CHECK_EQ(rp_inflight(&rp), 7);
+    /* No direct read runs, so prefetch keeps all of its slots. */
+    CHECK_EQ(rp.dres, 0);
+    CHECK_EQ(rp_inflight(&rp), 8);
+    /* A direct read only takes the slots prefetch isn't using. */
     CHECK(read_check(1, count));
-    CHECK_EQ(posted_max, 11 + RP_DIRECT_DEPTH);
+    CHECK_EQ(posted_max, rp.pf_max + RP_DIRECT_DEPTH);
+    CHECK_EQ(rp.dres, 0);
     for (s = 64; s + 32 <= FSECT512; s += 32) {
         CHECK(read_check(s, 32));
         worker_once();
-        CHECK(rp_inflight(&rp) <= 7);
+        CHECK(rp_inflight(&rp) <= rp.pf_max);
     }
+    drain();
+    CHECK_EQ(bad_copies, 0);
+}
+
+/* Prefetch fills its slots at a LAN round trip, then the round trip
+ * rises. The next direct read must not go past pf_max + the base depth. */
+static void test_rtt_rise_keeps_slot_cap(void)
+{
+    static uint8_t large_ring[768 * 1024];
+    uint32_t s, top = 0;
+
+    setup(0, 11);
+    ring_base = large_ring;
+    ring_len = sizeof(large_ring);
+    rp_init(&rp, &OPS, ring_base, ring_len, RP_DIRECT_CHUNK, 11, 600);
+    fake_srtt_us = 1000;
+    for (s = 0; s + 32 <= 4096 && s + 32 <= FSECT512; s += 32) {
+        CHECK(read_check(s, 32));
+        if (rp_inflight(&rp) > top)
+            top = rp_inflight(&rp);
+    }
+    CHECK_EQ(top, rp.pf_max);
+    fake_srtt_us = 50000;
+    posted_max = nposted;
+    CHECK(read_check(1, 512));
+    CHECK_EQ(rp.ddepth, 6);
+    CHECK(posted_max <= rp.pf_max + RP_DIRECT_DEPTH);
+    CHECK_EQ(rp.dres, 0);
+    drain();
+
+    /* At 50 ms with no direct read, prefetch can still use pf_max. */
+    top = 0;
+    for (s = 4096; s + 32 <= 8192 && s + 32 <= FSECT512; s += 32) {
+        CHECK(read_check(s, 32));
+        if (rp_inflight(&rp) > top)
+            top = rp_inflight(&rp);
+    }
+    CHECK_EQ(top, rp.pf_max);
     drain();
     CHECK_EQ(bad_copies, 0);
 }
@@ -961,6 +1003,7 @@ int main(void)
     RUN(test_checksum_frequent_corruption_backs_off);
     RUN(test_corruption_undetected_without_checksum);
     RUN(test_rtt_tuning);
+    RUN(test_rtt_rise_keeps_slot_cap);
     RUN(test_sequential);
     RUN(test_cdvd_replay);
     RUN(test_read_through);

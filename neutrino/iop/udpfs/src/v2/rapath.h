@@ -152,6 +152,7 @@ typedef struct
                                  * no new prefetches meanwhile */
     uint32_t pf_max;  /* prefetch requests in flight at most */
     uint32_t ddepth;  /* current direct read depth */
+    uint32_t dres;    /* slots reserved by direct reads in progress */
     uint32_t win_ovr, depth_ovr; /* overrides, 0 = from RTT */
     uint32_t srtt_us; /* last RTT applied */
     uint8_t pf_off;   /* too many bad checksums: stop prefetch and read-through */
