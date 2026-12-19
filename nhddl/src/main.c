@@ -49,6 +49,14 @@ static int setUDPFSOption(const char *name, const char *value) {
   else if (!strcmp(OPTION_UDPFS_DNS, name))
     strlcpy(LAUNCHER_OPTIONS.udpfsDns, value, sizeof(LAUNCHER_OPTIONS.udpfsDns));
   else if (!strcmp(OPTION_UDPFS_SERVERS, name)) {
+    // An empty or overlong udpfs_servers leaves udpfs_server in use, as in
+    // ps2sync. Cutting a list short could leave a different, valid entry.
+    if (!value[0])
+      return 1;
+    if (strlen(value) >= sizeof(LAUNCHER_OPTIONS.udpfsServer)) {
+      printf("udpfs_servers is too long, using udpfs_server\n");
+      return 1;
+    }
     strlcpy(LAUNCHER_OPTIONS.udpfsServer, value, sizeof(LAUNCHER_OPTIONS.udpfsServer));
     udpfsServerList = 1;
   } else if (!strcmp(OPTION_UDPFS_SERVER, name)) {
@@ -56,6 +64,10 @@ static int setUDPFSOption(const char *name, const char *value) {
     // single entry for older ps2sync builds, which can't parse a list.
     if (udpfsServerList)
       return 1;
+    if (strlen(value) >= sizeof(LAUNCHER_OPTIONS.udpfsServer)) {
+      printf("udpfs_server is too long, ignored\n");
+      return 1;
+    }
     strlcpy(LAUNCHER_OPTIONS.udpfsServer, value, sizeof(LAUNCHER_OPTIONS.udpfsServer));
   } else if (!strcmp(OPTION_UDPFS_KEY, name)) {
     strlcpy(LAUNCHER_OPTIONS.udpfsKey, value, sizeof(LAUNCHER_OPTIONS.udpfsKey));

@@ -47,9 +47,11 @@ int yamlcfg_get(const char *text, uint32_t len, const char *name, char *out, uin
 
 int yamlcfg_server(const char *text, uint32_t len, char *out, uint32_t n)
 {
-    int r = yamlcfg_get(text, len, "udpfs_servers", out, n);
+    int r = yamlcfg_get(text, len, "udpfs_servers", out, n), r2;
 
-    if (r != 0)
-        return r;
-    return yamlcfg_get(text, len, "udpfs_server", out, n);
+    if (r == 1)
+        return 1;
+    /* An empty or overlong list leaves udpfs_server in use. */
+    r2 = yamlcfg_get(text, len, "udpfs_server", out, n);
+    return r2 != 0 ? r2 : r;
 }

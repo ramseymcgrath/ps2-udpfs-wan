@@ -124,6 +124,7 @@ To use a server on another subnet or across the internet, set in `nhddl.yaml`:
   NHDDL uses the first server that answers. It looks up host names using the DNS server from DHCP or `udpfs_dns`.
 - `udpfs_servers`: the same list, read before `udpfs_server`. Use it when an older ps2sync also reads this
   file and needs `udpfs_server` to stay a single entry (see [docs/WAN.md](../docs/WAN.md)).
+  If it is empty or longer than 159 characters, NHDDL and ps2sync use `udpfs_server` instead.
 - `udpfs_key`: this PS2's key, if the server requires one (`udpfsd -keys`). The server's key file ties it
   to the network adapter's MAC address, or to any device (a `*` line). Treat it like a password.
 - with a static `udpfs_ip`, also `udpfs_mask` and `udpfs_gw` (your router), and `udpfs_dns` for a host
