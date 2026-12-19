@@ -15,4 +15,14 @@
  */
 int yamlcfg_get(const char *text, uint32_t len, const char *name, char *out, uint32_t n);
 
+/*
+ * The udpfs servers to try: udpfs_servers if it is set, otherwise
+ * udpfs_server. Older ps2sync and NHDDL builds read only udpfs_server, and
+ * those builds can't parse a list. A PS2 that still boots one of them keeps
+ * a single entry there and puts its list in udpfs_servers.
+ *
+ * Returns what yamlcfg_get returns for the setting it used.
+ */
+int yamlcfg_server(const char *text, uint32_t len, char *out, uint32_t n);
+
 #endif

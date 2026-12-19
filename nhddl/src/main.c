@@ -31,11 +31,15 @@ static const char rootFallbackPath[] = "/nhddl/nhddl.yaml";
 #define OPTION_UDPFS_GW "udpfs_gw"
 #define OPTION_UDPFS_DNS "udpfs_dns"
 #define OPTION_UDPFS_SERVER "udpfs_server"
+#define OPTION_UDPFS_SERVERS "udpfs_servers"
 #define OPTION_UDPFS_KEY "udpfs_key"
 #define OPTION_IMAGE "dvd"
 #define OPTION_NO_INIT "noinit"
 
-// Stores one of the UDPFS network options (mask, router, DNS server, server, key).
+// Set once udpfs_servers is read, so that udpfs_server doesn't replace it
+static int udpfsServerList = 0;
+
+// Stores one of the UDPFS network options (mask, router, DNS server, servers, key).
 // Returns 1 if name is one of them. The key's value is not logged.
 static int setUDPFSOption(const char *name, const char *value) {
   if (!strcmp(OPTION_UDPFS_MASK, name))
@@ -44,9 +48,16 @@ static int setUDPFSOption(const char *name, const char *value) {
     strlcpy(LAUNCHER_OPTIONS.udpfsGw, value, sizeof(LAUNCHER_OPTIONS.udpfsGw));
   else if (!strcmp(OPTION_UDPFS_DNS, name))
     strlcpy(LAUNCHER_OPTIONS.udpfsDns, value, sizeof(LAUNCHER_OPTIONS.udpfsDns));
-  else if (!strcmp(OPTION_UDPFS_SERVER, name))
+  else if (!strcmp(OPTION_UDPFS_SERVERS, name)) {
     strlcpy(LAUNCHER_OPTIONS.udpfsServer, value, sizeof(LAUNCHER_OPTIONS.udpfsServer));
-  else if (!strcmp(OPTION_UDPFS_KEY, name)) {
+    udpfsServerList = 1;
+  } else if (!strcmp(OPTION_UDPFS_SERVER, name)) {
+    // udpfs_servers wins wherever it is in the file. udpfs_server stays a
+    // single entry for older ps2sync builds, which can't parse a list.
+    if (udpfsServerList)
+      return 1;
+    strlcpy(LAUNCHER_OPTIONS.udpfsServer, value, sizeof(LAUNCHER_OPTIONS.udpfsServer));
+  } else if (!strcmp(OPTION_UDPFS_KEY, name)) {
     strlcpy(LAUNCHER_OPTIONS.udpfsKey, value, sizeof(LAUNCHER_OPTIONS.udpfsKey));
     printf("Using a UDPFS key\n");
     return 1;

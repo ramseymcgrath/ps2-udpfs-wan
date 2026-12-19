@@ -62,7 +62,7 @@ Arguments (from a launcher that passes them, or the boot entry below):
 |---|---|
 | `-y` | sync without asking |
 | `-n` | dry run |
-| `server=entry[,entry...]` | Override `udpfs_server` in `nhddl.yaml`. Up to four IPv4 addresses or host names are tried in order, each with an optional `:port` (default 62977). |
+| `server=entry[,entry...]` | Override `udpfs_servers` and `udpfs_server` in `nhddl.yaml`. Up to four IPv4 addresses or host names are tried in order, each with an optional `:port` (default 62977). |
 | `key=<hex>` | Override `udpfs_key` in `nhddl.yaml`. |
 | `ip=a.b.c.d` | static address (default DHCP, waiting up to 15 s, then 192.168.3.5 if no lease). A static address cannot reach a server outside its subnet |
 | `-boot` | unattended: sync, then start the first `next=` that exists |
@@ -110,6 +110,11 @@ Other entries are kept. The script refuses a disk without a PS2 partition
 table, or one that is mounted. It backs up the old `OSDMBR.CNF` to
 `~/ps2-hdd-backup-<time>/`, and checks the result after remounting. To undo,
 put that file back in `__sysconf/osdmenu/` and delete `launcher/PS2SYNC.ELF`.
+
+Syncs never replace `launcher/PS2SYNC.ELF`. It stays the build you
+installed until you run the script again. A build from before server lists
+can't read a list in `udpfs_server`, so put the list in `udpfs_servers` and
+keep `udpfs_server` a single entry (see [WAN.md](WAN.md)).
 
 Before the first boot, copy `ps2/neutrino/` (with your `nhddl.yaml`) to the
 drive's exFAT partition. That way `nhddl-v2.elf` is there even if the first
