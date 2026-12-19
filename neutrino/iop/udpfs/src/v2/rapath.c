@@ -151,6 +151,7 @@ void rp_init(rp_t *rp, const rp_ops_t *ops, void *ring, uint32_t ring_bytes, uin
 {
     memset(rp, 0, sizeof(*rp));
     rp->ops = *ops;
+    rp->ddepth = RP_DIRECT_DEPTH;
     rp->pf_max = pf_max > RA_MAX_SLOTS ? RA_MAX_SLOTS : pf_max;
     rp->rlim_ms = rlim_s * 1000u;
     if (ring != NULL && ring_bytes != 0)
@@ -159,6 +160,48 @@ void rp_init(rp_t *rp, const rp_ops_t *ops, void *ring, uint32_t ring_bytes, uin
         rp->ra.nslots = 0; /* one slot cannot run ahead of the reader */
     else if (rp->pf_max > rp->ra.nslots - 1)
         rp->pf_max = rp->ra.nslots - 1; /* the window is nslots - 1 slots */
+}
+
+/* The 2026-12-12 tunnel test gave 5.19 MB/s with 8 x 64 KiB at 50 ms RTT.
+ * A single read took about two round trips. Round up to whole requests. */
+uint32_t rp_inflight_for_rtt(uint32_t srtt_us, uint32_t req_bytes)
+{
+    uint32_t bytes;
+    if (!req_bytes || !srtt_us)
+        return 0;
+    if (srtt_us > 4000000u)
+        srtt_us = 4000000u;
+    bytes = 2u * srtt_us * RP_TARGET_BPUS;
+    return 1u + (bytes - 1u) / req_bytes;
+}
+
+/* Lock held. Leave at least half the prefetch requests for the worker. */
+static void tune(rp_t *rp, uint32_t srtt_us)
+{
+    uint32_t win = rp_inflight_for_rtt(srtt_us, rp->ra.slot_bytes);
+    uint32_t depth = rp_inflight_for_rtt(srtt_us, RP_DIRECT_CHUNK);
+    uint32_t limit = RP_DIRECT_DEPTH + rp->pf_max / 2;
+
+    rp->srtt_us = srtt_us;
+    if (win < RA_WIN_START)
+        win = RA_WIN_START;
+    ra_set_win_start(&rp->ra, rp->win_ovr ? rp->win_ovr : win);
+    if (depth < RP_DIRECT_DEPTH)
+        depth = RP_DIRECT_DEPTH;
+    if (rp->depth_ovr)
+        depth = rp->depth_ovr;
+    if (depth > RP_DIRECT_MAX)
+        depth = RP_DIRECT_MAX;
+    rp->ddepth = depth < limit ? depth : limit;
+}
+
+void rp_set_overrides(rp_t *rp, uint32_t win, uint32_t depth)
+{
+    rp->ops.lock(rp->ops.ctx);
+    rp->win_ovr = win;
+    rp->depth_ovr = depth;
+    tune(rp, rp->srtt_us);
+    rp->ops.unlock(rp->ops.ctx);
 }
 
 /* Lock held. The transport has released the prefetch buffer. */
@@ -234,7 +277,14 @@ static int issue_all(rp_t *rp, ra_req_t *req, int k)
 
 static int budget(const rp_t *rp)
 {
-    uint32_t b = rp->nfill < rp->pf_max ? rp->pf_max - rp->nfill : 0;
+    uint32_t limit = rp->pf_max, b;
+    /* Direct reads deeper than the base depth borrow prefetch slots, but
+     * only while they run. */
+    if (rp->dres > RP_DIRECT_DEPTH) {
+        uint32_t held = rp->dres - RP_DIRECT_DEPTH;
+        limit = limit > held ? limit - held : 0;
+    }
+    b = rp->nfill < limit ? limit - rp->nfill : 0;
     if (rp->slot_waiters)
         return 0; /* a demand read waits for a transport slot: it goes first */
     if (rp->pf_off)
@@ -335,8 +385,13 @@ static int wait_fill(rp_t *rp, uint32_t t0)
 }
 
 /*
- * Pipelined BREADs of count 512-byte sectors straight into buf (lock not
- * held). Returns sectors read (short at end of file) or < 0.
+ * Pipelined BREADs of count 512-byte sectors straight into buf.
+ * Lock held on entry, not held on return. The depth is fixed before
+ * unlocking so another reader cannot change the queue size mid-read. It
+ * only takes slots that prefetch and other direct reads are not using, but
+ * the base depth is always allowed. The slots stay reserved (rp->dres)
+ * until the read ends, so prefetch can't take them back in the meantime.
+ * Returns sectors read (short at end of file) or < 0.
  */
 static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint32_t count, uint32_t t0)
 {
@@ -344,16 +399,24 @@ static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint3
     {
         uint32_t id, n;
         uint8_t res[8] __attribute__((aligned(4)));
-    } q[RP_DIRECT_DEPTH];
+    } q[RP_DIRECT_MAX];
     const uint32_t chunk = RP_DIRECT_CHUNK / 512u;
+    uint32_t depth = rp->ddepth, room = rp->pf_max + RP_DIRECT_DEPTH;
     uint32_t next = 0, done = 0, head = 0, nout = 0;
     int err = 0, eof = 0;
 
+    room = room > rp->nfill + rp->dres ? room - rp->nfill - rp->dres : 0;
+    if (depth > room)
+        depth = room;
+    if (depth < RP_DIRECT_DEPTH)
+        depth = RP_DIRECT_DEPTH;
+    rp->dres += depth;
+    rp->ops.unlock(rp->ops.ctx);
     while (nout || (!err && !eof && next < count)) {
         uint32_t rhl = 0;
         int r;
-        while (!err && !eof && nout < RP_DIRECT_DEPTH && next < count) {
-            uint32_t k = (head + nout) % RP_DIRECT_DEPTH;
+        while (!err && !eof && nout < depth && next < count) {
+            uint32_t k = (head + nout) % depth;
             uint32_t n = count - next < chunk ? count - next : chunk;
             uint8_t hdr[16];
             int pr = post_rlim(rp, buf + next * 512u, n * 512u, q[k].res, sizeof(q[k].res), &q[k].id, t0);
@@ -391,9 +454,14 @@ static int direct(rp_t *rp, int32_t handle, uint32_t sector, uint8_t *buf, uint3
                 }
             }
         }
-        head = (head + 1) % RP_DIRECT_DEPTH;
+        head = (head + 1) % depth;
         nout--;
     }
+    rp->ops.lock(rp->ops.ctx);
+    rp->dres -= depth;
+    rp->ops.unlock(rp->ops.ctx);
+    if (depth > RP_DIRECT_DEPTH)
+        rp->ops.kick(rp->ops.ctx); /* prefetch may top up again */
     return err ? err : (int)done;
 }
 
@@ -471,7 +539,6 @@ static int read_miss(rp_t *rp, int32_t handle, uint32_t lsn, uint32_t nsect, uin
         }
     }
     rp->st.direct++;
-    rp->ops.unlock(rp->ops.ctx);
     return direct(rp, handle, lsn << 2, dst, nsect << 2, t0);
 }
 
@@ -479,16 +546,18 @@ int rp_read(rp_t *rp, int32_t handle, uint32_t sector, void *buf, uint32_t count
 {
     uint32_t t0 = rp->ops.now_ms(rp->ops.ctx), fid = (uint32_t)handle, lsn, nsect, el;
     uint32_t hole_lsn, hole_n, fill_ms = 0;
+    uint32_t srtt_us = rp->ops.srtt_us ? rp->ops.srtt_us(rp->ops.ctx) : 0;
     int p, r, waited = 0, kick = 0;
 
     rp->st.reads++;
     if (count == 0)
         return 0;
+    rp->ops.lock(rp->ops.ctx);
+    if (srtt_us != rp->srtt_us)
+        tune(rp, srtt_us);
     if (rp->ra.nslots == 0 || ((sector | count) & 3) != 0) {
-        rp->ops.lock(rp->ops.ctx);
         rp->st.direct++;
         rp->st.misses++;
-        rp->ops.unlock(rp->ops.ctx);
         r = direct(rp, handle, sector, (uint8_t *)buf, count, t0);
         goto out;
     }
@@ -496,7 +565,6 @@ int rp_read(rp_t *rp, int32_t handle, uint32_t sector, void *buf, uint32_t count
     nsect = count >> 2;
     hole_lsn = lsn;
     hole_n = nsect;
-    rp->ops.lock(rp->ops.ctx);
     rp->st.ring_reads++;
     for (;;) {
         uint32_t before;

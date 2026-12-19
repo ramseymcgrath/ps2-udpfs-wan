@@ -70,6 +70,8 @@ typedef struct
      * (rounded up), 0 = unknown. With a known size, prefetch skips starts
      * at or past EOF and read-through clips its fill to EOF. */
     uint32_t (*file_sect)(void *ctx, uint32_t fid);
+    /* Optional smoothed RTT in microseconds, 0 = unknown. Called without the lock. */
+    uint32_t (*srtt_us)(void *ctx);
     /* Sleeping lock around engine state (IOP: semaphore). */
     void (*lock)(void *ctx);
     void (*unlock)(void *ctx);
@@ -113,7 +115,9 @@ typedef struct
     uint8_t res[8] __attribute__((aligned(4))); /* RESULT_REPLY header */
 } rp_fill_t;
 
-#define RP_DIRECT_DEPTH 2           /* direct read pipeline */
+#define RP_TARGET_BPUS  5u          /* target bytes per microsecond (5 MB/s) */
+#define RP_DIRECT_DEPTH 2           /* base direct read depth */
+#define RP_DIRECT_MAX   6           /* most direct reads in flight */
 #define RP_MUT_SLOTS    1           /* one mutating request (R13) */
 #define RP_ZOMBIE_SLACK 2           /* slots left for zombies (requests awaiting ACKs) */
 /* Prefetch requests in flight at most, for a transport of n slots. */
@@ -147,6 +151,10 @@ typedef struct
     uint32_t slot_waiters;      /* direct reads waiting for a slot, writes in progress:
                                  * no new prefetches meanwhile */
     uint32_t pf_max;  /* prefetch requests in flight at most */
+    uint32_t ddepth;  /* current direct read depth */
+    uint32_t dres;    /* slots reserved by direct reads in progress */
+    uint32_t win_ovr, depth_ovr; /* overrides, 0 = from RTT */
+    uint32_t srtt_us; /* last RTT applied */
     uint8_t pf_off;   /* too many bad checksums: stop prefetch and read-through */
     uint32_t rlim_ms; /* read limit, 0 = none */
     rp_stats_t st;
@@ -160,6 +168,12 @@ typedef struct
  */
 void rp_init(rp_t *rp, const rp_ops_t *ops, void *ring, uint32_t ring_bytes, uint32_t slot_bytes,
              uint32_t pf_max, uint32_t rlim_s);
+
+/* Requests needed at the target rate when a read costs two round trips. */
+uint32_t rp_inflight_for_rtt(uint32_t srtt_us, uint32_t req_bytes);
+
+/* Apply after rp_init. Zero selects automatic tuning for that setting. */
+void rp_set_overrides(rp_t *rp, uint32_t win, uint32_t depth);
 
 /* count 512-byte sectors of server handle at sector into buf. Returns
  * count, a short count at end of file, or < 0. */

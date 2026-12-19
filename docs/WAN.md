@@ -49,6 +49,12 @@ clients and logs `ignored HELLO from ...: not signed`.
 Forward **UDP 62977** from your router to the server. That one port carries
 the HELLO and the data. The discovery port 62976 is only for LAN broadcast.
 
+To see a remote console's statistics (the `ps2.client.*` metrics) and its
+`udprdma:` event lines, also forward **UDP 18194** (`-nstat-port`). The PS2
+sends its NSTAT line every 5 s by unicast to the server it is connected to,
+always on port 18194. Without this forward the game still works, the server
+just gets no `ps2.client.*` metrics for that session.
+
 ## 3. A name (optional, recommended)
 
 Point a DNS name at your public IP (for example an A record or dynamic DNS):
@@ -130,3 +136,12 @@ The defaults suit a home connection. Server flags for difficult links:
 
 Each of these flags also has an environment variable: the name in upper case,
 with `_` for `-` (`MAX_BURST`, `PEER_TIMEOUT`, ...). Run `udpfsd -h` for every flag.
+
+On the PS2, `udpfs_fhi` keeps more reads in flight on a link with a long
+round trip. It sizes the read-ahead start window and the number of direct
+reads from the smoothed RTT, for about 5 MB/s. At 50 ms that is 8 read-ahead
+slots of 64 KiB and 6 direct reads. Up to 13 ms it stays at 2 and 2, as on
+the LAN. To try other values without a rebuild, add `rawin=<slots>` and
+`ddepth=<n>` to the `udpfs_fhi.irx` args in `bsd-udpfs*.toml` (0 = from the
+RTT). The ring size (`ra=`) and the transport's 16 request slots still cap
+both. The NSTAT keys `rawin` and `ddepth` show the values in use.
