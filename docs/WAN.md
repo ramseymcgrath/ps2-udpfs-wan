@@ -81,6 +81,23 @@ uses the same private subnet, any host at your LAN address answers and is
 trusted. Put the LAN address first only if you accept that risk on other
 networks. Otherwise put the public name first.
 
+### A PS2 that boots an older ps2sync
+
+ps2sync and NHDDL builds from before the list can't read one. They take
+the whole value as a single entry, fail to parse it and fall back to
+broadcast. A boot-time ps2sync installed with `scripts/ps2hdd-boot.sh` is
+one of these, since syncs don't replace it. Leave `udpfs_server` as a
+single entry for it, and put the list in `udpfs_servers`:
+
+```yaml
+udpfs_servers: 192.168.1.10, ps2.example.com:62977
+udpfs_server: ps2.example.com:62977   # for older builds
+```
+
+Newer NHDDL and ps2sync builds use `udpfs_servers` when it is set,
+wherever it is in the file. Older builds don't know the setting and read
+only `udpfs_server`.
+
 Neutrino takes one server. NHDDL passes it the entry that answered, and a
 list given to Neutrino directly (`-server=` or `server=` in its config) uses
 only its first entry.

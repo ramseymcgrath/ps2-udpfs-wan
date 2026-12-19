@@ -44,3 +44,12 @@ int yamlcfg_get(const char *text, uint32_t len, const char *name, char *out, uin
     }
     return found;
 }
+
+int yamlcfg_server(const char *text, uint32_t len, char *out, uint32_t n)
+{
+    int r = yamlcfg_get(text, len, "udpfs_servers", out, n);
+
+    if (r != 0)
+        return r;
+    return yamlcfg_get(text, len, "udpfs_server", out, n);
+}

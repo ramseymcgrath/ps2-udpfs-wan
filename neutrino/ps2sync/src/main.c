@@ -23,9 +23,9 @@
  *       --       every argument after this goes to the next= program
  * With a key (here or in nhddl.yaml) the manifest must be signed with it
  * (MANIFEST.sig, scripts/mkmanifest.sh) or nothing is synced.
- * Without server=/key= here, udpfs_server and udpfs_key are read from the
- * HDD's neutrino/nhddl.yaml, so a PS2 set up for a remote server syncs from
- * it too. A static ip= cannot reach a server outside its subnet (no router
+ * Without server=/key= here, the servers (udpfs_servers, or else
+ * udpfs_server) and udpfs_key are read from the HDD's neutrino/nhddl.yaml,
+ * so a PS2 set up for a remote server syncs from it too. A static ip= cannot reach a server outside its subnet (no router
  * is passed); DHCP gets the router with the lease.
  * Without -n/-y the pad picks: X = sync, O = dry run, TRIANGLE = exit.
  */
@@ -569,8 +569,8 @@ static int find_drive(char *dst_root, char *bak_root, size_t n)
 }
 
 /*
- * udpfs_server / udpfs_key from <dst_root>/nhddl.yaml, for whichever of the
- * two argv did not set. A missing file or setting is normal: the server is
+ * udpfs_servers (or else udpfs_server) and udpfs_key from
+ * <dst_root>/nhddl.yaml, for whichever of the two argv did not set. A missing file or setting is normal: the server is
  * then found by broadcast. The key is never logged.
  */
 /* 0 = read (or no nhddl.yaml); -1 = the file or its key cannot be used:
@@ -591,8 +591,10 @@ static int read_server_cfg(vfs_t *fs, const char *dst_root, char *server, uint32
         logf_("ERROR: cannot read %s (%d)\n", path, r);
         return -1;
     }
-    if (!server[0] && yamlcfg_get((const char *)buf, len, "udpfs_server", server, server_n) < 0)
-        logf_("nhddl.yaml: udpfs_server too long, ignored\n");
+    if (!server[0] && yamlcfg_server((const char *)buf, len, server, server_n) < 0) {
+        server[0] = 0;
+        logf_("nhddl.yaml: udpfs_servers or udpfs_server too long, ignored\n");
+    }
     if (!key[0] && yamlcfg_get((const char *)buf, len, "udpfs_key", key, key_n) < 0) {
         logf_("ERROR: nhddl.yaml: udpfs_key is not a 32-digit hex key\n");
         bad = 1;

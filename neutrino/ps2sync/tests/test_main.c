@@ -837,6 +837,27 @@ static void test_yamlcfg(void)
         CHECK(!strcmp(list, "192.168.1.10:62978, \t ps2.example.com:62977"));
     }
 
+    {
+        /* udpfs_servers wins wherever it is. Older builds read only
+         * udpfs_server, so it can keep a single entry for them. */
+        static const char both[] = "udpfs_servers: 192.168.90.88, ps2.example.com\n"
+                                   "udpfs_server: ps2.example.com\n";
+        static const char only_one[] = "udpfs_server: ps2.example.com # single\n";
+        static const char empty_list[] = "udpfs_servers:   # not set\nudpfs_server: 203.0.113.7\n";
+        static const char long_list[] = "udpfs_servers: aaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbb\n"
+                                        "udpfs_server: 203.0.113.7\n";
+        char v[32];
+
+        CHECK(yamlcfg_server(both, sizeof(both) - 1, v, sizeof(v)) == 1 &&
+              !strcmp(v, "192.168.90.88, ps2.example.com"));
+        CHECK(yamlcfg_server(only_one, sizeof(only_one) - 1, v, sizeof(v)) == 1 && !strcmp(v, "ps2.example.com"));
+        CHECK(yamlcfg_server(empty_list, sizeof(empty_list) - 1, v, sizeof(v)) == 1 && !strcmp(v, "203.0.113.7"));
+        CHECK(yamlcfg_server(long_list, sizeof(long_list) - 1, v, sizeof(v)) == -1);
+        CHECK(yamlcfg_server("mode: udpfs\n", 12, v, sizeof(v)) == 0);
+        /* an older build looking up udpfs_server doesn't match udpfs_servers */
+        CHECK(yget("udpfs_servers: 192.168.90.88, ps2.example.com\n", "udpfs_server", v, sizeof(v)) == 0);
+    }
+
     static const char y[] =
         "mode: udpfs # only this\r\n"
         "#udpfs_server: 10.0.0.1\n"
