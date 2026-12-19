@@ -59,7 +59,7 @@ static int _validate_fd(iomanX_iop_file_t *f, int *fd_idx_out, int32_t *handle_o
 {
     int fd_idx = (int)(uintptr_t)f->privdata;
     if (!udpfs_core_is_connected())
-        return -EIO;
+        return udpfs_core_has_socket() ? -EIO : -ENODEV;
     if (fd_idx < 0 || fd_idx >= UDPFS_MAX_HANDLES)
         return -EBADF;
     if (g_fds[fd_idx].server_handle < 0)
@@ -76,7 +76,7 @@ static int _validate_fd(iomanX_iop_file_t *f, int *fd_idx_out, int32_t *handle_o
 
 static int udpfs_init_dev(iomanX_iop_device_t *d)
 {
-    int i, ret;
+    int i;
 
     M_DEBUG("%s()\n", __FUNCTION__);
 
@@ -84,12 +84,10 @@ static int udpfs_init_dev(iomanX_iop_device_t *d)
     for (i = 0; i < UDPFS_MAX_HANDLES; i++)
         g_fds[i].server_handle = -1;
 
-    /* Initialize core UDPFS */
-    ret = udpfs_core_init();
-    if (ret < 0)
-        return -1;
-
-    M_DEBUG("udpfs: ready\n");
+    /* Keep the device registered so the EE can read a failed connection report. */
+    if (udpfs_core_init() == 0) {
+        M_DEBUG("udpfs: ready\n");
+    }
     return 0;
 }
 
@@ -352,6 +350,13 @@ static int udpfs_devctl(iomanX_iop_file_t *f, const char *name, int cmd, void *a
         if (buf == NULL || buflen < MS_NETCFG_V1_SIZE)
             return -EINVAL;
         memcpy(buf, ms_get_netcfg(), buflen < sizeof(ms_netcfg_t) ? buflen : sizeof(ms_netcfg_t));
+        return 0;
+    }
+    if (cmd == UDPFS_DEVCTL_GET_SERVERS) {
+        const udpfs_servers_report_t *report = udpfs_core_server_report();
+        if (buf == NULL || buflen < sizeof(*report))
+            return -EINVAL;
+        memcpy(buf, report, sizeof(*report));
         return 0;
     }
     if (cmd == UDPFS_DEVCTL_GET_STATS) {

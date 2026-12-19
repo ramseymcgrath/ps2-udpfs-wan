@@ -11,22 +11,28 @@
 
 #include <stdint.h>
 #include <iomanX.h>
+#ifdef FEATURE_UDPFS_IOMAN
+#include "ministack_netcfg.h"
+#endif
 
 /* Initialize core UDPFS (socket + discovery) */
 /* mtu= override for the connect probe (call before udpfs_core_init). */
 void udpfs_core_set_payload_hint(uint16_t hint);
 
 /*
- * Module arguments common to every udpfs variant (call before
- * udpfs_core_init); others are ignored:
- *   server=a.b.c.d[:port]  the server's address, for one that broadcast
- *                          cannot reach (another subnet, the internet).
- *                          port = its data port, default 62977.
+ * Module arguments common to every udpfs variant:
+ *   server=entry[,entry...]  IPv4 address or host name per entry, with
+ *                           optional :port (default 62977)
  *   key=<32 hex digits>    key shared with the server, to sign in with
  */
 void udpfs_core_parse_args(int argc, char *argv[]);
 
 int udpfs_core_init(void);
+
+#ifdef FEATURE_UDPFS_IOMAN
+const udpfs_servers_report_t *udpfs_core_server_report(void);
+int udpfs_core_has_socket(void);
+#endif
 
 /* Cleanup core UDPFS */
 void udpfs_core_exit(void);

@@ -307,8 +307,11 @@ char *initMinistackArguments(uint32_t *argLength) {
 // Builds server and key arguments for udpfs_ioman (none set: no arguments, the
 // server is found by broadcast)
 char *initUDPFSArguments(uint32_t *argLength) {
-  char *argStr = calloc(sizeof(char), 128);
+  // 204 bytes at most, including both argument names and terminators.
+  char *argStr = calloc(1, 7 + sizeof(LAUNCHER_OPTIONS.udpfsServer) + 4 + sizeof(LAUNCHER_OPTIONS.udpfsKey));
   int len = 0;
+  if (argStr == NULL)
+    return NULL;
   if (LAUNCHER_OPTIONS.udpfsServer[0] != '\0') {
     len += snprintf(&argStr[len], 7 + sizeof(LAUNCHER_OPTIONS.udpfsServer), "server=%s", LAUNCHER_OPTIONS.udpfsServer) + 1;
     uiSplashLogString(LEVEL_INFO_NODELAY, "UDPFS server %s\n", LAUNCHER_OPTIONS.udpfsServer);

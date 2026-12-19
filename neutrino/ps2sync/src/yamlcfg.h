@@ -15,4 +15,16 @@
  */
 int yamlcfg_get(const char *text, uint32_t len, const char *name, char *out, uint32_t n);
 
+/*
+ * The udpfs servers to try: udpfs_servers if it is set, otherwise
+ * udpfs_server. Older ps2sync and NHDDL builds read only udpfs_server, and
+ * those builds can't parse a list. A PS2 that still boots one of them keeps
+ * a single entry there and puts its list in udpfs_servers.
+ *
+ * An empty or overlong udpfs_servers falls back to udpfs_server.
+ * Returns 1 if either was found, otherwise what yamlcfg_get returned
+ * (-1 if a value was too long).
+ */
+int yamlcfg_server(const char *text, uint32_t len, char *out, uint32_t n);
+
 #endif

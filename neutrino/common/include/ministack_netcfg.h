@@ -55,4 +55,32 @@ typedef struct
     uint32_t rd_us;     /* microseconds spent inside read() */
 } udpfs_live_stats_t;
 
+/* Server selection report from udpfs_ioman. buf must fit udpfs_servers_report_t. */
+#define UDPFS_DEVCTL_GET_SERVERS 0x5503
+#define UDPFS_SERVERS_MAX 4
+
+#define UDPFS_SERVER_NOT_TRIED 0
+#define UDPFS_SERVER_ANSWERED 1
+#define UDPFS_SERVER_BAD_ENTRY 2
+#define UDPFS_SERVER_LOOKUP_FAILED 3
+#define UDPFS_SERVER_NO_ANSWER 4
+
+typedef struct
+{
+    char text[72];
+    uint16_t port;
+    uint32_t ip;
+    uint32_t result;
+    int32_t detail;
+} udpfs_server_entry_t;
+
+typedef struct
+{
+    uint32_t count;
+    int32_t chosen; /* -1 when no configured entry answered */
+    uint32_t ignored;
+    uint32_t broadcast_result;
+    udpfs_server_entry_t entries[UDPFS_SERVERS_MAX];
+} udpfs_servers_report_t;
+
 #endif

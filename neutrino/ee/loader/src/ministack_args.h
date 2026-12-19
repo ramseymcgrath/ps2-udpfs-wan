@@ -48,6 +48,17 @@ int ministack_args_dhcp(const char *args, int arg_len);
 const char *modargs_get(const char *args, int arg_len, const char *prefix);
 
 /**
+ * The first entry of a server= list, read as udpfs_ioman reads it: entries
+ * are split on ',', blanks around them are trimmed and empty ones skipped.
+ * A value with a ',' counts as a list even when only one entry is left.
+ *
+ * @return length written to out (> 0, out NUL-terminated) for a list;
+ *         0 for a value with no ',' (out untouched);
+ *         -1 when there is no entry or the first one does not fit in out
+ */
+int udpfs_server_first(const char *value, char *out, int out_size);
+
+/**
  * Whether udpfs would look a server= value up in DNS: its host part (before
  * ':') has a letter. An address never has one.
  */

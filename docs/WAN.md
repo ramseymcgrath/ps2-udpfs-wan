@@ -55,10 +55,9 @@ Point a DNS name at your public IP (for example an A record or dynamic DNS):
 `ps2.example.com -> 203.0.113.7`. The PS2 looks the name up at every launch,
 so a changed home IP is picked up at the next boot.
 
-Inside your own network, the name resolves to your public IP. That only
-works when the router supports hairpin NAT (most current routers do).
-If it doesn't, use the server's LAN address at home, or add a local DNS
-override for the name.
+Put the server's LAN address first and its public name second in
+`udpfs_server`. At home the PS2 connects to the LAN address. Away from
+home it tries the public name when the LAN address gives no answer.
 
 ## 4. PS2 config
 
@@ -67,16 +66,48 @@ override for the name.
 ```yaml
 mode: udpfs
 udpfs_ip: dhcp
-udpfs_server: ps2.example.com     # or 203.0.113.7, optionally :62977
+udpfs_server: 192.168.1.10, ps2.example.com:62977
 udpfs_key: 0123456789abcdef0123456789abcdef
 ```
+
+The list can contain up to four entries. Each can be an IPv4 address or
+host name with an optional port. The default port is 62977. Earlier entries
+get three seconds to answer the HELLO. The last entry gets the usual 15
+seconds. NHDDL and ps2sync show which entry answered and why earlier
+attempts failed.
+
+**Note:** the server's HELLO reply is not signed. On another network that
+uses the same private subnet, any host at your LAN address answers and is
+trusted. Put the LAN address first only if you accept that risk on other
+networks. Otherwise put the public name first.
+
+### A PS2 that boots an older ps2sync
+
+ps2sync and NHDDL builds from before the list can't read one. They take
+the whole value as a single entry, fail to parse it and fall back to
+broadcast. A boot-time ps2sync installed with `scripts/ps2hdd-boot.sh` is
+one of these, since syncs don't replace it. Leave `udpfs_server` as a
+single entry for it, and put the list in `udpfs_servers`:
+
+```yaml
+udpfs_servers: 192.168.1.10, ps2.example.com:62977
+udpfs_server: ps2.example.com:62977   # for older builds
+```
+
+Newer NHDDL and ps2sync builds use `udpfs_servers` when it is set,
+wherever it is in the file. Older builds don't know the setting and read
+only `udpfs_server`.
+
+Neutrino takes one server. NHDDL passes it the entry that answered, and a
+list given to Neutrino directly (`-server=` or `server=` in its config) uses
+only its first entry.
 
 With a static address, also set `udpfs_mask`, `udpfs_gw` (your router) and,
 for a host name, `udpfs_dns`.
 
 ## How the in-game connection works
 
-NHDDL passes the server, the key and the PS2's address to Neutrino. Neutrino
+NHDDL passes the selected server, the key and the PS2's address to Neutrino. Neutrino
 looks the name up and connects before the game boots, then gives the in-game
 modules the resolved address and the DHCP lease as a fixed address. No DHCP
 or DNS is needed while the game runs, so the in-game network stack is the

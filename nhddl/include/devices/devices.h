@@ -55,6 +55,10 @@ int udpfsGetDHCPAddress(char *addr);
 // Returns 0 for a DHCP lease, 1 for a static address, negative on error.
 int udpfsGetAddressSpec(char *spec);
 
+// The chosen endpoint, or the configured value with an older UDPFS module.
+char *udpfsLaunchServer(void);
+const char *udpfsLaunchStatus(void);
+
 // Live link numbers from udpfs_ioman. Counters wrap: take deltas
 typedef struct {
   uint32_t connected, srtt_ms, retx, rd_bytes, rd_us;

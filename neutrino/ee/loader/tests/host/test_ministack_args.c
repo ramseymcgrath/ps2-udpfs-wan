@@ -211,6 +211,42 @@ static void test_modargs_get(void)
     CHECK(modargs_get(in, n, "serverx=") == NULL);
 }
 
+static void test_server_first(void)
+{
+    char out[64] = "untouched";
+
+    CHECK_EQ(udpfs_server_first("ps2.example.com", out, sizeof(out)), 0);
+    CHECK_EQ(udpfs_server_first("192.168.1.10:1", out, sizeof(out)), 0);
+    CHECK_EQ(udpfs_server_first(" host ", out, sizeof(out)), 0);
+    CHECK(!strcmp(out, "untouched"));
+    CHECK_EQ(udpfs_server_first(", \t,, \thost:1 \t,other", out, sizeof(out)), 6);
+    CHECK(!strcmp(out, "host:1"));
+    CHECK_EQ(udpfs_server_first(" host , ", out, 5), 4);
+    CHECK(!strcmp(out, "host"));
+    CHECK_EQ(udpfs_server_first("", out, sizeof(out)), -1);
+    CHECK_EQ(udpfs_server_first(" \t", out, sizeof(out)), -1);
+    CHECK_EQ(udpfs_server_first(" ,\t,, ", out, sizeof(out)), -1);
+    CHECK_EQ(udpfs_server_first("host,other", out, 4), -1);
+}
+
+static void test_server_first_dns(void)
+{
+    char first[64] = "", out[64] = "";
+    const char *looked_up = "ps2.example.com:62977";
+    const uint32_t ip = 0xCB007107u; /* 203.0.113.7 */
+
+    CHECK_EQ(udpfs_server_first("ps2.example.com:62977, 192.168.1.10", first, sizeof(first)), 21);
+    CHECK(!strcmp(first, looked_up));
+    CHECK_EQ(udpfs_server_is_name(first), 1);
+    CHECK_EQ(udpfs_server_pin(first, looked_up, ip, out, sizeof(out)), 17);
+    CHECK(!strcmp(out, "203.0.113.7:62977"));
+
+    CHECK_EQ(udpfs_server_first("192.168.1.10:1,ps2.example.com", first, sizeof(first)), 14);
+    CHECK(!strcmp(first, "192.168.1.10:1"));
+    CHECK_EQ(udpfs_server_is_name(first), 0);
+    CHECK_EQ(udpfs_server_pin(first, looked_up, ip, out, sizeof(out)), 0);
+}
+
 static void test_server_is_name(void)
 {
     CHECK_EQ(udpfs_server_is_name("203.0.113.7"), 0);
@@ -261,6 +297,8 @@ int main(void)
     RUN(test_args_dhcp);
     RUN(test_lease_handover_is_static);
     RUN(test_modargs_get);
+    RUN(test_server_first);
+    RUN(test_server_first_dns);
     RUN(test_server_is_name);
     RUN(test_server_pin);
     return DONE("test_ministack_args");
