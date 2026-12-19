@@ -852,7 +852,9 @@ static void test_yamlcfg(void)
               !strcmp(v, "192.168.90.88, ps2.example.com"));
         CHECK(yamlcfg_server(only_one, sizeof(only_one) - 1, v, sizeof(v)) == 1 && !strcmp(v, "ps2.example.com"));
         CHECK(yamlcfg_server(empty_list, sizeof(empty_list) - 1, v, sizeof(v)) == 1 && !strcmp(v, "203.0.113.7"));
-        CHECK(yamlcfg_server(long_list, sizeof(long_list) - 1, v, sizeof(v)) == -1);
+        static const char long_only[] = "udpfs_servers: aaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbb\n";
+        CHECK(yamlcfg_server(long_list, sizeof(long_list) - 1, v, sizeof(v)) == 1 && !strcmp(v, "203.0.113.7"));
+        CHECK(yamlcfg_server(long_only, sizeof(long_only) - 1, v, sizeof(v)) == -1);
         CHECK(yamlcfg_server("mode: udpfs\n", 12, v, sizeof(v)) == 0);
         /* an older build looking up udpfs_server doesn't match udpfs_servers */
         CHECK(yget("udpfs_servers: 192.168.90.88, ps2.example.com\n", "udpfs_server", v, sizeof(v)) == 0);
