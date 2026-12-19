@@ -11,8 +11,8 @@
  *       -y       sync without asking
  *       ip=a.b.c.d  static PS2 address for ministack (default: DHCP, and
  *                   192.168.3.5 if no lease is had, so a sync still works)
- *       server=a.b.c.d[:port]  udpfs server that broadcast cannot reach, or
- *                   host.name[:port] (DNS server from the DHCP lease)
+ *       server=entry[,entry...]  udpfs servers to try in order. Each is an
+ *                   IPv4 address or host name with an optional :port.
  *       key=<32 hex>           udpfs key for a server that requires one
  *       -boot    unattended, for the boot loader: no questions, then run
  *                the first next= that exists, whatever the sync did (no
@@ -23,9 +23,9 @@
  *       --       every argument after this goes to the next= program
  * With a key (here or in nhddl.yaml) the manifest must be signed with it
  * (MANIFEST.sig, scripts/mkmanifest.sh) or nothing is synced.
- * Without server=/key= here, udpfs_server and udpfs_key are read from the
- * HDD's neutrino/nhddl.yaml, so a PS2 set up for a remote server syncs from
- * it too. A static ip= cannot reach a server outside its subnet (no router
+ * Without server=/key= here, the servers (udpfs_servers, or else
+ * udpfs_server) and udpfs_key are read from the HDD's neutrino/nhddl.yaml,
+ * so a PS2 set up for a remote server syncs from it too. A static ip= cannot reach a server outside its subnet (no router
  * is passed); DHCP gets the router with the lease.
  * Without -n/-y the pad picks: X = sync, O = dry run, TRIANGLE = exit.
  */
@@ -569,8 +569,8 @@ static int find_drive(char *dst_root, char *bak_root, size_t n)
 }
 
 /*
- * udpfs_server / udpfs_key from <dst_root>/nhddl.yaml, for whichever of the
- * two argv did not set. A missing file or setting is normal: the server is
+ * udpfs_servers (or else udpfs_server) and udpfs_key from
+ * <dst_root>/nhddl.yaml, for whichever of the two argv did not set. A missing file or setting is normal: the server is
  * then found by broadcast. The key is never logged.
  */
 /* 0 = read (or no nhddl.yaml); -1 = the file or its key cannot be used:
@@ -591,14 +591,55 @@ static int read_server_cfg(vfs_t *fs, const char *dst_root, char *server, uint32
         logf_("ERROR: cannot read %s (%d)\n", path, r);
         return -1;
     }
-    if (!server[0] && yamlcfg_get((const char *)buf, len, "udpfs_server", server, server_n) < 0)
-        logf_("nhddl.yaml: udpfs_server too long, ignored\n");
+    if (!server[0] && yamlcfg_server((const char *)buf, len, server, server_n) < 0) {
+        server[0] = 0;
+        logf_("nhddl.yaml: udpfs_servers or udpfs_server too long, ignored\n");
+    }
     if (!key[0] && yamlcfg_get((const char *)buf, len, "udpfs_key", key, key_n) < 0) {
         logf_("ERROR: nhddl.yaml: udpfs_key is not a 32-digit hex key\n");
         bad = 1;
     }
     free(buf);
     return bad ? -1 : 0;
+}
+
+/* Returns a negative value when the module reports that no server answered. */
+static int log_server_report(int configured)
+{
+    udpfs_servers_report_t report = {0};
+
+    if (fileXioDevctl("udpfs:", UDPFS_DEVCTL_GET_SERVERS, NULL, 0, &report, sizeof(report)) < 0 ||
+        report.count > UDPFS_SERVERS_MAX || report.chosen < -1 || report.chosen >= (int32_t)report.count)
+        return 0;
+
+    for (uint32_t i = 0; i < report.count; i++) {
+        const udpfs_server_entry_t *entry = &report.entries[i];
+        switch (entry->result) {
+        case UDPFS_SERVER_ANSWERED:
+            logf_("UDPFS: using %s\n", entry->text);
+            break;
+        case UDPFS_SERVER_BAD_ENTRY:
+            logf_("UDPFS: %s: bad entry\n", entry->text);
+            break;
+        case UDPFS_SERVER_LOOKUP_FAILED:
+            logf_("UDPFS: %s: lookup failed (%d)\n", entry->text, (int)entry->detail);
+            break;
+        case UDPFS_SERVER_NO_ANSWER:
+            logf_("UDPFS: %s: no answer\n", entry->text);
+            break;
+        }
+    }
+    if (report.ignored)
+        logf_("UDPFS: ignoring %u extra server entries\n", (unsigned)report.ignored);
+    if (report.chosen >= 0)
+        return 0;
+    if (report.broadcast_result == UDPFS_SERVER_ANSWERED) {
+        if (configured)
+            logf_("UDPFS: using broadcast discovery\n");
+        return 0;
+    }
+    logf_("UDPFS: no server answered\n");
+    return -1;
 }
 
 int main(int argc, char *argv[])
@@ -608,7 +649,8 @@ int main(int argc, char *argv[])
     /* NUL-separated module arguments */
     static const char dhcp_args[] = "ip=dhcp\0dhcp_fallback=192.168.3.5";
     char ipargs[40];
-    char server[72] = "", key[33] = "", fsargs[128];
+    char server[160] = "", key[33] = "";
+    char fsargs[7 + sizeof(server) + 4 + sizeof(key)];
     uint8_t keybin[SYNC_KEY_LEN];
     int key_ok = 0, skip = 0;
     int fsargs_len = 0, have_drive;
@@ -724,7 +766,9 @@ int main(int argc, char *argv[])
         logf_("Getting a PS2 address with DHCP (up to 15 s)...\n");
     if (LOAD(ministack, ipargs, ipargs_len) == 0)
         tty_ready();
+    logf_("Connecting to udpfs v2 server...\n");
     LOAD(udpfs_ioman, fsargs_len ? fsargs : NULL, fsargs_len);
+    r = log_server_report(server[0] != 0);
     {
         ms_netcfg_t nc;
         if (fileXioDevctl("udpfs:", UDPFS_DEVCTL_GET_NETCFG, NULL, 0, &nc, sizeof(nc)) == 0)
@@ -734,10 +778,9 @@ int main(int argc, char *argv[])
         else
             logf_("PS2 %s\n", ipargs);
     }
-    logf_("Connecting to udpfs v2 server (up to 15 s)...\n");
     cfg.key = key_ok ? keybin : NULL;
 
-    if (sync_load_manifest(&cfg, &m) < 0) {
+    if (r < 0 || sync_load_manifest(&cfg, &m) < 0) {
         logf_("Nothing changed. Is ps2-udpfs-v2 up and NEUTRINO-V2/MANIFEST.* there?\n");
         logf_("(-19 = no udpfs device: server not found at module start)\n");
         g_exit_code = 3;
