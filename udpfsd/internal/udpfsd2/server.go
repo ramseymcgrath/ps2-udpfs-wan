@@ -53,7 +53,7 @@ type Config struct {
 	Verbose     bool
 	// Metrics receives per-session metrics; nil means metrics.Nop().
 	Metrics metrics.Sink
-	// MetricsEvery is the per-session gauge interval; default 1 s.
+	// MetricsEvery is the per-session metrics interval; default 1 s.
 	MetricsEvery time.Duration
 	// StallAfter is how long outstanding requests may go without progress
 	// before udpfsd.stall counts an episode; default 1 s.
@@ -238,10 +238,11 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	s.wg.Add(3)
+	s.wg.Add(4)
 	go s.readLoop(s.disc)
 	go s.readLoop(s.data)
 	go s.janitor()
+	go s.gaugeLoop()
 	logger().Info("v2 server listening", "discovery", s.disc.LocalAddr().String(), "data", s.data.LocalAddr().String(),
 		"dead_peer", cfg.DeadPeer.String(), "idle_ttl", cfg.IdleTTL.String())
 	return s, nil
