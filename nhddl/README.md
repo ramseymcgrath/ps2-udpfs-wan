@@ -375,14 +375,23 @@ DVD/
 
 ## UI screenshots
 
-These are from upstream NHDDL. This fork has a different look.
-
+<details>
+    <summary>Startup</summary>
+    <img src="img/startup.png">
+</details>
 <details>
     <summary>Title list</summary>
     <img src="img/titles.png">
 </details>
 <details>
+    <summary>PS1 titles</summary>
+    <img src="img/ps1-titles.png">
+</details>
+<details>
     <summary>Title options</summary>
-    <img src="img/options1.png">
-    <img src="img/options2.png">
+    <img src="img/options.png">
+</details>
+<details>
+    <summary>Copying a game to the PS2</summary>
+    <img src="img/copy.png">
 </details>
