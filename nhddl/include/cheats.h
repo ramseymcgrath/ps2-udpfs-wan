@@ -34,7 +34,8 @@ typedef struct {
 } CheatList;
 
 // Loads CHEATS/<title ID>.cht for the target, trying the HDD before a UDPFS
-// server. Returns 0, or -ENOENT if the title has no cheats
+// server. Returns 0, -ENOENT if the title has no cheats or another negative
+// error
 int loadCheats(CheatList *list, Target *target);
 void freeCheats(CheatList *list);
 
@@ -64,12 +65,14 @@ void countCheatCodes(CheatList *list, int *codes, int *hooks);
 // Writes a Neutrino config: the settings lines (may be NULL), then the
 // enabled cheats of list (may be NULL) as the eecore cheats array.
 // Returns a positive number when the file was written, 0 when there was
-// nothing to write, or a negative error
+// nothing to write, -ENOENT when the file couldn't be created, or -EIO when it
+// is incomplete
 int writeCheatConfig(CheatList *list, const char *settings, const char *path);
 
-// Writes the launch config next to neutrino.elf and passes it with -cfg:
-// the title's cheats, and the long path arguments (dvd, mc0, mc1), which are
-// taken off the command line to keep it under the kernel's 256 bytes.
+// Writes the launch config to config/ and next to neutrino.elf and passes it
+// with -cfg. It holds the title's cheats and the long path arguments (dvd,
+// mc0, mc1), which come off the command line to keep it within the kernel's
+// 256 bytes.
 // Called right before launch
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath);
 

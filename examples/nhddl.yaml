@@ -1,10 +1,15 @@
-# Rename to nhddl.yaml (next to nhddl-v2.elf). Lines starting with # are ignored.
+# Rename this file to nhddl.yaml and put it next to nhddl-v2.elf. Lines that
+# start with # are ignored. To use one of those settings, remove the "# ".
 mode: udpfs
-# mode: ata            # also list games on the PS2's internal HDD (or usb, mx4sio, ...)
-udpfs_ip: dhcp         # or a static address, with udpfs_mask / udpfs_gw
-# Over the internet (see docs/WAN.md). On a LAN, leave these out: broadcast finds the server.
-# Try up to four comma-separated addresses or names in order. Ports are optional.
+# mode: ata            # also list games from the PS2's internal HDD (or use usb, mx4sio, ...)
+udpfs_ip: dhcp         # get an address from your router. For a fixed one, put it here and add udpfs_mask and udpfs_gw
+# To play over the internet (see docs/WAN.md). On a LAN, leave these out and the PS2
+# finds the server itself (broadcast).
+# Up to four addresses or names, separated by commas. The PS2 tries them in order.
+# The port is optional.
 # udpfs_server: 192.168.1.10, ps2.example.com:62977
-# A PS2 that boots an older ps2sync: put the list here and keep udpfs_server a single entry.
+# Only for a PS2 that boots an older ps2sync, which can't read a list. Put the list here
+# and keep a single entry in udpfs_server.
 # udpfs_servers: 192.168.1.10, ps2.example.com:62977
+# This PS2's key, if the server requires one. Use the same key as in the server's keys file.
 # udpfs_key: 0123456789abcdef0123456789abcdef

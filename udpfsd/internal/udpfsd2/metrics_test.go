@@ -130,7 +130,7 @@ func TestMetricsStallBlackholedClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// From now on no ACK or HELLO reaches the server; DATA (requests) does.
+	// From now on no ACK or HELLO reaches the server, only DATA (requests).
 	px.setDrop(func(b []byte) bool {
 		typ := b[0] & 0xF
 		return typ == udprdma2.TypeAck || typ == udprdma2.TypeHello
@@ -141,7 +141,7 @@ func TestMetricsStallBlackholedClient(t *testing.T) {
 	if n := len(rs.find("c", "udpfsd.stall")); n != 1 {
 		t.Fatalf("stall episodes = %d, want 1", n)
 	}
-	// The RTO may be long; the server must be retransmitting to the
+	// The RTO may be long. The server must be retransmitting to the
 	// blackholed client without that counting as progress.
 	rs.waitFor(t, "c", "udpfsd.retransmits")
 	time.Sleep(300 * time.Millisecond)

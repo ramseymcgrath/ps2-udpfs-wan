@@ -2,6 +2,20 @@
 
 **UDP File System** - A remote file system and block device access protocol for the PS2 IOP. Provides file-level operations (open, read, write, seek, directory listing, stat) and block-level I/O over UDPRDMA reliable transport.
 
+## Changes in v2
+
+The PS2 modules in this repo and `udpfsd -v2` use these messages over UDPRDMA v2 (see [UDPRDMA.md](UDPRDMA.md)). The rest of this document describes v1. The message layouts below also apply to v2, except for these:
+
+| Topic | v2 |
+|-------|----|
+| Service ID and ports | 0xF5F7, UDP 62976 for discovery and 62977 for data |
+| READ_REQ, WRITE_REQ | 20 bytes: the 12 bytes below, then a 64-bit file offset (little-endian). The server's file position isn't used or moved. The server still accepts the 12-byte form |
+| WRITE_REQ, BWRITE_REQ | The data is in the same message as the request, and `size` or `sector_count` must match its length. There are no WRITE_DATA chunks. The PS2 sends up to 64 KiB per message |
+| BREAD_REQ | Bit 0 of byte 1 asks for a checksum of the data, which is sent in the reserved bytes of RESULT_REPLY |
+| Read size | The server allows up to 1 MiB per request. The PS2 asks for up to 64 KiB |
+| Handles | 64 on the server |
+| ACKs, timeouts, chunk sizes | Handled by UDPRDMA v2. The sections on flow control, read chunking and timeouts below are for v1 |
+
 ## Design Goals
 
 - **Unified**: Single protocol for both file system and block device access
@@ -715,7 +729,15 @@ Registers as `"udpfs:"` device with `IOP_DT_FSEXT | IOP_DT_FS` type. Supports:
 | getstat | GETSTAT_REQ/REPLY |
 | ioctl2(0x80) | Returns server handle for fd |
 
-Unsupported: format, ioctl, chstat, rename, chdir, sync, mount, umount, devctl, symlink, readlink.
+Unsupported: format, ioctl, chstat, rename, chdir, sync, mount, umount, symlink, readlink.
+
+In this repo, devctl also works on `"udpfs:"` (see [`ministack_netcfg.h`](../../common/include/ministack_netcfg.h)):
+
+| devctl | Returns |
+|--------|---------|
+| 0x5501 | The PS2's network settings, for passing them on to the game |
+| 0x5502 | Connection state, round-trip time, retransmits and read speed counters |
+| 0x5503 | The result for each server entry that was tried |
 
 ### Block Device Interface (udpfs_bd.irx)
 
@@ -729,7 +751,7 @@ After `udpbd_init()`, the device is available through standard BDM read/write/fl
 
 ## PC Server
 
-UDPFS is served by `udpfs_server.py`:
+UDPFS v2 is served by [udpfsd](../../../udpfsd/README.md) with `-v2`. It doesn't work with `udpfs_server.py`, which serves v1:
 
 ```sh
 # Block device only (UDPBD mode)

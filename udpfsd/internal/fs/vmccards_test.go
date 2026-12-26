@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,5 +74,78 @@ func TestVMCTemplateOff(t *testing.T) {
 	}
 	if _, _, err := be.Open("VMC/SLUS_214.47_0.bin", os.O_RDONLY, false); err == nil {
 		t.Fatal("card created while off")
+	}
+}
+
+const gameCard = "VMC/SLUS_214.47_0.bin"
+
+// templateBackend has a template and, unless it is "", a game card.
+func templateBackend(t *testing.T, card string, opts ...BackendOptFunc) (*Backend, string) {
+	t.Helper()
+	be, root := historyBackend(t, 3, append(opts, WithVMCTemplate("shared.bin"))...)
+	if err := os.WriteFile(filepath.Join(root, "VMC", "shared.bin"), []byte("template"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if card != "" {
+		if err := os.WriteFile(filepath.Join(root, gameCard), []byte(card), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return be, root
+}
+
+// statErrorRoot fails the first Stat of a file, like a network mount might.
+type statErrorRoot struct {
+	rootFS
+	name string
+}
+
+func (r *statErrorRoot) Stat(name string) (os.FileInfo, error) {
+	if name == r.name {
+		r.name = ""
+		return nil, &os.PathError{Op: "stat", Path: name, Err: errors.New("input/output error")}
+	}
+	return r.rootFS.Stat(name)
+}
+
+// A card the server can't stat isn't missing, so the template must not replace it.
+func TestVMCTemplateKeepsUnreadableCard(t *testing.T) {
+	be, root := templateBackend(t, "saves")
+	be.root = &statErrorRoot{be.root, filepath.FromSlash(gameCard)}
+	be.Open(gameCard, os.O_RDWR, false)
+	if b, _ := os.ReadFile(filepath.Join(root, gameCard)); string(b) != "saves" {
+		t.Fatalf("card = %q", b)
+	}
+}
+
+// Nor may it replace a symlink, even one whose target is missing.
+func TestVMCTemplateKeepsSymlink(t *testing.T) {
+	for _, target := range []string{filepath.Join(t.TempDir(), "outside.bin"), "missing.bin"} {
+		be, root := templateBackend(t, "")
+		if filepath.IsAbs(target) {
+			if err := os.WriteFile(target, []byte("saves"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(target, filepath.Join(root, gameCard)); err != nil {
+			t.Skip(err)
+		}
+		be.Open(gameCard, os.O_RDWR, false)
+		if st, err := os.Lstat(filepath.Join(root, gameCard)); err != nil || st.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("symlink to %s was replaced", target)
+		}
+	}
+}
+
+func TestVMCTemplateNeedsWritableCard(t *testing.T) {
+	onlyNHDDL := func(s *Backend) { s.writable = []string{"nhddl"} }
+	for name, opt := range map[string]BackendOptFunc{"read-only": WithReadOnly(), "not in -writable": onlyNHDDL} {
+		be, root := templateBackend(t, "", opt)
+		if _, _, err := be.Open(gameCard, os.O_RDONLY, false); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: open: %v", name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(root, gameCard)); err == nil {
+			t.Errorf("%s: card was created", name)
+		}
 	}
 }

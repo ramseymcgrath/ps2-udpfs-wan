@@ -13,8 +13,8 @@ import (
 )
 
 // pipeline reads total bytes from the server as reqSize replies, keeping
-// depth requests outstanding: the client posts a reply buffer, then sends a
-// small request; the server answers each request from its own goroutine
+// depth requests outstanding. The client posts a reply buffer, then sends a
+// small request, and the server answers each request from its own goroutine
 // (the Session sequences concurrent replies FIFO). It returns goodput in
 // bytes/s.
 func pipeline(t *testing.T, p *testPair, total, reqSize, depth int, timeout time.Duration) float64 {
@@ -245,8 +245,8 @@ type fakeClock struct{ t time.Time }
 func (f *fakeClock) now() time.Time          { return f.t }
 func (f *fakeClock) advance(d time.Duration) { f.t = f.t.Add(d) }
 
-// round simulates one RTT in which the bottleneck delivers min(window, cap)
-// packets, ACKed in 8-packet batches.
+// simRound simulates one RTT in which the bottleneck delivers min(window,
+// cap) packets, ACKed in 8-packet batches.
 func simRound(c *BBRLite, clk *fakeClock, rtt time.Duration, cap int) int {
 	return simRoundApp(c, clk, rtt, cap, false)
 }
@@ -337,10 +337,10 @@ func TestBBRLiteStartupAndLossTolerance(t *testing.T) {
 	}
 }
 
-// TestUnpostedDoesNotCollapse: a client slow to post its reply buffer
-// makes the server see loss (RACK while other replies are ACKed; RTOs when
-// nothing is). Once the buffer is posted, the server must be back at full
-// speed, not stuck at the minimum window.
+// TestUnpostedDoesNotCollapse: a client slow to post its reply buffer makes
+// the server see loss (RACK while other replies are ACKed, RTOs when nothing
+// is). Once the buffer is posted, the server must be back at full speed, not
+// stuck at the minimum window.
 func TestUnpostedDoesNotCollapse(t *testing.T) {
 	lc := linkemu.Config{Delay: 20 * time.Millisecond, RateBps: 20e6}
 	c2s, s2c := lc, lc
@@ -395,10 +395,10 @@ func TestUnpostedDoesNotCollapse(t *testing.T) {
 	}
 }
 
-// TestLossBeyondSackWindow (R9): with seq 1 and seq 150 lost and 300
-// packets in flight, cum stays 0 and the SACK bitmap only reaches seq 65.
-// The ACK seq field still tells the sender that 151.. arrived, so 150 is
-// retransmitted at once (no RTO, initial RTO is 1 s), and nothing else is.
+// TestLossBeyondSackWindow (R9): with seq 1 and seq 150 lost and 300 packets
+// in flight, cum stays 0 and the SACK bitmap only reaches seq 64. The ACK seq
+// field still tells the sender that 151.. arrived, so 150 is retransmitted at
+// once (no RTO, initial RTO is 1 s), and nothing else is.
 func TestLossBeyondSackWindow(t *testing.T) {
 	var mu sync.Mutex
 	sends := map[uint16]int{}
@@ -431,7 +431,7 @@ func TestLossBeyondSackWindow(t *testing.T) {
 		if seq == 150 {
 			continue
 		}
-		if i := seq - 2; i < 63 { // bit i = seq cum+1+i = seq i+1; seq 1 is the hole
+		if i := seq - 2; i < 63 { // bit i = seq cum+1+i = seq i+1, seq 1 is the hole
 			if i+1 < 32 {
 				lo |= 1 << (i + 1)
 			} else {
@@ -457,12 +457,12 @@ func TestLossBeyondSackWindow(t *testing.T) {
 	}
 }
 
-// TestBBRLiteBandwidthDrop: the path drops from 1000 to 300 packets/s
-// while the sender keeps its queue full (no app-limited rounds): full
-// rounds store their real samples, so the old maximum expires within the
-// filter length. (Under R10 app-limited rounds can no longer lower BtlBw;
-// a drop seen only through app-limited rounds is the loss guard's job, see
-// TestBBRLiteLossGuard and TestBandwidthDropEndToEnd.)
+// TestBBRLiteBandwidthDrop: the path drops from 1000 to 300 packets/s while
+// the sender keeps its queue full (no app-limited rounds). Full rounds store
+// their real samples, so the old maximum expires within the filter length.
+// Under R10 app-limited rounds can no longer lower BtlBw. A drop seen only
+// through them is the loss guard's job, see TestBBRLiteLossGuard and
+// TestBandwidthDropEndToEnd.
 func TestBBRLiteBandwidthDrop(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	c := newBBRLite(16, 4, MaxWindow, clk.now)
@@ -504,8 +504,8 @@ func TestBBRLiteAppLimitedKeepsBtlBw(t *testing.T) {
 
 // TestBBRLiteIdleThenLoss: after 2 s idle, a small burst loses 4 of 24
 // packets. Neither the idle gap (no tiny sample spanning it) nor the losses
-// (the burst offered far less than BtlBw) may collapse BtlBw; pacing stays
-// at least at the floor.
+// (the burst offered far less than BtlBw) may collapse BtlBw, and pacing
+// stays at least at the floor.
 func TestBBRLiteIdleThenLoss(t *testing.T) {
 	for _, signalIdle := range []bool{true, false} {
 		clk := &fakeClock{t: time.Unix(1000, 0)}
@@ -550,8 +550,8 @@ func TestBBRLiteIdleThenLoss(t *testing.T) {
 	}
 }
 
-// TestBBRLiteLossGuard: a round losing >10% of its packets caps BtlBw at
-// that round's delivery rate; 1% loss does not.
+// TestBBRLiteLossGuard: a round losing >10% of its packets caps BtlBw at that
+// round's delivery rate, 1% loss does not.
 func TestBBRLiteLossGuard(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	c := newBBRLite(16, 4, MaxWindow, clk.now)
@@ -583,7 +583,7 @@ func TestBBRLiteStartupCap(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	c := newBBRLite(400, 4, MaxWindow, clk.now)
 	const rtt = 100 * time.Millisecond
-	simRound(c, clk, rtt, 50) // 500/s: BDP 50, cap 145; BDP unknown yet, so it grows
+	simRound(c, clk, rtt, 50) // 500/s: BDP 50, cap 145. BDP unknown yet, so it grows
 	simRound(c, clk, rtt, 50)
 	held := c.cwnd
 	simRound(c, clk, rtt, 50)
@@ -637,9 +637,9 @@ func recvN(t *testing.T, ch chan uint16, n int) []uint16 {
 }
 
 // TestDeliveryHolesFromTriggerSeq: after 79 consecutive losses the SACK
-// bitmap is empty while packets beyond it arrive; the trigger seq (not
-// equal to cum) still marks the peer as having holes, so the ACK that
-// finally moves cum over 100 packets counts one arrival, not 100.
+// bitmap is empty while packets beyond it arrive. The trigger seq (not equal
+// to cum) still marks the peer as having holes, so the ACK that finally moves
+// cum over 100 packets counts one arrival, not 100.
 func TestDeliveryHolesFromTriggerSeq(t *testing.T) {
 	cc := &recCC{}
 	s, ch := sentSeqs(cc)
@@ -654,7 +654,7 @@ func TestDeliveryHolesFromTriggerSeq(t *testing.T) {
 }
 
 // TestTriggerSeqZeroAfterWrap: after the 12-bit seq wraps, DATA seq 0 is
-// outstanding and lost; ACKs with trigger seq 0 (also "no DATA yet") must not
+// outstanding and lost. ACKs with trigger seq 0 (also "no DATA yet") must not
 // mark it received. With 1, 2, 3 SACKed above it, it is retransmitted.
 func TestTriggerSeqZeroAfterWrap(t *testing.T) {
 	s, ch := sentSeqs(pacedCC{w: 1024})
@@ -743,9 +743,9 @@ func TestBandwidthDropEndToEnd(t *testing.T) {
 	}
 }
 
-// TestAppLimitedThenBulk (R10): on the WAN profile, a warm sender spends
-// 20 rounds on a 4 KiB request/response trickle; the next 4 MiB bulk read
-// must still reach the WAN goodput target.
+// TestAppLimitedThenBulk (R10): on the WAN profile, a warm sender spends 20
+// rounds on a 4 KiB request/response trickle. The next 4 MiB bulk read must
+// still reach the WAN goodput target.
 func TestAppLimitedThenBulk(t *testing.T) {
 	lc := linkemu.Config{Delay: 80 * time.Millisecond, Jitter: 20 * time.Millisecond, Loss: 0.01, RateBps: 20e6}
 	c2s, s2c := lc, lc

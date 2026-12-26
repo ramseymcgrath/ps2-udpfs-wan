@@ -118,7 +118,7 @@ static void test_ra_init(void)
     CHECK_EQ(ra_init(&ra, ring, sizeof(ring), 0), -1);
     CHECK_EQ(ra_init(&ra, ring, sizeof(ring), 2u * 1024 * 1024), -1);
     CHECK_EQ(ra_init(&ra, ring, sizeof(ring), 2048), 0);
-    CHECK_EQ(ra.nslots, RA_MAX_SLOTS); /* 128 would fit; capped */
+    CHECK_EQ(ra.nslots, RA_MAX_SLOTS); /* 128 would fit, capped */
     CHECK_EQ(ra_init(&ra, ring, sizeof(ring) - 1, 65536), 0);
     CHECK_EQ(ra.nslots, 3);
 
@@ -227,7 +227,7 @@ static void test_ra_partial_miss(void)
     CHECK(read_ok(1, 20, 40, dst));
 }
 
-/* Review Focus 4: invalidate then lookup -> miss. */
+/* Invalidate then lookup -> miss. */
 static void test_ra_invalidate(void)
 {
     ra_req_t req[4];
@@ -274,7 +274,7 @@ static void test_ra_invalidate(void)
         ra_fill_done(&ra, &req[k], 0);
 }
 
-/* A slot being filled is never returned; a failed fill frees the slot. */
+/* A slot being filled is never returned. A failed fill frees the slot. */
 static void test_ra_filling_and_fail(void)
 {
     ra_req_t req[4], again[4];
@@ -321,12 +321,12 @@ static void test_ra_filling_and_fail(void)
 }
 
 /*
- * Review Focus 3: 10k randomized ops against a reference disk. Prefetch
- * fills complete late and in any order, the simulated server runs each fill
- * at a random time between issue and completion, some fills fail, writes
- * are asynchronous (invalidate at issue, server applies later, invalidate
- * at reply; at most one outstanding, R13). A hit must equal the disk; while
- * a write is applied but unreplied, the pre-write data is also accepted.
+ * 10k randomized ops against a reference disk. Prefetch fills complete late
+ * and in any order, the simulated server runs each fill at a random time
+ * between issue and completion, and some fills fail. Writes are asynchronous:
+ * invalidate at issue, the server applies later, invalidate at reply, with at
+ * most one outstanding (R13). A hit must equal the disk. While a write is
+ * applied but unreplied, the pre-write data is also accepted.
  */
 #define MAXP 64
 struct pend {
@@ -505,7 +505,7 @@ static void test_ra_reference_10k(void)
 }
 
 
-/* Task 11: probe reports in-flight ranges as pending; abort frees quietly. */
+/* Probe reports in-flight ranges as pending. Abort frees quietly. */
 static void test_ra_probe_pending(void)
 {
     ra_req_t req[8];
@@ -694,7 +694,7 @@ static void test_ra_window_widen_reset(void)
     window_widen_reset(4);
 }
 
-/* Fix round 1: refill tops up only the most recently read stream. */
+/* Refill tops up only the most recently read stream. */
 static void test_ra_refill_newest(void)
 {
     ra_req_t req[16];

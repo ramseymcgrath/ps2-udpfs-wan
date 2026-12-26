@@ -6,23 +6,44 @@
 #include <gsKit.h>
 #include <gsToolkit.h>
 #include <malloc.h>
+#include <math.h>
 #include <png.h>
 #include <stdlib.h>
+#include <string.h>
 
-// Loads 32-bit RGBA PNG texture from memory into GSTEXTURE and uploads it to GS VRAM.
-int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, size_t size);
+GSGLOBAL *gsGlobal;
 
 // Array of initialized GS textures containing font pages
 GSTEXTURE **fontPages;
 // Graphics textures
 GSTEXTURE *icons;
 GSTEXTURE *logo;
+// White spot that fades out to its edge, for soft lights
+#define GLOW_SIZE 64
+static GSTEXTURE *glow;
 
 // Used font
 const struct BMFont font = BMFONT_DEJAVU_SANS;
 
+static void initGlow() {
+  glow = calloc(sizeof(GSTEXTURE), 1);
+  glow->Width = glow->Height = GLOW_SIZE;
+  glow->PSM = GS_PSM_CT32;
+  glow->Filter = GS_FILTER_LINEAR;
+  glow->Mem = memalign(128, gsKit_texture_size(GLOW_SIZE, GLOW_SIZE, GS_PSM_CT32));
+  for (int y = 0; y < GLOW_SIZE; y++)
+    for (int x = 0; x < GLOW_SIZE; x++) {
+      float dx = x - (GLOW_SIZE - 1) / 2.0f, dy = y - (GLOW_SIZE - 1) / 2.0f;
+      // Reaches zero before the edge, so stretching it never shows a border
+      float light = 1 - sqrtf(dx * dx + dy * dy) / (GLOW_SIZE / 2 - 1);
+      uint32_t alpha = light > 0 ? light * sqrtf(light) * 0x80 : 0;
+      glow->Mem[y * GLOW_SIZE + x] = alpha << 24 | 0x808080;
+    }
+  gsKit_TexManager_bind(gsGlobal, glow);
+}
+
 // Initializes and uploads graphics resources to GS VRAM
-int initGraphics() {
+static int initGraphics() {
   if (font.pageCount == 0) {
     DPRINTF("ERROR: Invalid number of font pages\n");
     return -1;
@@ -52,6 +73,78 @@ int initGraphics() {
     return -1;
   }
   logo->Filter = GS_FILTER_LINEAR; // Enable bilinear filtering
+  initGlow();
+
+  return 0;
+}
+
+static void initVMode(int mode) {
+  switch (mode) {
+  case GS_MODE_NTSC:
+    DPRINTF("Forcing NTSC mode\n");
+    gsGlobal->Mode = GS_MODE_NTSC;
+    gsGlobal->Interlace = GS_INTERLACED;
+    gsGlobal->Field = GS_FIELD;
+    gsGlobal->Width = 640;
+    gsGlobal->Height = 448;
+    break;
+  case GS_MODE_PAL:
+    DPRINTF("Forcing PAL mode\n");
+    gsGlobal->Mode = GS_MODE_PAL;
+    gsGlobal->Interlace = GS_INTERLACED;
+    gsGlobal->Field = GS_FIELD;
+    gsGlobal->Width = 640;
+    gsGlobal->Height = 512;
+    break;
+  case GS_MODE_DTV_480P:
+    DPRINTF("Forcing 480p mode\n");
+    gsGlobal->Mode = GS_MODE_DTV_480P;
+    gsGlobal->Interlace = GS_NONINTERLACED;
+    gsGlobal->Field = GS_FRAME;
+    gsGlobal->Width = 640;
+    gsGlobal->Height = 448;
+    break;
+  default:
+  }
+}
+
+int initScreen(int mode) {
+  gsGlobal = gsKit_init_global();
+  initVMode(mode);
+  gsGlobal->PSM = GS_PSM_CT24; // Set color depth to avoid PAL VRAM issues
+  gsGlobal->PSMZ = GS_PSMZ_16S;
+  gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+  gsGlobal->DoubleBuffering = GS_SETTING_ON;
+  // Setup TEST register to ignore fully transparent pixels
+  gsGlobal->Test->ATST = 7;    // Set alpha test method to NOTEQUAL (pixels with A not equal to AREF pass)
+  gsGlobal->Test->AREF = 0x00; // Set reference value to 0x00 (transparent)
+  gsGlobal->Test->AFAIL = 0;   // Don't update buffers when test fails
+
+  dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
+
+  // Initialize the DMAC
+  int res;
+  if ((res = dmaKit_chan_init(DMA_CHANNEL_GIF))) {
+    DPRINTF("ERROR: Failed to initlize DMAC: %d\n", res);
+    return res;
+  }
+
+  // Init screen
+  gsKit_vram_clear(gsGlobal);
+  gsKit_init_screen(gsGlobal);
+  gsKit_display_buffer(gsGlobal); // Switch display buffer to avoid garbage appearing on screen
+  gsKit_TexManager_init(gsGlobal);
+  // Set alpha and mode, clear active buffer
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
+  gsKit_set_test(gsGlobal, GS_ATEST_ON);
+  gsKit_mode_switch(gsGlobal, GS_ONESHOT);
+  gsKit_clear(gsGlobal, BGColor);
+
+  // Initialize resources
+  if (initGraphics()) {
+    DPRINTF("ERROR: Failed to initialize font\n");
+    return -1;
+  };
 
   return 0;
 }
@@ -68,16 +161,36 @@ void closeFont() {
   free(icons);
   free(logo->Mem);
   free(logo);
+  free(glow->Mem);
+  free(glow);
   return;
 }
 
-// Fills the screen with the background gradient
-void drawBackground() {
+// Fills the screen with a gradient and resets the depth of everything drawn before
+void drawGradient(uint64_t top, uint64_t middle, uint64_t bottom) {
   // gsKit_clear also resets the Z buffer. Without it, the cover art and logo
   // (drawn at a higher Z) keep winning the depth test and never get painted over.
-  gsKit_clear(gsGlobal, BGBottomColor);
-  gsKit_prim_quad_gouraud(gsGlobal, 0, 0, gsGlobal->Width, 0, 0, gsGlobal->Height, gsGlobal->Width, gsGlobal->Height, 0, BGTopColor, BGTopColor,
-                          BGBottomColor, BGBottomColor);
+  gsKit_clear(gsGlobal, bottom);
+  float w = gsGlobal->Width, h = gsGlobal->Height;
+  gsKit_prim_quad_gouraud(gsGlobal, 0, 0, w, 0, 0, h / 2, w, h / 2, 0, top, top, middle, middle);
+  gsKit_prim_quad_gouraud(gsGlobal, 0, h / 2, w, h / 2, 0, h, w, h, 0, middle, middle, bottom, bottom);
+}
+
+static void drawSpot(float x, float y, float rx, float ry, uint64_t color, uint64_t blend) {
+  gsKit_set_primalpha(gsGlobal, blend, 0);
+  gsKit_prim_sprite_texture(gsGlobal, glow, x - rx, y - ry, 0, 0, x + rx, y + ry, GLOW_SIZE, GLOW_SIZE, 0, color);
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
+}
+
+// Adds a soft light centered at x and y that fades out at rx and ry
+void drawGlow(float x, float y, float rx, float ry, uint64_t color) {
+  // Added to what is behind it: color * alpha + destination
+  drawSpot(x, y, rx, ry, color, GS_SETREG_ALPHA(0, 2, 0, 1, 0));
+}
+
+// Darkens the same way
+void drawShade(float x, float y, float rx, float ry, uint8_t alpha) {
+  drawSpot(x, y, rx, ry, GS_SETREG_RGBA(0x00, 0x02, 0x0A, alpha), GS_SETREG_ALPHA(0, 1, 0, 1, 0));
 }
 
 // Draws a filled rectangle. Alpha below 0x80 blends with what is behind it
@@ -128,7 +241,7 @@ void drawLogo(float x, float y, int z) {
                             y + logo->Height, // y2
                             logo->Width + 1,  // u2 (source texture)
                             logo->Height + 1, // v2
-                            z, GS_SETREG_RGBA(0x80, 0x80, 0x80, 0x80));
+                            z, TextureColor);
   gsKit_set_test(gsGlobal, GS_ATEST_ON);
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
 }
@@ -234,6 +347,24 @@ int drawText(int x, int y, int z, int maxWidth, int maxHeight, uint64_t color, c
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
 
   return (y + curHeight + font.lineHeight);
+}
+
+// Draws glowing text up to right, or without a limit if it is 0. Returns the same as drawText
+int drawGlowText(int x, int y, int right, uint64_t color, uint64_t glow, const char *text) {
+  float width = getLineWidth(text);
+  if (right && x + width > right)
+    width = right - x;
+  drawGlow(x + width / 2, y + font.lineHeight / 2, width / 2 + 50, font.lineHeight * 1.4f, glow);
+  for (int i = -1; i <= 1; i += 2) {
+    drawText(x + i, y, 0, right, 0, TextEdgeColor, text);
+    drawText(x, y + i, 0, right, 0, TextEdgeColor, text);
+  }
+  return drawText(x, y, 0, right, 0, color, text);
+}
+
+// Draws an entry of a menu, glowing if it is selected
+int drawItem(int x, int y, int right, int selected, const char *text) {
+  return selected ? drawGlowText(x, y, right, ColorSelected, GlowColor, text) : drawText(x, y, 0, right, 0, FontMainColor, text);
 }
 
 // Gets the line width for the first line in text
@@ -357,7 +488,7 @@ int drawTextWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8_
   return curY + font.lineHeight;
 }
 
-// Loads 32-bit RGBA PNG texture from memory into GSTEXTURE and uploads it to GS VRAM.
+// Loads an RGB or RGBA PNG texture from memory into GSTEXTURE and uploads it to GS VRAM.
 // Code based on gsToolkit.
 int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, size_t size) {
   FILE *file = fmemopen(buf, size, "rb");
@@ -403,8 +534,8 @@ int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, siz
   png_read_info(png_ptr, info_ptr);
   png_get_IHDR(png_ptr, info_ptr, &width, &height, &bit_depth, &color_type, &interlace_type, NULL, NULL);
 
-  if (color_type != PNG_COLOR_TYPE_RGB_ALPHA) {
-    DPRINTF("ERROR: Only 32-bit RGBA textures are supported\n");
+  if (color_type != PNG_COLOR_TYPE_RGB_ALPHA && color_type != PNG_COLOR_TYPE_RGB) {
+    DPRINTF("ERROR: Only RGB and RGBA textures are supported\n");
     png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp)NULL);
     fclose(file);
     return -1;
@@ -413,9 +544,6 @@ int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, siz
   if (bit_depth == 16)
     png_set_strip_16(png_ptr);
 
-  if (png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS))
-    png_set_tRNS_to_alpha(png_ptr);
-
   png_set_filler(png_ptr, 0xff, PNG_FILLER_AFTER);
   png_read_update_info(png_ptr, info_ptr);
 
@@ -423,9 +551,9 @@ int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, siz
   texture->Height = height;
   texture->VramClut = 0;
   texture->Clut = NULL;
-  texture->PSM = GS_PSM_CT32;
+  texture->PSM = color_type == PNG_COLOR_TYPE_RGB ? GS_PSM_CT24 : GS_PSM_CT32;
   texture->Filter = GS_FILTER_NEAREST;
-  texture->Mem = memalign(128, gsKit_texture_size(texture->Width, texture->Height, texture->PSM));
+  texture->Mem = memalign(128, gsKit_texture_size_ee(texture->Width, texture->Height, texture->PSM));
 
   int row_bytes = png_get_rowbytes(png_ptr, info_ptr);
   row_pointers = calloc(height, sizeof(png_bytep));
@@ -434,17 +562,16 @@ int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, siz
 
   png_read_image(png_ptr, row_pointers);
 
-  struct pixel {
-    uint8_t r, g, b, a;
-  };
-  struct pixel *pixels = (struct pixel *)texture->Mem;
+  uint8_t *pixels = (uint8_t *)texture->Mem;
 
+  // The filler makes RGB rows 4 bytes per pixel too
   for (i = 0; i < height; i++) {
     for (j = 0; j < width; j++) {
-      pixels[k].r = row_pointers[i][4 * j];
-      pixels[k].g = row_pointers[i][4 * j + 1];
-      pixels[k].b = row_pointers[i][4 * j + 2];
-      pixels[k++].a = 128 - ((int)row_pointers[i][4 * j + 3] * 128 / 255);
+      pixels[k++] = row_pointers[i][4 * j];
+      pixels[k++] = row_pointers[i][4 * j + 1];
+      pixels[k++] = row_pointers[i][4 * j + 2];
+      if (texture->PSM == GS_PSM_CT32)
+        pixels[k++] = 128 - ((int)row_pointers[i][4 * j + 3] * 128 / 255);
     }
   }
 
@@ -457,7 +584,58 @@ int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, siz
   fclose(file);
 
   // Upload texture to GS
-  gsKit_TexManager_bind(gsGlobal, texture);
+  if (texture->Delayed)
+    gsKit_setup_tbw(texture);
+  else
+    gsKit_TexManager_bind(gsGlobal, texture);
 
   return 0;
+}
+
+//
+// GameID code based on https://github.com/CosmicScale/Retro-GEM-PS2-Disc-Launcher
+//
+
+static uint8_t calculateCRC(const uint8_t *data, int len) {
+  uint8_t crc = 0x00;
+  for (int i = 0; i < len; i++) {
+    crc += data[i];
+  }
+  return 0x100 - crc;
+}
+
+void drawGameID(const char *gameID) {
+  uint8_t data[64] = {0};
+  int gidlen = strnlen(gameID, 11); // Ensure the length does not exceed 11 characters
+
+  int dpos = 0;
+  data[dpos++] = 0xA5; // detect word
+  data[dpos++] = 0x00; // address offset
+  dpos++;
+  data[dpos++] = gidlen;
+
+  memcpy(&data[dpos], gameID, gidlen);
+  dpos += gidlen;
+
+  data[dpos++] = 0x00;
+  data[dpos++] = 0xD5; // end word
+  data[dpos++] = 0x00; // padding
+
+  int data_len = dpos;
+  data[2] = calculateCRC(&data[3], data_len - 3);
+
+  int xstart = (gsGlobal->Width / 2) - (data_len * 8);
+  int ystart = gsGlobal->Height - (((gsGlobal->Height / 8) * 2) + 20);
+  int height = 2;
+
+  for (int i = 0; i < data_len; i++) {
+    for (int j = 7; j >= 0; j--) {
+      int x = xstart + (i * 16 + ((7 - j) * 2));
+      int x1 = x + 1;
+      gsKit_prim_sprite(gsGlobal, x, ystart, x1, ystart + height, 0, GS_SETREG_RGBA(0xFF, 0x00, 0xFF, 0x80));
+
+      uint32_t color = (data[i] >> j) & 1 ? GS_SETREG_RGBA(0x00, 0xFF, 0xFF, 0x80) : GS_SETREG_RGBA(0xFF, 0xFF, 0x00, 0x80);
+      gsKit_prim_sprite(gsGlobal, x1, ystart, x1 + 1, ystart + height, 0, color);
+    }
+  }
 }

@@ -3,6 +3,7 @@ package fs
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -16,7 +17,7 @@ func (s *Backend) PrintFSInfo() {
 	if s.fsRoot != "" {
 		logger().Info("serving a folder", "root", s.fsRoot, "read_only", s.readOnly)
 		if s.writable != nil && !s.readOnly {
-			logger().Info("read-only except below the writable folders", "writable", s.writable)
+			logger().Info("read-only except below the writable folders", "writable", s.writable, "files", s.writableFiles)
 		}
 	}
 	if s.bdHandle != nil {
@@ -54,8 +55,10 @@ func (s *Backend) resolvePath(clientPath string) (string, bool) {
 }
 
 // resolveWritable turns the WithWritablePaths names into host paths. A name
-// that leaves the FS root (or is the root itself) is an error: it would
-// silently make everything writable.
+// that leaves the FS root (or is the root itself) is an error, because it
+// would silently make everything writable. A name with a * in it is a pattern
+// and goes to s.writableFiles, relative to the root. So does a name with an
+// extension, as a pattern for just that file, unless it is a directory.
 func (s *Backend) resolveWritable() error {
 	if s.writable == nil {
 		return nil
@@ -67,6 +70,19 @@ func (s *Backend) resolveWritable() error {
 		r, ok := s.resolvePath(n)
 		if !ok || r == root {
 			return fmt.Errorf("writable path %q is not a directory below the FS root", n)
+		}
+		if strings.Contains(n, "*") {
+			pattern := filepath.ToSlash(s.rel(r))
+			if _, err := path.Match(pattern, ""); err != nil {
+				return fmt.Errorf("writable path %q: %w", n, err)
+			}
+			s.writableFiles = append(s.writableFiles, pattern)
+			continue
+		}
+		if st, err := os.Stat(r); path.Ext(n) != "" && (err != nil || !st.IsDir()) {
+			literal := strings.NewReplacer("[", "\\[", "?", "\\?").Replace(filepath.ToSlash(s.rel(r)))
+			s.writableFiles = append(s.writableFiles, literal)
+			continue
 		}
 		s.writable = append(s.writable, r)
 	}
@@ -91,10 +107,27 @@ func (s *Backend) canModify(hostPath string) bool {
 	return false
 }
 
-func (s *Backend) pathExists(p string) bool {
-	if s.root == nil {
+// canWrite reports whether the file at hostPath (from resolvePath) may be
+// opened for writing: canModify, or a writable pattern matches it.
+func (s *Backend) canWrite(hostPath string) bool {
+	return s.canModify(hostPath) || s.matchesWritable(hostPath, func(pattern string) string { return pattern })
+}
+
+// canMakeFolder reports whether the folder at hostPath (from resolvePath)
+// may be created: canModify, or files a writable pattern matches go in it.
+func (s *Backend) canMakeFolder(hostPath string) bool {
+	return s.canModify(hostPath) || s.matchesWritable(hostPath, path.Dir)
+}
+
+// matchesWritable reports whether part of a writable pattern matches hostPath.
+func (s *Backend) matchesWritable(hostPath string, part func(pattern string) string) bool {
+	if s.readOnly {
 		return false
 	}
-	_, err := s.root.Stat(s.rel(p))
-	return err == nil
+	for _, p := range s.writableFiles {
+		if ok, _ := path.Match(part(p), filepath.ToSlash(s.rel(hostPath))); ok {
+			return true
+		}
+	}
+	return false
 }

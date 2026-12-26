@@ -1,24 +1,25 @@
-# Docker Compose service for the v2 server (CHD supported), built from the
-# udpfsd/ folder of ps2-udpfs-wan:  docker compose up -d --build
+# Docker Compose file for the v2 server (with CHD support). Docker builds it
+# from the udpfsd/ folder of ps2-udpfs-wan. Start it with:
+#   docker compose up -d --build
 services:
   ps2-udpfs:
     build: https://github.com/ramseymcgrath/ps2-udpfs-wan.git#main:udpfsd
     container_name: ps2-udpfs
     restart: unless-stopped
     ports:
-      - "62976:62976/udp"   # discovery (LAN broadcast). Broadcast needs network_mode: host
-      - "62977:62977/udp"   # data, and HELLOs from the internet: forward this one
+      - "62976:62976/udp"   # lets a PS2 on your LAN find the server. Docker needs network_mode: host for this
+      - "62977:62977/udp"   # game data, and connections from the internet. Forward this port on your router
     environment:
       FSROOT: /share
       PROTO: "2"
-      KEYS: /keys/devices     # remove for an open LAN-only server
-      WRITABLE: "VMC,nhddl"   # the rest of the share is read-only
-      VMC_TEMPLATE: shared.bin  # make each game's VMC/<game ID>_0.bin from VMC/shared.bin on first launch
-      VMC_HISTORY: "10"         # keep the last 10 versions of each card in .vmc-history/
+      KEYS: /keys/devices     # only PS2s with a key in this file can connect. Remove this line for an open, LAN-only server
+      WRITABLE: "VMC,nhddl,POPS/*/*.VMC"   # what a PS2 can write to: memory cards and NHDDL's files. The rest is read-only
+      VMC_TEMPLATE: shared.bin  # a game's first launch copies VMC/shared.bin to its own card, VMC/<game ID>_0.bin
+      VMC_HISTORY: "10"         # keep the last 10 versions of each memory card in .vmc-history/
       LOG_FORMAT: json          # one JSON object per log line, for log collectors
-      # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318   # export metrics over OTLP/HTTP
-      # MAX_DEVICES: "4"            # the shared (*) key works for the first 4 consoles only
-      # DEVICES_FILE: /state/devices   # where they are remembered (mount ./state:/state, writable by uid 1000)
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318   # send metrics to an OpenTelemetry collector (OTLP/HTTP)
+      # MAX_DEVICES: "4"            # the shared (*) key only works for the first 4 consoles that use it
+      # DEVICES_FILE: /state/devices   # keeps those consoles after a restart (also mount ./state:/state, writable by uid 1000)
     volumes:
-      - /path/to/games:/share
-      - ./keys:/keys:ro       # ./keys/devices, see keys.example
+      - /path/to/games:/share # change /path/to/games to your games folder
+      - ./keys:/keys:ro       # the keys file is ./keys/devices, see keys.example

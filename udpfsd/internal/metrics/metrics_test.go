@@ -193,7 +193,7 @@ func TestNSTATFraming(t *testing.T) {
 		t.Fatalf("two lines: %v", got)
 	}
 	time.Sleep(150 * time.Millisecond)
-	// Unterminated truncated line is ignored; the terminated one before it is kept.
+	// The unterminated line is ignored, the terminated one before it is kept.
 	c.Write([]byte("NSTAT c=3\nNSTAT d=4 e="))
 	got := waitN(r, 3)
 	time.Sleep(50 * time.Millisecond)

@@ -1,4 +1,4 @@
-/* Host stand-in for the IOP thbase API: a fake clock (see fake_iop.c). */
+/* Host stand-in for the IOP thbase API. Each test has its own fake clock. */
 #ifndef STUB_THBASE_H
 #define STUB_THBASE_H
 #include <stdint.h>

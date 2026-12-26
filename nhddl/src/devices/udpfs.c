@@ -2,6 +2,9 @@
 #include "common.h"
 #include "devices/devices.h"
 #include "dprintf.h"
+#include "options.h"
+#include "plays.h"
+#include "ui/scene.h"
 #include "ui/ui.h"
 #include <errno.h>
 #define NEWLIB_PORT_AWARE
@@ -14,9 +17,51 @@
 #include <time.h>
 
 static char udpfsMountpoint[] = "udpfs0:";
+// Read once the server answers, freed by udpfsLoadPlays
+static PlayEntry *plays;
 
-// Mirrors ms_netcfg_t and UDPFS_DEVCTL_GET_NETCFG from Neutrino's
-// common/include/ministack_netcfg.h (ps2-netplay fork; answered by udpfs_ioman)
+// Reads the play history and shows it as the towers of the splash screen
+static void readServerPlays(void) {
+  char path[PATH_MAX + 1];
+  buildConfigFilePath(path, udpfsMountpoint, "plays.txt");
+  // The UDPFS summary is generated on open. Older servers may not serve it.
+  FILE *file = fopen(path, "r");
+  if (!file)
+    return;
+  plays = readPlays(file);
+  fclose(file);
+  uint8_t heights[SKYLINE_MAX];
+  setSkyline(heights, playHeights(plays, heights, SKYLINE_MAX));
+}
+
+void udpfsLoadPlays(TargetList *titles, struct DeviceMapEntry *device) {
+  if (!plays)
+    return;
+
+  for (Target *title = titles->first; title; title = title->next) {
+    // The server only knows its own path of a game that is also on a local drive
+    Target *server = title->device != device && title->otherCopy ? title->otherCopy : title;
+    if (server->device != device)
+      continue;
+    char *serverPath = server->fullPath;
+    int pathIdx = getRelativePathIdx(serverPath);
+    if (pathIdx < 0)
+      continue;
+    const char *relativePath = serverPath + pathIdx;
+    while (*relativePath == '/' || *relativePath == '\\')
+      relativePath++;
+    const PlayEntry *entry = findPlay(plays, relativePath, title->id);
+    if (entry) {
+      title->lastPlayed = entry->lastPlayed;
+      title->playSeconds = entry->seconds;
+    }
+  }
+  freePlays(plays);
+  plays = NULL;
+}
+
+// Mirrors ms_netcfg_t and UDPFS_DEVCTL_GET_NETCFG from this repo's
+// neutrino/common/include/ministack_netcfg.h. udpfs_ioman answers it
 #define UDPFS_DEVCTL_GET_NETCFG 0x5501
 #define MS_NETCFG_DHCP 0x1
 // dns was added last: an older udpfs_ioman fills only the fields before it.
@@ -49,7 +94,7 @@ typedef struct {
   udpfsServerEntry entries[UDPFS_SERVERS_MAX];
 } udpfsServersReport;
 
-static char chosenServer[72], serverStatus[640];
+static char chosenServer[72], chosenAddress[22], serverStatus[640];
 static int haveServerReport;
 
 char *udpfsLaunchServer(void) {
@@ -70,6 +115,10 @@ char *udpfsLaunchServer(void) {
   return first;
 }
 
+const char *udpfsServerAddress(void) {
+  return chosenAddress;
+}
+
 const char *udpfsLaunchStatus(void) {
   return serverStatus;
 }
@@ -86,6 +135,7 @@ static int readServerReport(void) {
   char line[128];
 
   chosenServer[0] = '\0';
+  chosenAddress[0] = '\0';
   serverStatus[0] = '\0';
   haveServerReport = 0;
   if (fileXioDevctl(udpfsMountpoint, UDPFS_DEVCTL_GET_SERVERS, NULL, 0, &report, sizeof(report)) < 0 ||
@@ -119,6 +169,8 @@ static int readServerReport(void) {
   if (report.chosen >= 0) {
     const udpfsServerEntry *entry = &report.entries[report.chosen];
     snprintf(chosenServer, sizeof(chosenServer), "%s", entry->text);
+    snprintf(chosenAddress, sizeof(chosenAddress), "%u.%u.%u.%u:%u", (unsigned)(entry->ip >> 24), (unsigned)(entry->ip >> 16) & 0xff,
+             (unsigned)(entry->ip >> 8) & 0xff, (unsigned)entry->ip & 0xff, entry->port);
     snprintf(line, sizeof(line), "UDPFS: using %s\n", chosenServer);
     logServerStatus(line, LEVEL_INFO);
   } else if (report.broadcast_result == UDPFS_SERVER_ANSWERED) {
@@ -153,9 +205,9 @@ int udpfsGetDHCPAddress(char *addr) {
 
 // Writes ministack's address to spec (UDPFS_LEASE_SPEC_LEN bytes) in the form
 // Neutrino's -ip= takes: "a.b.c.d", then ",mask=a.b.c.d" and ",gw=a.b.c.d" when
-// ministack has a route, and ",dns=a.b.c.d" when it has a DNS server. Without the
-// route, Neutrino's in-game network stack could not reach a server outside the
-// PS2's subnet; without the DNS server, it could not look up a server given by name.
+// ministack has a route, and ",dns=a.b.c.d" when it has a DNS server. In game,
+// Neutrino needs the route to reach a server outside the PS2's subnet and the DNS
+// server to look up a server given by name.
 // Returns 0 for a DHCP lease, 1 for a static address, or the devctl error.
 int udpfsGetAddressSpec(char *spec) {
   udpfsNetcfg nc = {0};
@@ -190,6 +242,7 @@ int initUDPFSDevices(int newDeviceIdx) {
     directory = opendir(udpfsMountpoint);
     if (directory != NULL) {
       closedir(directory);
+      readServerPlays();
       uiSplashLogString(LEVEL_INFO_NODELAY, "Found device %s\n", udpfsMountpoint);
       char addr[16];
       if (!udpfsGetDHCPAddress(addr))

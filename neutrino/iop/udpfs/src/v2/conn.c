@@ -1,6 +1,6 @@
-/* UDPRDMA v2 client connection core; see conn.h and
- * docs/specs/udprdma-v2-wire.md. Mirrors the client rules of
- * udpfsd/udpfs2client/client.go and the receiver of udprdma2/session.go. */
+/* UDPRDMA v2 client connection core. See conn.h. Mirrors the client
+ * rules of udpfsd/udpfs2client/client.go and the receiver of
+ * udpfsd/udprdma2/session.go. */
 #include <string.h>
 #include "conn.h"
 
@@ -8,7 +8,7 @@
 #define SLOT_ACTIVE 1 /* posted, reply outstanding */
 #define SLOT_DONE   2 /* reply complete, not yet taken */
 #define SLOT_FAILED 3
-#define SLOT_ZOMBIE 4 /* taken/canceled; request packets still unacked */
+#define SLOT_ZOMBIE 4 /* taken/canceled, request packets still unacked */
 
 /* txhdr holds a DATA header with the app header, or a signed HELLO. */
 typedef char txhdr_fits_hello[(W2_DATA_HDR_LEN + CONN_MAX_HDR + 8 >= W2_HELLO_LEN + W2_AUTH_LEN) ? 1 : -1];
@@ -79,13 +79,16 @@ static uint16_t span(const conn_t *c)
     return (uint16_t)((c->next_seq - c->una) & W2_SEQ_MASK);
 }
 
-/* Any request whose reply is still outstanding (the stall clock runs). */
+/* Any request whose reply is still outstanding, or whose data is not ACKed
+ * yet (conn_take waits for that). The stall clock runs. */
 static int outstanding(const conn_t *c)
 {
     int i;
-    for (i = 0; i < CONN_SLOTS; i++)
-        if (c->slots[i].state == SLOT_ACTIVE && c->slots[i].sent)
+    for (i = 0; i < CONN_SLOTS; i++) {
+        const conn_slot_t *s = &c->slots[i];
+        if ((s->state == SLOT_ACTIVE && s->sent) || (s->state == SLOT_DONE && s->tx_unacked))
             return 1;
+    }
     return 0;
 }
 
@@ -246,7 +249,13 @@ void conn_start(conn_t *c, uint16_t hint)
     int i;
     enter(c);
     if (hint) {
-        c->sizes[0] = hint;
+        /* Below, a request header may not fit. Above, no server answers and
+         * the padded HELLO is larger than the send buffer. */
+        if (hint < CONN_MIN_PAYLOAD)
+            hint = CONN_MIN_PAYLOAD;
+        if (hint > probe_sizes[0])
+            hint = probe_sizes[0];
+        c->sizes[0] = hint & ~3u; /* packet data stays word-aligned */
         c->nsizes = 1;
     } else {
         for (i = 0; i < CONN_NPROBE; i++)
@@ -347,7 +356,7 @@ static void rx_data(conn_t *c, void *rx, const uint8_t *h, uint32_t len, uint32_
         c->st.stale_epoch++;
         goto out;
     }
-    c->last_rx_us = now; /* only current-epoch traffic proves the link (M1) */
+    c->last_rx_us = now; /* only current-epoch traffic proves the link */
     if (hb + d.data_len > c->max_probe)
         goto out;
     r = rxmap_check(&c->rx, d.seq);
@@ -401,7 +410,7 @@ static void rx_data(conn_t *c, void *rx, const uint8_t *h, uint32_t len, uint32_
     s->pins--;
     i = slot_index(c, s);
     if (g != c->gen || s->state != SLOT_ACTIVE) {
-        /* Reset or failed while copying: not received; a waiter may be
+        /* Reset or failed while copying: not received. Someone may be
          * waiting for the pin to drop. */
         if (s->pins == 0)
             c->pending_wake |= CONN_WAKE_SLOT(i);
@@ -451,7 +460,7 @@ static void ack_one(conn_t *c, uint16_t seq, uint32_t *newest, int *have, int *n
     if (s->tx_unacked && --s->tx_unacked == 0) {
         if (s->state == SLOT_ZOMBIE) {
             s->state = SLOT_FREE;
-            c->pending_wake |= CONN_WAKE_CONN; /* a slot freed (Task 11) */
+            c->pending_wake |= CONN_WAKE_CONN; /* a slot freed */
         } else
             c->pending_wake |= CONN_WAKE_SLOT(p->slot);
     }
@@ -474,7 +483,7 @@ static void rx_ack(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uint1
         c->st.stale_epoch++;
         goto out;
     }
-    c->last_rx_us = now; /* only current-epoch traffic proves the link (M1) */
+    c->last_rx_us = now; /* only current-epoch traffic proves the link */
     c->st.acks_rx++;
     c->peer_rwnd = a.rwnd;
     sp = span(c);
@@ -568,7 +577,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
             c->pending_wake |= CONN_WAKE_NET;
         }
     } else if (c->state == CONN_S_UP && c->upprobing) {
-        /* M3: the re-probe was answered: the path carries ceil_p again.
+        /* The re-probe was answered: the path carries ceil_p again.
          * Nothing was outstanding when it went out (new request packets
          * waited for this answer), so the reset loses nothing. */
         if (hh.epoch != c->up_epoch || p != c->ceil_p || !ok_len || ip != c->peer_ip ||
@@ -577,7 +586,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
         c->st.upprobe_ok++;
         adopt(c, hh.epoch, p, ip, port, 1, now);
         if (!(hh.flags & W2_HELLO_FLAG_RESUMED)) {
-            /* A server that lost the session answered (R14b): as a resume. */
+            /* The server lost the session (R14b): handle it as a resume does. */
             c->st.sessions_lost++;
             c->session_gen++;
             fail_all(c, CONN_ESESSION);
@@ -664,8 +673,9 @@ static void build_ack(conn_t *c, uint16_t trig, uint16_t cum, uint32_t lo, uint3
 }
 
 /* Encode HELLO h into txhdr. With a key: flag it and leave room for the
- * auth block (device id, tag) at the start of the padding. Any P we probe
- * has the room: the padding is P - 8 bytes and P >= 64. The tag is computed
+ * auth block (device id, tag) at the start of the padding. The padding is
+ * P - 8 bytes, so every size in probe_sizes has the room. A payload hint
+ * below 32 does not, and its HELLO goes out unsigned. The tag is computed
  * later, by hello_sign: we hold the lock here, and on the IOP that means
  * interrupts are off. */
 static void hello_build(conn_t *c, w2_hello_t *h, txd_t *t)
@@ -721,7 +731,7 @@ static void build_data(conn_t *c, uint16_t seq, const conn_txpkt_t *p, txd_t *t)
     d.epoch = c->epoch;
     d.offset = p->offset;
     if (s->tx_empty) {
-        /* Canceled: the caller's data may be gone; keep the seq alive. */
+        /* Canceled: the caller's data may be gone, but the seq must stay alive. */
         d.data_len = 0;
         d.hdr_words = 0;
         d.flags = 0;
@@ -789,7 +799,7 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
             uint16_t p;
             if (c->hello_peer_done == 0) {
                 if (c->state == CONN_S_PROBING && c->confirming) {
-                    /* repeat the confirm HELLO (same epoch, best payload) */
+                    /* Repeat the confirm HELLO (same epoch, best payload). */
                 } else if (c->state == CONN_S_PROBING) {
                     if (c->probes)
                         c->hello_epoch++; /* each probe is a fresh HELLO */
@@ -800,9 +810,9 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
                     c->probes++;
                 } else if (tdiff(now, c->hello_start_us) >=
                            (int32_t)((c->resume_step + 1) * CONN_REPROBE_US)) {
-                    /* No answer for 3 s: the server may have restarted with a
+                    /* No answer for 3 s. The server may have restarted with a
                      * lower cap, or adopted a later probe epoch than we know
-                     * (slow settle): next payload, epoch + 1 (max + 8). */
+                     * (slow settle). Try the next payload, epoch + 1 (max + 8). */
                     c->resume_step++;
                     c->resume_p = next_cycle(c, c->resume_p);
                     if ((uint8_t)(c->hello_epoch - c->epoch) < CONN_RESUME_MAX_ADVANCE)
@@ -816,8 +826,8 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
             hello_out(c, p, c->hello_epoch, t);
             if (c->have_peer && c->hello_peer_done == 0) {
                 /* Unicast to the data socket first. The discovery copy (for a
-                 * server restarted on another data port) only once the
-                 * unicast went unanswered for one interval. */
+                 * server restarted on another data port) goes out only once
+                 * the unicast went unanswered for one interval. */
                 t->ip = c->peer_ip;
                 t->port = c->peer_port;
                 c->hello_peer_done = 1;
@@ -833,7 +843,7 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
     }
     if (c->state != CONN_S_UP)
         return 0;
-    /* 3b. M3 payload re-probe: one HELLO, unicast to the peer. */
+    /* 3b. Payload re-probe: one HELLO, unicast to the peer. */
     if (c->upprobing && !c->up_sent) {
         c->up_sent = 1;
         hello_out(c, c->ceil_p, c->up_epoch, t);
@@ -930,12 +940,12 @@ static uint32_t run_timers(conn_t *c, uint32_t now)
         if (c->settling) {
             if (due(now, c->settle_us)) {
                 /* Settled on an older probe. A later probe may have reached
-                 * the server (only its answer lost), leaving it ahead: a
-                 * request in best's epoch would be dropped and the stall
-                 * resume would hit a fresh session (resumed = 0, R22).
-                 * Confirm with one HELLO past every probe, best's payload,
-                 * and adopt its answer. Unbounded, like the initial probe:
-                 * connect blocks until a HELLO_ACK (no dial timeout here). */
+                 * the server (only its answer lost), and then the server is
+                 * ahead: a request in best's epoch would be dropped and the
+                 * stall resume would hit a fresh session (resumed = 0, R22).
+                 * So confirm with a HELLO past every probe, at best's payload,
+                 * and adopt its answer. It repeats without limit, like the
+                 * initial probe. Any connect timeout is the caller's. */
                 c->settling = 0;
                 c->confirming = 1;
                 c->hello_epoch++;
@@ -1003,11 +1013,11 @@ static uint32_t run_timers(conn_t *c, uint32_t now)
     }
     if (c->upprobing) {
         if (due(now, c->up_deadline_us)) {
-            /* Unanswered: the path does not carry ceil_p yet; try again
-             * later. (Had the probe reached the server and only its answer
-             * been lost, the server is one epoch ahead: the next request
-             * stalls and the resume, whose first HELLO is epoch + 1 at the
-             * current payload, re-aligns both sides; R14c.) */
+            /* Unanswered: the path does not carry ceil_p yet, so try again
+             * later. If the probe did reach the server and only its answer
+             * was lost, the server is one epoch ahead. The next request then
+             * stalls, and the resume (first HELLO: epoch + 1 at the current
+             * payload) puts both sides back in step (R14c). */
             c->upprobing = 0;
             if (c->up_shift < CONN_UPPROBE_MAX_SHIFT)
                 c->up_shift++;
@@ -1158,7 +1168,7 @@ static void release(conn_t *c, conn_slot_t *s)
         s->tx_pending = 0;
     } else {
         s->state = SLOT_FREE;
-        c->pending_wake |= CONN_WAKE_CONN; /* a slot freed (Task 11) */
+        c->pending_wake |= CONN_WAKE_CONN; /* a slot freed */
     }
 }
 

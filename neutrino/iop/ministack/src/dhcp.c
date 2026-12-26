@@ -24,7 +24,7 @@
 #include "ms_xfer.h"
 #include "smap.h"
 
-#define RXQ_LEN 4 /* replies waiting for the caller; more are dropped */
+#define RXQ_LEN 4 /* replies waiting for the caller, more are dropped */
 
 /* Everything the exchange needs, allocated for it: no resident RAM.
  * Message buffers as ms_xfer.h describes: tx + 2 and rx + 2 hold a message
@@ -147,7 +147,7 @@ static void new_xid(void)
     CpuResumeIntr(st);
 }
 
-/* RFC 2131 4.1 suggests 4, 8, 16... s; a console waiting at boot wants
+/* RFC 2131 4.1 suggests 4, 8, 16... s, but a console waiting at boot wants
  * faster first retries. Total: 15 s for DISCOVER, 7 s for REQUEST. */
 static const uint16_t discover_ms[] = {1000, 2000, 4000, 4000, 4000};
 static const uint16_t request_ms[]  = {1000, 2000, 4000};
@@ -160,8 +160,8 @@ static int dhcp_run(uint32_t prev_ip, dhcp_reply_t *lease)
     unsigned int i, cycle;
 
     if (prev_ip != 0) {
-        /* INIT-REBOOT: confirm the previous address; on NAK or silence fall
-         * back to DISCOVER */
+        /* INIT-REBOOT: confirm the previous address. On NAK or silence, fall
+         * back to DISCOVER. */
         new_xid();
         for (i = 0; i < 2; i++) {
             int t;

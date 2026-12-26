@@ -1,6 +1,16 @@
 # neutrino
 Small, Fast and Modular PS2 Device Emulator
 
+This is a fork of [Neutrino](https://github.com/rickgaiser/neutrino) and part of [ps2-udpfs-wan](../README.md). To install it and play games from a server, follow the [quick start](../docs/QUICKSTART.md). This page is Neutrino's own reference.
+
+The fork adds to the version it is based on:
+- **UDPFS v2:** the `udpfs` drivers work over the internet, with keys. They need [udpfsd from this repo](../udpfsd/README.md), started with `-v2`.
+- **DHCP and DNS:** `ip=dhcp` is the default for `udpfs`, and the server can be a host name. Set the network in `config/bsd-udpfs.toml`, or with `-ip`, `-server` and `-key`. NHDDL passes these itself.
+- **ps2sync,** in `ps2sync/`: updates the files on the PS2's internal HDD from the server. See [ps2sync](../docs/PS2SYNC.md).
+- **The driver for PS1 games,** in `iop/pops/`. See [PS1 games](../docs/PS1.md).
+
+It doesn't have newer features of upstream, such as SMB and NFS.
+
 ## Design
 A neutrino is a particle with almost zero mass, and that's what this device emulator's primary goal is. To have almost 0 mass when emulating devices to maximize compatibility.
 
@@ -161,6 +171,14 @@ Options:
   -dbc              Enable debug colors
   -logo             Enable logo (adds rom0:PS2LOGO to arguments)
   -qb               Quick-Boot directly into load environment
+  -ip=<a.b.c.d>[,mask=<a.b.c.d>][,gw=<a.b.c.d>]
+                    Address for ministack when its config says ip=dhcp
+                    (a launcher passes on its own DHCP lease)
+  -server=<a.b.c.d or host name>[:port]
+                    udpfs server that broadcast cannot reach (another subnet,
+                    the internet); replaces server= in the config
+                    (a list uses only its first entry)
+  -key=<32 hex>     udpfs key for a server that requires one; replaces key=
 
   --b               Break, all following parameters are passed to the ELF
 
@@ -176,7 +194,11 @@ Usage examples:
   neutrino.elf -bsd=udpbd -bsdfs=bd -dvd=bdfs:udp0p0
 ```
 
-## UDPFS / UDPBD PC Server
+## UDPFS server for this fork
+
+Use [udpfsd from this repo](../udpfsd/README.md) with `-v2`. The [quick start](../docs/QUICKSTART.md#2-start-the-server) shows how. The Python server below only speaks UDPFS v1, and doesn't work with the `udpfs` drivers of this fork.
+
+## UDPFS / UDPBD PC Server (v1)
 
 The `pc/udpfs_server.py` script serves files and/or block devices to the PS2 over UDP (Ethernet).
 

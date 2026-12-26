@@ -1,45 +1,53 @@
+#include "cardsync.h"
 #include "cheats.h"
 #include "vmc.h"
 #include "common.h"
+#include "covers.h"
 #include "devices/devices.h"
+#include "discid.h"
 #include "dprintf.h"
 #include "neutrino.h"
 #include "options.h"
+#include "plays.h"
+#include "pops.h"
+#include "syncprogram.h"
 #include "ui/args.h"
+#include "ui/copy.h"
 #include "ui/graphics.h"
 #include "ui/pad.h"
+#include "ui/scene.h"
+#include "ui/startup.h"
 #include "ui/ui.h"
-#include <dmaKit.h>
 #include <gsKit.h>
 #include <gsToolkit.h>
-#include <kernel.h>
 #include <libpad.h>
 #include <malloc.h>
 #include <ps2sdkapi.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <timer.h>
+#include <unistd.h>
 
 #define DIV_ROUND(n, d) (n + (d - 1)) / d
 
 // Assuming 140x200 cover art
 #define COVER_ART_RES_W 140
 #define COVER_ART_RES_H 200
+#define REFLECTION_HEIGHT 30
 
 void closeUI();
 int uiLoop(TargetList *titles);
-int uiTitleOptionsLoop(Target *title);
+int uiTitleOptionsLoop(TargetList *titles, Target *target);
 int uiArgumentListLoop(Target *target, ArgumentList *titleArguments);
 int uiCheatListLoop(Target *target, ArgumentList *titleArguments);
-void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover);
+static void drawTitleList(TargetList *titles, Target *selected, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover, const char *order);
+static void showCopyScreen(void);
 void uiLaunchTitle(Target *target, ArgumentList *arguments);
-void drawGameID(const char *game_id);
-int createSplashThread();
-void uiSplashThread();
-void closeUISplashThread();
+static void uiLaunchPOPSTitle(Target *target);
 
-GSGLOBAL *gsGlobal;
 static GSTEXTURE *coverTexture;
 // Cover art loads once the selection has stayed put this many frames. Held
 // up/down repeats slower than this (0.3 s), so each title's cover still shows
@@ -67,14 +75,10 @@ static const char artPath[] = "/ART";
 static int coverArtX2;
 static int coverArtY2;
 static int coverArtX1;
-static int coverArtY1;
 
 static const int keepoutArea = 20;
 static const int headerHeight = 20 + keepoutArea;
 static const int footerHeight = 40 + keepoutArea;
-
-// Title list text: unselected titles a little dimmer than the selected one
-static const uint64_t TitleColor = GS_SETREG_RGBA(0x68, 0x6C, 0x74, 0x80);
 
 // UDPFS status for the title list, read once when the list opens.
 // Empty when UDPFS is not in use or its module does not answer.
@@ -82,6 +86,14 @@ static char netServer[72];
 static char netPS2Address[16];
 // Round trip and read speed to the UDPFS server, refreshed by updateNetSpeed
 static char netSpeed[32];
+static int serverConnected;
+static const char offlineNote[] = "Server can't be reached";
+// The server if it has POPStarter. Its PS1 titles have their own view in the title list
+static struct DeviceMapEntry *popsDevice;
+
+static int offline(Target *target) {
+  return target->device->mode == MODE_UDPFS && !serverConnected;
+}
 
 // Reads udpfs_ioman's counters. Speed is bytes over the time spent reading
 // them, so idle time doesn't count. It holds the last value until at least
@@ -91,10 +103,17 @@ static void updateNetSpeed() {
   static int haveLast;
   static char speed[16];
   udpfsLinkStats now;
-  if (!netServer[0] || udpfsGetLinkStats(&now)) {
+  static uint64_t nextCheck;
+  uint64_t ticks = GetTimerSystemTime();
+  if (ticks < nextCheck)
+    return;
+  nextCheck = ticks + kBUSCLK / 2;
+  if (!(LAUNCHER_OPTIONS.mode & MODE_UDPFS) || udpfsGetLinkStats(&now)) {
+    serverConnected = 0;
     netSpeed[0] = '\0';
     return;
   }
+  serverConnected = now.connected;
   if (haveLast) {
     uint32_t bytes = now.rd_bytes - last.rd_bytes, us = now.rd_us - last.rd_us;
     if (bytes < 32 * 1024 || !us)
@@ -116,6 +135,17 @@ show:
     snprintf(netSpeed, sizeof(netSpeed), "%lu ms", (unsigned long)now.srtt_ms);
 }
 
+// Returns the ID to show for the title. A PS1 title's id is the name of its file
+static const char *shownID(const Target *target) { return target->type == TARGET_PS2 ? target->id : "PS1"; }
+
+static int canLaunch(Target *target) {
+  updateNetSpeed();
+  if (!offline(target))
+    return 1;
+  copyPrompt(target, offlineNote, 0);
+  return 0;
+}
+
 static void initNetStatus() {
   char spec[UDPFS_LEASE_SPEC_LEN];
   netServer[0] = '\0';
@@ -128,163 +158,21 @@ static void initNetStatus() {
   strlcpy(netServer, server[0] ? server : "LAN server", sizeof(netServer));
 }
 
-//
-// Motion: drifting particles, a light sweep, the sliding selection bar
-// and the cover art easing in. Only the title list animates (it is
-// redrawn every frame anyway).
-//
-#define PARTICLE_COUNT 28
-static struct {
-  float x, y, speed;
-  uint8_t size, glow;
-} particles[PARTICLE_COUNT];
-static uint32_t rngState = 0x2468ACE1;
-static unsigned int animFrame;
-
-static uint32_t nextRandom() {
-  rngState = rngState * 1664525u + 1013904223u;
-  return rngState >> 8;
-}
-
-static void initParticles() {
-  for (int i = 0; i < PARTICLE_COUNT; i++) {
-    particles[i].x = nextRandom() % gsGlobal->Width;
-    particles[i].y = nextRandom() % gsGlobal->Height;
-    particles[i].size = 2 + nextRandom() % 4;
-    // Bigger ones are nearer: faster and brighter
-    particles[i].speed = 0.1f + particles[i].size * 0.12f;
-    particles[i].glow = 0x08 + particles[i].size * 4 + nextRandom() % 8;
-  }
-}
-
-// Triangle wave from 0 up to amplitude and back, over period frames
-static int pulse(int period, int amplitude) {
-  int t = animFrame % period;
-  int half = period / 2;
-  return ((t < half) ? t : period - t) * amplitude / half;
-}
-
-static void drawParticles(int move) {
-  for (int i = 0; i < PARTICLE_COUNT; i++) {
-    if (move) {
-      particles[i].y -= particles[i].speed;
-      if (particles[i].y < -particles[i].size) {
-        particles[i].y = gsGlobal->Height;
-        particles[i].x = nextRandom() % gsGlobal->Width;
-      }
-    }
-    float x = particles[i].x, y = particles[i].y;
-    drawRect(x, y, x + particles[i].size, y + particles[i].size, 0, GS_SETREG_RGBA(0x50, 0xB0, 0xFF, particles[i].glow));
-  }
-}
-
-// A wide, slanted band of light that crosses the screen every ~15 seconds
-static void drawLightSweep() {
-  const int width = 220, slant = 160;
-  int span = gsGlobal->Width + width + slant;
-  float x = (float)((animFrame * 3 / 4) % span) - width - slant;
-  uint64_t clear = GS_SETREG_RGBA(0x40, 0x90, 0xFF, 0x00);
-  uint64_t lit = GS_SETREG_RGBA(0x40, 0x90, 0xFF, 0x0C);
-  float h = gsGlobal->Height;
-  // Two quads: fade in to the middle, fade out after it
-  gsKit_prim_quad_gouraud(gsGlobal, x + slant, 0, x + slant + width / 2, 0, x, h, x + width / 2, h, 0, clear, lit, clear, lit);
-  gsKit_prim_quad_gouraud(gsGlobal, x + slant + width / 2, 0, x + slant + width, 0, x + width / 2, h, x + width, h, 0, lit, clear, lit, clear);
-}
-
-// Draws the header and footer bands: a dark strip with a thin accent line
-// facing the content. Lines are 2 pixels high so they hold still on
-// interlaced TVs.
-static void drawBands(int headerBottom, int footerTop) {
-  drawRect(0, 0, gsGlobal->Width, headerBottom, 0, PanelColor);
-  drawRect(0, headerBottom, gsGlobal->Width, headerBottom + 2, 0, AccentDimColor);
-  drawRect(0, footerTop, gsGlobal->Width, gsGlobal->Height, 0, PanelColor);
-  drawRect(0, footerTop - 2, gsGlobal->Width, footerTop, 0, AccentDimColor);
-}
-
-// Bands for the title options and argument list screens (two-line header)
-static void drawOptionsBands() {
-  drawBands(headerHeight + getFontLineHeight() + 4, gsGlobal->Height - footerHeight - getFontLineHeight() / 2 - 6);
-}
-
-void initVMode(GSGLOBAL *gsGlobal) {
-  switch (LAUNCHER_OPTIONS.vmode) {
-  case GS_MODE_NTSC:
-    DPRINTF("Forcing NTSC mode\n");
-    gsGlobal->Mode = GS_MODE_NTSC;
-    gsGlobal->Interlace = GS_INTERLACED;
-    gsGlobal->Field = GS_FIELD;
-    gsGlobal->Width = 640;
-    gsGlobal->Height = 448;
-    break;
-  case GS_MODE_PAL:
-    DPRINTF("Forcing PAL mode\n");
-    gsGlobal->Mode = GS_MODE_PAL;
-    gsGlobal->Interlace = GS_INTERLACED;
-    gsGlobal->Field = GS_FIELD;
-    gsGlobal->Width = 640;
-    gsGlobal->Height = 512;
-    break;
-  case GS_MODE_DTV_480P:
-    DPRINTF("Forcing 480p mode\n");
-    gsGlobal->Mode = GS_MODE_DTV_480P;
-    gsGlobal->Interlace = GS_NONINTERLACED;
-    gsGlobal->Field = GS_FRAME;
-    gsGlobal->Width = 640;
-    gsGlobal->Height = 448;
-    break;
-  default:
-  }
-}
-
 int uiInit() {
   if (gsGlobal != NULL) {
     DPRINTF("Reinitializing UI\n");
     closeUI();
   }
-  gsGlobal = gsKit_init_global();
-  initVMode(gsGlobal);
-  gsGlobal->PSM = GS_PSM_CT24; // Set color depth to avoid PAL VRAM issues
-  gsGlobal->PSMZ = GS_PSMZ_16S;
-  gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
-  gsGlobal->DoubleBuffering = GS_SETTING_ON;
-  // Setup TEST register to ignore fully transparent pixels
-  gsGlobal->Test->ATST = 7;    // Set alpha test method to NOTEQUAL (pixels with A not equal to AREF pass)
-  gsGlobal->Test->AREF = 0x00; // Set reference value to 0x00 (transparent)
-  gsGlobal->Test->AFAIL = 0;   // Don't update buffers when test fails
-
-  dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
-
-  // Initialize the DMAC
   int res;
-  if ((res = dmaKit_chan_init(DMA_CHANNEL_GIF))) {
-    DPRINTF("ERROR: Failed to initlize DMAC: %d\n", res);
+  if ((res = initScreen(LAUNCHER_OPTIONS.vmode)))
     return res;
-  }
-
-  // Init screen
-  gsKit_vram_clear(gsGlobal);
-  gsKit_init_screen(gsGlobal);
-  gsKit_display_buffer(gsGlobal); // Switch display buffer to avoid garbage appearing on screen
-  gsKit_TexManager_init(gsGlobal);
-  // Set alpha and mode, clear active buffer
-  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
-  gsKit_set_test(gsGlobal, GS_ATEST_ON);
-  gsKit_mode_switch(gsGlobal, GS_ONESHOT);
-  gsKit_clear(gsGlobal, BGColor);
-  initParticles();
-
-  // Initialize resources
-  if (initGraphics()) {
-    DPRINTF("ERROR: Failed to initialize font\n");
-    return -1;
-  };
+  initScene();
 
   // Init cover texture
   coverTexture = calloc(sizeof(GSTEXTURE), 1);
   coverArtX2 = (gsGlobal->Width - keepoutArea - 10);
   coverArtY2 = (gsGlobal->Height / 2) + (COVER_ART_RES_H / 2);
   coverArtX1 = coverArtX2 - COVER_ART_RES_W;
-  coverArtY1 = coverArtY2 - COVER_ART_RES_H;
   coverTexture->Delayed = 1;
 
   return 0;
@@ -296,7 +184,7 @@ int uiInit() {
 // isn't fetched from the server again
 #define COVER_CACHE_SIZE 32
 typedef struct {
-  char id[16];
+  char *id;
   GSTEXTURE tex; // Mem and Clut belong to the cache
   int missing;
   unsigned int used; // 0 marks a free slot
@@ -306,12 +194,13 @@ static unsigned int coverClock;
 
 static CoverCacheEntry *findCover(const char *titleID) {
   for (int i = 0; i < COVER_CACHE_SIZE; i++)
-    if (coverCache[i].used && !strncmp(coverCache[i].id, titleID, sizeof(coverCache[i].id)))
+    if (coverCache[i].used && !strcmp(coverCache[i].id, titleID))
       return &coverCache[i];
   return NULL;
 }
 
 static void freeCover(CoverCacheEntry *e) {
+  free(e->id);
   free(e->tex.Mem);
   free(e->tex.Clut);
   memset(e, 0, sizeof(*e));
@@ -322,6 +211,19 @@ static int readCoverPNG(GSTEXTURE *tex, const char *mountpoint, const char *titl
   tex->Delayed = 1;
   snprintf(lineBuffer, 255, "%s%s/%s_COV.png", mountpoint, artPath, titleID);
   return gsKit_texture_png(gsGlobal, tex, lineBuffer);
+}
+
+// Reads the cover from the cover file ps2sync keeps on the HDD
+static int readPackedCoverPNG(GSTEXTURE *tex, const char *titleID) {
+  int size;
+  void *png = readPackedCover(titleID, &size);
+  if (!png)
+    return -1;
+  memset(tex, 0, sizeof(*tex));
+  tex->Delayed = 1;
+  int res = gsKit_texture_png_mem(gsGlobal, tex, png, size);
+  free(png);
+  return res;
 }
 
 static int coverNetSlow() { return coverNetMs > COVER_SLOW_MS; }
@@ -346,27 +248,31 @@ static CoverCacheEntry *fetchCover(struct DeviceMapEntry *device, const char *ti
     device = device->metadev;
   }
   int res = -1;
-  // UDPFS titles: try the copy ps2sync caches in the HDD's ART folder first,
-  // then fall back to the server
+  // UDPFS titles: try the cover file ps2sync keeps on the HDD and the HDD's
+  // ART folder first, then fall back to the server
   if (device->mode == MODE_UDPFS) {
+    res = readPackedCoverPNG(&e->tex, titleID);
     for (int i = 0; (res != 0) && (i < MAX_DEVICES); i++)
       if ((deviceModeMap[i].mode == MODE_ATA) && deviceModeMap[i].mountpoint)
         res = readCoverPNG(&e->tex, deviceModeMap[i].mountpoint, titleID);
   }
   if ((res != 0) && (device->mode == MODE_UDPFS)) {
-    if (!allowNet)
+    if (!allowNet || !serverConnected)
       return NULL; // e was freed above and stays a free slot
     u64 start = GetTimerSystemTime();
     res = readCoverPNG(&e->tex, device->mountpoint, titleID);
     int ms = (int)((GetTimerSystemTime() - start) / (kBUSCLK / 1000));
     coverNetMs = (coverNetMs < 0) ? ms : (coverNetMs * 3 + ms) / 4;
-  } else if (res != 0)
+  } else if (res != 0) {
     res = readCoverPNG(&e->tex, device->mountpoint, titleID);
+    if ((res != 0) && (device->mode == MODE_ATA))
+      res = readPackedCoverPNG(&e->tex, titleID);
+  }
   if (res != 0) {
     memset(&e->tex, 0, sizeof(e->tex));
     e->missing = 1;
   }
-  strncpy(e->id, titleID, sizeof(e->id) - 1);
+  e->id = strdup(titleID);
   e->used = ++coverClock;
   return e;
 }
@@ -405,7 +311,74 @@ void closeUI() {
   coverTexture = NULL;
   for (int i = 0; i < COVER_CACHE_SIZE; i++)
     freeCover(&coverCache[i]);
+  closeCoverPack();
   gsKit_deinit_global(gsGlobal);
+}
+
+static int hasPlayData(const Target *target) {
+  return target->lastPlayed || target->playSeconds;
+}
+
+static int compareRecentTitles(const void *left, const void *right) {
+  const Target *a = *(Target *const *)left;
+  const Target *b = *(Target *const *)right;
+  if (hasPlayData(a) != hasPlayData(b))
+    return hasPlayData(b) - hasPlayData(a);
+  if (a->lastPlayed != b->lastPlayed)
+    return a->lastPlayed > b->lastPlayed ? -1 : 1;
+  return (int)a->idx - (int)b->idx;
+}
+
+static void applyTitleOrder(TargetList *titles, Target *const *order) {
+  titles->first = order[0];
+  titles->last = order[titles->total - 1];
+  for (int i = 0; i < titles->total; i++) {
+    order[i]->idx = i;
+    order[i]->prev = i > 0 ? order[i - 1] : NULL;
+    order[i]->next = i + 1 < titles->total ? order[i + 1] : NULL;
+  }
+}
+
+// Returns the scan order followed by the recent order, or NULL without play data
+static Target **makeTitleOrder(TargetList *titles) {
+  Target **order = NULL;
+  for (Target *title = titles->first; title; title = title->next) {
+    if (hasPlayData(title)) {
+      order = malloc(2 * titles->total * sizeof(*order));
+      break;
+    }
+  }
+  if (order) {
+    int i = 0;
+    for (Target *title = titles->first; title; title = title->next)
+      order[i++] = title;
+    Target **recentOrder = order + titles->total;
+    memcpy(recentOrder, order, titles->total * sizeof(*order));
+    qsort(recentOrder, titles->total, sizeof(*recentOrder), compareRecentTitles);
+  }
+  return order;
+}
+
+// Reads the titles for POPS from the server. Returns NULL after telling the user if there are none
+static TargetList *readPOPSTitles(void) {
+  int y = gsGlobal->Height / 2 - 2 * getFontLineHeight();
+  drawScene(0);
+  drawTextWindow(30, y, gsGlobal->Width - 30, 0, 0, TextBrightColor, ALIGN_HCENTER, "Reading the PS1 games");
+  showCopyScreen();
+
+  TargetList *titles = calloc(1, sizeof(TargetList));
+  updateNetSpeed();
+  if (serverConnected && !findPOPSTitles(titles, popsDevice))
+    return titles;
+  freeTargetList(titles);
+  drawScene(0);
+  drawTextWindow(30, y, gsGlobal->Width - 30, 0, 0, TextBrightColor, ALIGN_HCENTER,
+                 serverConnected ? "No .VCD files in the server's POPS folder" : offlineNote);
+  drawTextWindow(30, gsGlobal->Height - footerHeight, gsGlobal->Width - 30, gsGlobal->Height, 0, HeaderTextColor, ALIGN_CENTER,
+                 "Cross or Triangle to go back");
+  showCopyScreen();
+  waitForInput(PAD_CROSS | PAD_TRIANGLE);
+  return NULL;
 }
 
 // Main UI loop. Displays the target list.
@@ -416,67 +389,72 @@ int uiLoop(TargetList *titles) {
   }
 
   int res = 0;
+  Target **titleOrder = NULL;
+  // titles is the view on the screen: one of these two
+  TargetList *games = titles, *popsTitles = NULL;
   if ((gsGlobal == NULL) && (res = uiInit())) {
     DPRINTF("ERROR: Failed to init UI: %d\n", res);
     goto exit;
   }
   // Init gamepad inputs
   initPad();
+  // Copy saves made since the last start before either copy of a game is played
+  syncCards(titles, NULL);
+  const char *syncProgram = updateSyncProgram();
+  if (syncProgram) {
+    closePad();
+    closeUI();
+    launchSyncProgram(syncProgram);
+  }
 
   int isCoverUninitialized = 1;
   int coverSettle = 0;
   int prefetched = 0;
   int coverNetWait = 0;
   int selectedTitleIdx = 0;
+  int otherIdx = 0; // Selection in the view that isn't on the screen
+  int isOtherView = 0;
   int maxTitlesPerPage = (gsGlobal->Height - (headerHeight + footerHeight)) / getFontLineHeight();
   Target *curTarget = titles->first;
 
+  // Keep both orders so ties retain their place and Name restores the exact scan order.
+  int recent = 0;
+  titleOrder = makeTitleOrder(titles);
+  popsDevice = findPOPS();
+
   // Get last launched title and find it in the target list
   char *lastTitle = calloc(sizeof(char), PATH_MAX + 1);
-  if (!getLastLaunchedTitle(lastTitle)) {
-    int mountpointLen;
-    while (curTarget != NULL) {
-      // Compare paths without the mountpoint
-      mountpointLen = getRelativePathIdx(curTarget->fullPath);
-      if (mountpointLen == -1)
-        mountpointLen = 0;
-
-      if (!strcmp(lastTitle, &curTarget->fullPath[mountpointLen])) {
-        selectedTitleIdx = curTarget->idx;
-        break;
-      }
-      curTarget = curTarget->next;
-    }
-    // Reinitialize target if last launched title couldn't be loaded
-    if (curTarget == NULL) {
-      curTarget = titles->first;
+  struct DeviceMapEntry *lastDevice = NULL;
+  if (!getLastLaunchedTitle(lastTitle, &lastDevice)) {
+    Target *last = findTitle(titles, lastTitle, lastDevice);
+    if (last) {
+      curTarget = last;
+      selectedTitleIdx = last->idx;
     }
   }
   free(lastTitle);
 
   // Load cover art
-  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
   initNetStatus();
   updateNetSpeed();
-  int netFrame = 0;
+  isCoverUninitialized = loadCoverArt(curTarget->device, curTarget->id, 1);
 
   // Main UI loop
   int frameCount = 0;
   int prevInput = 0;
   int input = 0;
   while (1) {
-    drawBackground();
+    stepScene();
+    drawScene(1);
     gsKit_TexManager_nextFrame(gsGlobal);
 
     // Network numbers twice a second: a devctl, no network traffic
-    if (++netFrame >= 30) {
-      netFrame = 0;
-      updateNetSpeed();
-    }
+    updateNetSpeed();
 
     // Reload target if index has changed. The old cover is dropped right
     // away and the new one loads after the selection settles
-    if (curTarget->idx != selectedTitleIdx) {
+    if (curTarget->idx != selectedTitleIdx || isOtherView) {
+      isOtherView = 0;
       curTarget = getTargetByIdx(titles, selectedTitleIdx);
       prefetched = 0;
       if (findCover(curTarget->id)) {
@@ -493,7 +471,7 @@ int uiLoop(TargetList *titles) {
     }
     if (coverSettle && !--coverSettle) {
       int res = loadCoverArt(curTarget->device, curTarget->id, !coverNetSlow() || coverNetWait);
-      if (res == -2) {
+      if (res == -2 && serverConnected) {
         // Server is slow and the cover isn't on the HDD: wait out a scroll step
         coverSettle = COVER_NET_WAIT_FRAMES;
         coverNetWait = 1;
@@ -512,10 +490,8 @@ int uiLoop(TargetList *titles) {
     }
 
     // Draw title list
-    if (!isCoverUninitialized)
-      drawTitleList(titles, selectedTitleIdx, maxTitlesPerPage, coverTexture);
-    else
-      drawTitleList(titles, selectedTitleIdx, maxTitlesPerPage, NULL);
+    const char *order = titles == popsTitles ? "PS1" : recent ? "Recent" : titleOrder || popsDevice ? "Name" : NULL;
+    drawTitleList(titles, curTarget, maxTitlesPerPage, isCoverUninitialized ? NULL : coverTexture, order);
 
     gsKit_queue_exec(gsGlobal);
     gsKit_finish();
@@ -539,15 +515,26 @@ int uiLoop(TargetList *titles) {
       continue;
 
     frameCount = 0;
+    int selectPressed = (input & PAD_SELECT) && !(prevInput & PAD_SELECT);
     prevInput = input;
 
     if (input & (PAD_CROSS | PAD_CIRCLE)) {
+      if (!canLaunch(curTarget))
+        continue;
+      if (curTarget->type == TARGET_POPS) {
+        // Only returns if the title couldn't be started
+        uiLaunchPOPSTitle(curTarget);
+        input = -1;
+        prevInput = 0;
+        continue;
+      }
       // Copy target, free title list and launch
       Target *target = copyTarget(curTarget);
       freeTargetList(titles);
       uiLaunchTitle(target, NULL);
       // Something went wrong, main loop must exit immediately
-      return -1;
+      res = -1;
+      goto done;
     } else if (input & PAD_UP) {
       // Point to the previous title
       selectedTitleIdx = ((selectedTitleIdx - 1) + titles->total) % titles->total;
@@ -572,96 +559,160 @@ int uiLoop(TargetList *titles) {
         if (selectedTitleIdx < 0)
           selectedTitleIdx = 0;
       }
-    } else if (input & PAD_TRIANGLE) {
+    } else if ((input & PAD_TRIANGLE) && titles == games) { // Titles for POPS have no options
       input = -1;    // Force UI loop to wait once uiTitleOptionsLoop returns
       prevInput = 0; // Reset previous input
-      // Enter title options screen
-      if ((res = uiTitleOptionsLoop(curTarget)) < 0) {
+      Target *otherCopy = curTarget->otherCopy;
+      int total = titles->total;
+      if (recent) // A copy is added in scan order
+        applyTitleOrder(titles, titleOrder);
+      if ((res = uiTitleOptionsLoop(titles, curTarget)) < 0) {
         // Something went wrong, main loop must exit immediately
-        return -1;
+        goto done;
       }
+      if (titles->total != total) {
+        // Select the new copy, or the one left on the server
+        if (titles->total > total)
+          otherCopy = curTarget->otherCopy;
+        curTarget = otherCopy;
+        free(titleOrder);
+        titleOrder = makeTitleOrder(titles);
+        recent = recent && titleOrder;
+      }
+      if (recent)
+        applyTitleOrder(titles, titleOrder + titles->total);
+      selectedTitleIdx = curTarget->idx;
+      prefetched = 0;
     } else if (input & PAD_START) {
       // Quit
       break;
+    } else if (selectPressed && (titleOrder || popsDevice)) {
+      // Name, Recent if there is play data, then PS1 if the server has POPStarter
+      int showPOPS = titles == games && popsDevice && (recent || !titleOrder);
+      if (titles == games && titleOrder) {
+        recent = !recent;
+        applyTitleOrder(titles, titleOrder + (recent ? titles->total : 0));
+        selectedTitleIdx = curTarget->idx;
+        prefetched = 0;
+      }
+      if (showPOPS && !popsTitles && !(popsTitles = readPOPSTitles())) {
+        input = -1;
+        prevInput = 0;
+      } else if (showPOPS || titles != games) {
+        titles = showPOPS ? popsTitles : games;
+        int idx = selectedTitleIdx;
+        selectedTitleIdx = otherIdx;
+        otherIdx = idx;
+        isOtherView = 1;
+      }
     }
   }
 
 exit:
   closePad();
   closeUI();
+done:
+  if (popsTitles)
+    freeTargetList(popsTitles);
+  free(titleOrder);
   return res;
 }
 
-void drawTitleListFooter(int baseX) {
-  int baseY = gsGlobal->Height - footerHeight;
-  drawIconWindow(baseX, baseY, 0, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_CIRCLE);
-  drawIconWindow(baseX + getIconWidth(ICON_CIRCLE), baseY, 0, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_CROSS);
-  drawTextWindow(baseX + 5 + getIconWidth(ICON_CIRCLE) + getIconWidth(ICON_CROSS), baseY, 0, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_VCENTER,
-                 "Launch title");
+// Draws a button and what it does. Returns the X coordinate after it
+static int drawHint(int x, IconType icon, const char *label) {
+  int y = gsGlobal->Height - footerHeight;
+  drawIconWindow(x, y, 0, gsGlobal->Height, 0, TextureColor, ALIGN_VCENTER, icon);
+  x += getIconWidth(icon) + 5;
+  drawTextWindow(x, y, 0, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_VCENTER, label);
+  return x + getLineWidth(label);
+}
 
-  drawIconWindow(0, baseY, gsGlobal->Width - getLineWidth("Exit") - 5, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_START);
-  drawTextWindow(5 + getIconWidth(ICON_START), baseY, gsGlobal->Width, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_CENTER, "Exit");
+static void drawTitleListFooter(int baseX, int canSort, int hasOptions) {
+  const char *view = popsDevice ? "View" : "Sort";
+  // Evenly spaced: the first hint starts at baseX and the last one ends at the same distance from the right
+  int exitX = gsGlobal->Width - baseX - getIconWidth(ICON_START) - 5 - getLineWidth("Exit");
+  drawHint(baseX, ICON_CROSS, "Play");
+  if (hasOptions)
+    drawHint(baseX + (exitX - baseX) / 3, ICON_TRIANGLE, "Options");
+  if (canSort)
+    drawHint(baseX + (exitX - baseX) * 2 / 3, ICON_SELECT, view);
+  drawHint(exitX, ICON_START, "Exit");
+}
 
-  drawIconWindow(gsGlobal->Width - baseX - 5 - getIconWidth(ICON_TRIANGLE) - getLineWidth("Title options"), baseY, gsGlobal->Width - baseX,
-                 gsGlobal->Height, 0, FontMainColor, ALIGN_VCENTER | ALIGN_LEFT, ICON_TRIANGLE);
-  drawTextWindow(0, baseY, gsGlobal->Width - baseX, gsGlobal->Height - 1, 0, HeaderTextColor, ALIGN_VCENTER | ALIGN_RIGHT, "Title options");
+// Dims a text color, down to a third at 0
+static uint64_t dim(uint64_t color, float light) {
+  int scale = 85 + (light < 1 ? light : 1) * 171;
+  uint64_t result = color & ~0xFFFFFFull;
+  for (int shift = 0; shift < 24; shift += 8)
+    result |= (((color >> shift) & 0xFF) * scale >> 8) << shift;
+  return result;
+}
+
+// Draws the cover with a glow around it and a faint reflection under it
+static void drawCover(GSTEXTURE *cover, int x1, int y1, int x2, int y2) {
+  float centerX = (x1 + x2) / 2.0f, centerY = (y1 + y2) / 2.0f;
+  float w = x2 - x1, h = y2 - y1;
+  // Hold back the lights behind the cover and the text under it
+  drawShade(centerX, centerY, w * 1.2f, h * 0.95f, 0x60);
+  drawShade(centerX, y2 + REFLECTION_HEIGHT + 3 * getFontLineHeight(), w, 5 * getFontLineHeight(), 0x68);
+  drawGlow(centerX, centerY, w * 0.85f, h * 0.75f, CoverGlowColor);
+  if (!cover) {
+    drawRect(x1, y1, x2, y2, 1, BGColor);
+    // Leave it empty while scrolling rather than flash "No cover art"
+    if (!coverPending)
+      drawTextWindow(x1, y1, x2, y2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
+    return;
+  }
+  // Temporaily disable alpha blending
+  // Some PNGs require inverted alpha channel value to display properly
+  // Since cover art has nothing to blend, we can bypass the issue altogether
+  gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
+  gsKit_prim_sprite_texture(gsGlobal, cover, x1, y1, 0.0f, 0.0f, x2, y2, cover->Width, cover->Height, 2, TextureColor);
+  gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+
+  // The reflection is added to the background at a fixed alpha for the same reason
+  const uint64_t near = GS_SETREG_RGBA(0x24, 0x24, 0x28, 0x80), far = GS_SETREG_RGBA(0x00, 0x00, 0x00, 0x80);
+  float v = cover->Height * (1 - REFLECTION_HEIGHT / h);
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 2, 2, 1, 0x80), 0);
+  gsKit_set_test(gsGlobal, GS_ATEST_OFF);
+  gsKit_prim_quad_goraud_texture_3d(gsGlobal, cover, x1, y2 + 2, 0, 0, cover->Height, x2, y2 + 2, 0, cover->Width, cover->Height, x1,
+                                    y2 + 2 + REFLECTION_HEIGHT, 0, 0, v, x2, y2 + 2 + REFLECTION_HEIGHT, 0, cover->Width, v, near, near, far, far);
+  gsKit_set_test(gsGlobal, GS_ATEST_ON);
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
 }
 
 // Draws title list
-void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover) {
-  static float barY = -1;
-  static int lastPage = -1, coverSlide;
+static void drawTitleList(TargetList *titles, Target *selected, int maxTitlesPerPage, GSTEXTURE *selectedTitleCover, const char *order) {
+  static int coverSlide;
+  int selectedTitleIdx = selected->idx;
   int curPage = selectedTitleIdx / maxTitlesPerPage;
   int lh = getFontLineHeight();
-  animFrame++;
-
-  drawLightSweep();
-  drawParticles(1);
 
   // Draw header and footer
   int titleY = headerHeight;
   int baseX = keepoutArea + 10;
-  int headerY = headerHeight - getFontLineHeight();
-  drawBands(headerHeight + 4, gsGlobal->Height - footerHeight + getFontLineHeight() / 2 + 2);
-  drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, TextBrightColor, ALIGN_HCENTER, "Title List");
-  snprintf(lineBuffer, 255, "Page %d/%d   %d/%d", curPage + 1, DIV_ROUND(titles->total, maxTitlesPerPage), selectedTitleIdx + 1, titles->total);
-  drawTextWindow(baseX, headerY, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+  int headerY = headerHeight - lh;
+  snprintf(lineBuffer, sizeof(lineBuffer), "%s%s%d / %d", order ? order : "", order ? "   " : "", selectedTitleIdx + 1, titles->total);
+  int countX = gsGlobal->Width - baseX - getLineWidth(lineBuffer);
+  drawText(countX, headerY, 0, 0, 0, HeaderTextColor, lineBuffer);
 
   // UDPFS status: a status light and the server the titles come from
   if (netServer[0]) {
-    int ledY = headerY + (getFontLineHeight() - 8) / 2;
+    int ledY = headerY + (lh - 8) / 2;
     int glow = pulse(120, 0x50);
-    // Amber while server cover reads are slow
-    int red = coverNetSlow() ? 0xD0 : 0x30;
-    drawRect(baseX - 3, ledY - 3, baseX + 11, ledY + 11, 0, GS_SETREG_RGBA(red, 0xD0, 0x60 - red / 4, 0x08 + glow / 4));
+    // Amber when disconnected or cover reads are slow
+    int red = (!serverConnected || coverNetSlow()) ? 0xD0 : 0x30;
+    drawGlow(baseX + 4, ledY + 4, 14, 14, GS_SETREG_RGBA(red, 0xD0, 0x60 - red / 4, 0x20 + glow / 2));
     drawRect(baseX, ledY, baseX + 8, ledY + 8, 0, GS_SETREG_RGBA(red, 0xA0 + glow, 0x60 - red / 4, 0x80));
-    drawTextWindow(baseX + 14, headerY, (gsGlobal->Width - getLineWidth("Title List")) / 2 - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
+    drawTextWindow(baseX + 14, headerY, countX - 12, 0, 0, HeaderTextColor, ALIGN_LEFT, netServer);
   }
 
-  drawTitleListFooter(baseX);
+  drawTitleListFooter(baseX, order != NULL, selected->type != TARGET_POPS);
 
   // Draw title list
   Target *curTitle = titles->first;
 
-  titleY += getFontLineHeight() / 2;
-
-  // Selection bar: slides to the selected title, fades out to the right,
-  // and its accent edge breathes
-  float targetY = titleY + (selectedTitleIdx - curPage * maxTitlesPerPage) * lh;
-  if ((barY < 0) || (curPage != lastPage))
-    barY = targetY;
-  else
-    barY += (targetY - barY) * 0.2f;
-  if ((barY - targetY < 0.5f) && (targetY - barY < 0.5f))
-    barY = targetY;
-  lastPage = curPage;
-  {
-    float x1 = baseX - 8, x2 = coverArtX1 - 16;
-    uint64_t left = GS_SETREG_RGBA(0x00, 0x60, 0x98, 0x70), right = GS_SETREG_RGBA(0x00, 0x60, 0x98, 0x08);
-    int edge = pulse(90, 0x40);
-    gsKit_prim_quad_gouraud(gsGlobal, x1, barY, x2, barY, x1, barY + lh, x2, barY + lh, 0, left, right, left, right);
-    drawRect(x1, barY, x1 + 3, barY + lh, 0, GS_SETREG_RGBA(0x00, 0x80 + edge, 0xB0 + edge, 0x80));
-  }
+  titleY += lh / 2;
 
   // Cover art eases in from the right once it has loaded
   if (coverFresh)
@@ -670,6 +721,16 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     coverSlide = coverSlide * 3 / 4;
   coverFresh = 0;
   int cx1 = coverArtX1 + coverSlide, cx2 = coverArtX2 + coverSlide;
+  // Leave room for the reflection and six lines under it
+  int cy2 = gsGlobal->Height - footerHeight + lh / 2 - REFLECTION_HEIGHT - 6 - 6 * lh;
+  if (cy2 > coverArtY2)
+    cy2 = coverArtY2;
+  // PS1 covers are square: keep their shape in the space of a PS2 cover
+  int coverHeight = COVER_ART_RES_H;
+  if (selectedTitleCover && selectedTitleCover->Height * COVER_ART_RES_W < selectedTitleCover->Width * COVER_ART_RES_H)
+    coverHeight = COVER_ART_RES_W * selectedTitleCover->Height / selectedTitleCover->Width;
+  int cy1 = cy2 - coverHeight;
+  drawCover(selectedTitleCover, cx1, cy1, cx2, cy2);
 
   while (curTitle != NULL) {
     // Do not display titles before the current page
@@ -684,101 +745,188 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     // Draw title ID for selected title
     if (selectedTitleIdx == curTitle->idx) {
       // Draw title ID and device type under the cover art
-      int infoY = drawTextWindow(coverArtX1, coverArtY2 + 8, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, curTitle->id);
+      int infoY = drawTextWindow(coverArtX1, cy2 + REFLECTION_HEIGHT + 6, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, shownID(curTitle));
       infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextAccentColor, ALIGN_HCENTER, modeToString(curTitle->device->mode));
-      if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
+      if (offline(curTitle))
+        infoY = drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, TextBrightColor, ALIGN_HCENTER, "Server can't\nbe reached");
+      else if ((curTitle->device->mode == MODE_UDPFS) && netPS2Address[0]) {
         snprintf(lineBuffer, 255, "PS2 %s", netPS2Address);
         infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
       }
-      if ((curTitle->device->mode == MODE_UDPFS) && netSpeed[0])
-        drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
+      if ((curTitle->device->mode == MODE_UDPFS) && serverConnected && netSpeed[0])
+        infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, coverNetSlow() ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, netSpeed);
+      if (hasPlayData(curTitle)) {
+        char time[PLAY_TIME_LEN], date[PLAY_DATE_LEN];
+        formatPlayTime(time, curTitle->playSeconds);
+        snprintf(lineBuffer, sizeof(lineBuffer), "Played %s", time);
+        infoY = drawTextWindow(coverArtX1 - 20, infoY, coverArtX2 + 20, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+        if (curTitle->lastPlayed) {
+          formatPlayDate(date, curTitle->lastPlayed);
+          snprintf(lineBuffer, sizeof(lineBuffer), "Last %s", date);
+          drawTextWindow(coverArtX1, infoY, coverArtX2, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+        }
+      }
     }
 
     // Draw title name
-    titleY = drawText(baseX, titleY, 0, coverArtX1 - 24, 0, ((selectedTitleIdx == curTitle->idx) ? TextBrightColor : TitleColor), curTitle->name);
+    int right = coverArtX1 - 24;
+    if (curTitle->otherCopy && isLocalDrive(curTitle->device)) {
+      const char *tag = "[on this PS2]";
+      drawTextWindow(baseX, titleY, right, 0, 0, TextAccentColor, ALIGN_RIGHT, tag);
+      right -= getLineWidth(tag) + 12;
+    }
+    // Titles fade towards the top and bottom of the list
+    int row = curTitle->idx - maxTitlesPerPage * curPage, rowsLeft = maxTitlesPerPage - 1 - row;
+    float light = ((row < rowsLeft ? row : rowsLeft) + 1) / 3.0f;
+    if (selectedTitleIdx != curTitle->idx)
+      titleY = drawText(baseX, titleY, 0, right, 0, dim(offline(curTitle) ? OfflineTextColor : FontMainColor, light), curTitle->name);
+    else if (offline(curTitle))
+      titleY = drawGlowText(baseX, titleY, right, OfflineSelectedColor, OfflineGlowColor, curTitle->name);
+    else
+      titleY = drawGlowText(baseX, titleY, right, ColorSelected, GlowColor, curTitle->name);
 
   next:
     curTitle = curTitle->next;
   }
-
-  // Draw cover art shadow and frame
-  drawRect(cx1 + 4, coverArtY1 + 6, cx2 + 8, coverArtY2 + 10, 1, ShadowColor);
-  drawRect(cx1 - 2, coverArtY1 - 2, cx2 + 2, coverArtY2 + 2, 1, AccentDimColor);
-
-  // Draw cover art if it exists
-  if (selectedTitleCover != NULL) {
-    // Temporaily disable alpha blending
-    // Some PNGs require inverted alpha channel value to display properly
-    // Since cover art has nothing to blend, we can bypass the issue altogether
-    gsGlobal->PrimAlphaEnable = GS_SETTING_OFF;
-    gsKit_prim_sprite_texture(gsGlobal, selectedTitleCover, cx1, coverArtY1, 0.0f, 0.0f, cx2, coverArtY2, selectedTitleCover->Width,
-                              selectedTitleCover->Height, 2, FontMainColor);
-    gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
-  } else {
-    gsKit_prim_sprite(gsGlobal, cx1, coverArtY1, cx2, coverArtY2, 1, BGColor);
-    // Leave the frame empty while scrolling rather than flash "No cover art"
-    if (!coverPending)
-      drawTextWindow(cx1, coverArtY1, cx2, coverArtY2, 1, FontMainColor, ALIGN_CENTER, "No cover art");
-  }
 }
 
-void drawTitleOptionsFooter(int baseX) {
-  drawIconWindow(baseX, gsGlobal->Height - footerHeight, 0, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_CIRCLE);
-  drawIconWindow(baseX + getIconWidth(ICON_CIRCLE), gsGlobal->Height - footerHeight, 0, gsGlobal->Height, 0, FontMainColor, ALIGN_CENTER, ICON_CROSS);
+static void drawTitleOptionsFooter(int baseX) {
+  drawIconWindow(baseX, gsGlobal->Height - footerHeight, 0, gsGlobal->Height, 0, TextureColor, ALIGN_CENTER, ICON_CIRCLE);
+  drawIconWindow(baseX + getIconWidth(ICON_CIRCLE), gsGlobal->Height - footerHeight, 0, gsGlobal->Height, 0, TextureColor, ALIGN_CENTER, ICON_CROSS);
   drawTextWindow(baseX + 5 + getIconWidth(ICON_CIRCLE) + getIconWidth(ICON_CROSS), gsGlobal->Height - 1 - footerHeight, 0, gsGlobal->Height, 0,
                  HeaderTextColor, ALIGN_VCENTER, "Toggle");
 
   drawIconWindow((gsGlobal->Width * 3 / 8) - getIconWidth(ICON_SQUARE), gsGlobal->Height - footerHeight, gsGlobal->Width, gsGlobal->Height, 0,
-                 FontMainColor, ALIGN_VCENTER, ICON_SQUARE);
+                 TextureColor, ALIGN_VCENTER, ICON_SQUARE);
   drawTextWindow((gsGlobal->Width * 3 / 8) + 5, gsGlobal->Height - footerHeight, gsGlobal->Width, gsGlobal->Height, 0, HeaderTextColor, ALIGN_VCENTER,
                  "Test");
 
   drawIconWindow((gsGlobal->Width * 5 / 8), gsGlobal->Height - footerHeight, gsGlobal->Width - getLineWidth("Save") - 5, gsGlobal->Height, 0,
-                 FontMainColor, ALIGN_VCENTER, ICON_START);
+                 TextureColor, ALIGN_VCENTER, ICON_START);
   drawTextWindow((gsGlobal->Width * 5 / 8) + 5 + getIconWidth(ICON_START), gsGlobal->Height - 1 - footerHeight, gsGlobal->Width, gsGlobal->Height, 0,
                  HeaderTextColor, ALIGN_VCENTER, "Save");
 
   drawIconWindow(gsGlobal->Width - baseX - 5 - getIconWidth(ICON_TRIANGLE) - getLineWidth("Cancel"), gsGlobal->Height - footerHeight,
-                 gsGlobal->Width - baseX, gsGlobal->Height, 0, FontMainColor, ALIGN_VCENTER | ALIGN_LEFT, ICON_TRIANGLE);
+                 gsGlobal->Width - baseX, gsGlobal->Height, 0, TextureColor, ALIGN_VCENTER | ALIGN_LEFT, ICON_TRIANGLE);
   drawTextWindow(0, gsGlobal->Height - 1 - footerHeight, gsGlobal->Width - baseX, gsGlobal->Height, 0, HeaderTextColor, ALIGN_VCENTER | ALIGN_RIGHT,
                  "Cancel");
 
   drawTextWindow(0, gsGlobal->Height - 1 - footerHeight - getFontLineHeight() / 2, gsGlobal->Width, gsGlobal->Height, 0, HeaderTextColor,
                  ALIGN_TOP | ALIGN_HCENTER, "Switch views");
   drawIconWindow(0, gsGlobal->Height - footerHeight - getFontLineHeight() / 2, (gsGlobal->Width - getLineWidth("Switch views")) / 2 - 5,
-                 gsGlobal->Height, 0, FontMainColor, ALIGN_TOP | ALIGN_RIGHT, ICON_L1);
+                 gsGlobal->Height, 0, TextureColor, ALIGN_TOP | ALIGN_RIGHT, ICON_L1);
   drawIconWindow((gsGlobal->Width + getLineWidth("Switch views")) / 2 + 5, gsGlobal->Height - footerHeight - getFontLineHeight() / 2, gsGlobal->Width,
-                 gsGlobal->Height, 0, FontMainColor, ALIGN_TOP | ALIGN_LEFT, ICON_R1);
+                 gsGlobal->Height, 0, TextureColor, ALIGN_TOP | ALIGN_LEFT, ICON_R1);
+}
+
+static void drawCopyScreen(Target *target, const char *message, const char *footer) {
+  int lh = getFontLineHeight();
+  drawScene(0);
+  snprintf(lineBuffer, sizeof(lineBuffer), "%s\n%s", target->name, shownID(target));
+  drawTextWindow(30, headerHeight - lh, gsGlobal->Width - 30, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+  drawTextWindow(30, gsGlobal->Height / 2 - 2 * lh, gsGlobal->Width - 30, 0, 0, TextBrightColor, ALIGN_HCENTER, message);
+  drawTextWindow(30, gsGlobal->Height - footerHeight, gsGlobal->Width - 30, gsGlobal->Height, 0, HeaderTextColor, ALIGN_CENTER, footer);
+}
+
+static void showCopyScreen(void) {
+  gsKit_queue_exec(gsGlobal);
+  gsKit_finish();
+  gsKit_sync_flip(gsGlobal);
+}
+
+int copyProgress(Target *target, const char *phase, uint64_t done, uint64_t total, const char *rate) {
+  stepScene();
+  drawCopyScreen(target, phase, "Triangle to stop");
+  if (total) {
+    int y = gsGlobal->Height / 2;
+    int width = gsGlobal->Width - 120;
+    drawRect(60, y, 60 + width, y + 10, 0, AccentDimColor);
+    int end = 60 + width * done / total;
+    drawRect(60, y, end, y + 10, 0, AccentColor);
+    drawGlow(end, y + 5, 40, 24, GlowColor);
+    snprintf(lineBuffer, sizeof(lineBuffer), "%u%%   %s", (unsigned)(done * 100 / total), rate);
+    drawTextWindow(30, y + getFontLineHeight(), gsGlobal->Width - 30, 0, 0, TextAccentColor, ALIGN_HCENTER, lineBuffer);
+  }
+  showCopyScreen();
+  return pollInput() & PAD_TRIANGLE;
+}
+
+int copyPrompt(Target *target, const char *message, int confirm) {
+  static const char *const footers[] = {"Cross or Triangle to go back", "Cross to delete     Triangle to cancel",
+                                        "Cross to save     Triangle to cancel", "Cross to install     Triangle for later"};
+  drawCopyScreen(target, message, footers[confirm]);
+  showCopyScreen();
+  return !(waitForInput(PAD_CROSS | PAD_TRIANGLE) & PAD_TRIANGLE);
+}
+
+CardAction cardPrompt(Target *target, const char *message) {
+  drawCopyScreen(target, message, "Cross: server     Square: this PS2     Triangle: later");
+  showCopyScreen();
+  int input = waitForInput(PAD_CROSS | PAD_SQUARE | PAD_TRIANGLE);
+  if (input & PAD_TRIANGLE)
+    return CARD_KEEP;
+  return (input & PAD_CROSS) ? CARD_DOWNLOAD : CARD_UPLOAD;
 }
 
 // Draws well-known Neutrino arguments
 // Returns -1 if error occurs
-int uiTitleOptionsLoop(Target *target) {
+int uiTitleOptionsLoop(TargetList *titles, Target *target) {
   int res = 0;
 
   // Load arguments from config files
   ArgumentList *titleArguments = loadLaunchArgumentLists(target);
   int input = 0;
   int activeArgumentIdx = 0;
+  int hasServerCopy = target->otherCopy && isLocalDrive(target->device);
+  struct DeviceMapEntry *drive = target->device->mode == MODE_UDPFS && !target->otherCopy ? firstLocalDrive() : NULL;
+  const char *action = hasServerCopy ? "Delete from this PS2" : drive ? "Copy to this PS2" : NULL;
+  int itemCount = uiArgumentsTotal + (action != NULL);
+  int split = 0;
+  while (split < uiArgumentsTotal && strcmp(uiArguments[split].arg, "gsm"))
+    split++;
 
   // Parse arguments
   for (int i = 0; i < (uiArgumentsTotal); i++)
     uiArguments[i].parse(&uiArguments[i], titleArguments);
 
+  char titleInfo[64] = "";
+  if (hasPlayData(target)) {
+    char time[PLAY_TIME_LEN], date[PLAY_DATE_LEN];
+    formatPlayTime(time, target->playSeconds);
+    if (target->lastPlayed) {
+      formatPlayDate(date, target->lastPlayed);
+      snprintf(titleInfo, sizeof(titleInfo), "%s   Played %s   Last %s", target->id, time, date);
+    } else {
+      snprintf(titleInfo, sizeof(titleInfo), "%s   Played %s", target->id, time);
+    }
+  }
+
   int baseX = keepoutArea + 10;
+  int lh = getFontLineHeight();
   int i = 0;
   while (1) {
-    drawBackground();
-    drawOptionsBands();
+    drawScene(0);
 
     // Draw header
-    snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
-    drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
+    if (titleInfo[0])
+      snprintf(lineBuffer, sizeof(lineBuffer), "%.*s\n%s", (int)(sizeof(lineBuffer) - strlen(titleInfo) - 2), target->name, titleInfo);
+    else
+      snprintf(lineBuffer, sizeof(lineBuffer), "%s\n%s", target->name, target->id);
+    int headerBottom = drawTextWindow(baseX, headerHeight - lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
 
-    int startY = headerHeight + 1.5 * getFontLineHeight();
-    for (i = 0; i < uiArgumentsTotal; i++) {
-      startY = getFontLineHeight() / 2 +
+    int startY = (titleInfo[0] ? headerBottom : headerHeight + lh) + lh / 2;
+    // Split before the video modes so the action fits above the footer on NTSC.
+    int secondPage = action && activeArgumentIdx >= split;
+    int first = secondPage ? split : 0;
+    int end = action && !secondPage ? split : uiArgumentsTotal;
+    for (i = first; i < end; i++) {
+      startY = lh / 2 +
                uiArguments[i].draw(&uiArguments[i], (i == activeArgumentIdx) ? 1 : 0, baseX, startY, 0, gsGlobal->Width - baseX, 0);
+    }
+
+    if (action) {
+      int selected = activeArgumentIdx == uiArgumentsTotal;
+      drawItem(baseX + getIconWidth(ICON_ENABLED), startY, 0, selected, secondPage ? action : "More options below");
     }
 
     // Draw footer
@@ -800,6 +948,8 @@ int uiTitleOptionsLoop(Target *target) {
       for (i = 0; i < uiArgumentsTotal; i++)
         uiArguments[i].parse(&uiArguments[i], titleArguments);
     } else if (input & PAD_SQUARE) {
+      if (!canLaunch(target))
+        continue;
       // Launch title without saving arguments
       uiLaunchTitle(target, titleArguments);
       res = -1; // If this was somehow reached, something went terribly wrong
@@ -810,13 +960,24 @@ int uiTitleOptionsLoop(Target *target) {
     } else if (input & PAD_TRIANGLE) {
       // Quit to title list
       goto exit;
+    } else if (activeArgumentIdx == uiArgumentsTotal) {
+      if (input & PAD_UP)
+        activeArgumentIdx--;
+      else if (input & PAD_DOWN)
+        activeArgumentIdx = 0;
+      else if (input & (PAD_CROSS | PAD_CIRCLE)) {
+        if (drive && !canLaunch(target))
+          continue;
+        if (drive ? copyGame(titles, target, drive) : deleteGame(titles, target))
+          goto exit;
+      }
     } else {
       switch (uiArguments[activeArgumentIdx].handleInput(&uiArguments[activeArgumentIdx], input)) {
       case ACTION_CHANGED:
         uiArguments[activeArgumentIdx].marshal(&uiArguments[activeArgumentIdx], titleArguments);
         break;
       case ACTION_NEXT_ARGUMENT:
-        if (activeArgumentIdx < uiArgumentsTotal - 1)
+        if (activeArgumentIdx + 1 < itemCount)
           activeArgumentIdx++;
         break;
       case ACTION_PREV_ARGUMENT:
@@ -846,8 +1007,7 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
 
   Argument *curArgument = titleArguments->first;
   while (1) {
-    drawBackground();
-    drawOptionsBands();
+    drawScene(0);
     int baseX = keepoutArea + 10;
 
     // Draw header
@@ -882,11 +1042,11 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
 
       // Draw argument
       if (!argument->isDisabled)
-        drawIconWindow(baseX, startY, 20, startY + getFontLineHeight(), 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
+        drawIconWindow(baseX, startY, 20, startY + getFontLineHeight(), 0, TextureColor, ALIGN_CENTER, ICON_ENABLED);
 
       snprintf(lineBuffer, 255, "%s%s%s %s", ((argument->isGlobal) ? "[G] " : ""), argument->arg, (!strlen(argument->value)) ? "" : ":",
                argument->value);
-      startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, 0, 0, ((selectedArgIdx == idx) ? ColorSelected : FontMainColor), lineBuffer);
+      startY = drawItem(baseX + getIconWidth(ICON_ENABLED), startY, 0, selectedArgIdx == idx, lineBuffer);
 
       idx++;
     next:
@@ -902,6 +1062,8 @@ int uiArgumentListLoop(Target *target, ArgumentList *titleArguments) {
     if (input & (PAD_L1 | PAD_R1)) {
       return 0;
     } else if (input & PAD_SQUARE) {
+      if (!canLaunch(target))
+        continue;
       // Launch title without saving arguments
       uiLaunchTitle(target, titleArguments);
       return -1; // If this was somehow reached, something went terribly wrong
@@ -985,8 +1147,7 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
   int lh = getFontLineHeight();
   const char *notice = NULL;
   while (1) {
-    drawBackground();
-    drawOptionsBands();
+    drawScene(0);
 
     snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
     drawTextWindow(baseX, headerHeight - lh, gsGlobal->Width - baseX, 0, 0, HeaderTextColor, ALIGN_HCENTER, lineBuffer);
@@ -1017,13 +1178,12 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
         }
         if (c->isMaster) {
           snprintf(lineBuffer, 255, "%s (always on)", c->name);
-          startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0, TitleColor, lineBuffer);
+          startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0, HeaderTextColor, lineBuffer);
           continue;
         }
         if (c->enabled)
-          drawIconWindow(baseX, startY, 20, startY + lh, 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
-        startY = drawText(baseX + getIconWidth(ICON_ENABLED), startY, 0, gsGlobal->Width - baseX, 0,
-                          (i == selected) ? ColorSelected : FontMainColor, c->name);
+          drawIconWindow(baseX, startY, 20, startY + lh, 0, TextureColor, ALIGN_CENTER, ICON_ENABLED);
+        startY = drawItem(baseX + getIconWidth(ICON_ENABLED), startY, gsGlobal->Width - baseX, i == selected, c->name);
       }
     }
 
@@ -1038,6 +1198,8 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
         storeCheatSelection(&cheats, titleArguments);
       break;
     } else if (input & PAD_SQUARE) {
+      if (!canLaunch(target))
+        continue;
       // Launch title without saving arguments
       if (loaded) {
         storeCheatSelection(&cheats, titleArguments);
@@ -1096,23 +1258,22 @@ int uiCheatListLoop(Target *target, ArgumentList *titleArguments) {
   return res;
 }
 
-// Draws the launch card for target. status, when set, replaces the title's path
-static void drawLaunchCard(Target *target, const char *status) {
-  drawBackground();
+// Draws the launch card for target. status, when set, replaces the title's path.
+// gameID is shown as a barcode for devices like the RetroGEM, or is NULL
+static void drawLaunchCard(Target *target, const char *status, const char *gameID) {
+  drawScene(0);
 
-  // Draw a card with the title and its path
   int lh = getFontLineHeight();
-  int cardX1 = keepoutArea + 30, cardX2 = gsGlobal->Width - keepoutArea - 30;
-  int cardY1 = gsGlobal->Height / 2 - 3 * lh, cardY2 = gsGlobal->Height / 2 + 3 * lh;
-  drawRect(cardX1 + 6, cardY1 + 8, cardX2 + 6, cardY2 + 8, 0, ShadowColor);
-  drawRect(cardX1, cardY1, cardX2, cardY2, 0, PanelColor);
-  drawRect(cardX1, cardY1, cardX2, cardY1 + 3, 0, AccentColor);
-  drawTextWindow(cardX1, cardY1 + lh / 2, cardX2, 0, 0, TextAccentColor, ALIGN_HCENTER, "Launching");
-  snprintf(lineBuffer, 255, "%s\n%s", target->name, target->id);
-  drawTextWindow(cardX1 + 10, cardY1 + 2 * lh, cardX2 - 10, 0, 0, TextBrightColor, ALIGN_HCENTER, lineBuffer);
-  drawTextWindow(cardX1 + 10, cardY2 - 3 * lh / 2, cardX2 - 10, 0, 0, status ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER,
-                 status ? status : target->fullPath);
-  drawGameID(target->id);
+  int x1 = keepoutArea + 30, x2 = gsGlobal->Width - x1;
+  int y = gsGlobal->Height / 2 - 3 * lh;
+  drawTextWindow(x1, y + lh / 2, x2, 0, 0, TextAccentColor, ALIGN_HCENTER, "Launching");
+  int width = getLineWidth(target->name);
+  int nameX = width < x2 - x1 ? (gsGlobal->Width - width) / 2 : x1;
+  drawGlowText(nameX, y + 2 * lh, x2, ColorSelected, GlowColor, target->name);
+  drawTextWindow(x1, y + 3 * lh, x2, 0, 0, TextBrightColor, ALIGN_HCENTER, shownID(target));
+  drawTextWindow(x1, y + 9 * lh / 2, x2, 0, 0, status ? TextAccentColor : HeaderTextColor, ALIGN_HCENTER, status ? status : target->fullPath);
+  if (gameID)
+    drawGameID(gameID);
 
   gsKit_queue_exec(gsGlobal);
   gsKit_finish();
@@ -1126,7 +1287,8 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
     arguments = loadLaunchArgumentLists(target);
   }
 
-  drawLaunchCard(target, NULL);
+  syncCards(NULL, target);
+  drawLaunchCard(target, NULL, target->id);
 
   // Cleanup the UI and launch title
   closePad();
@@ -1134,203 +1296,68 @@ void uiLaunchTitle(Target *target, ArgumentList *arguments) {
   launchTitle(target, arguments);
 }
 
-//
-// GameID code based on https://github.com/CosmicScale/Retro-GEM-PS2-Disc-Launcher
-//
+// Gets the memory card ready, loads POPStarter and launches the PS1 title in POPS.
+// Returns to the title list with the UI still open if one of them failed
+static void uiLaunchPOPSTitle(Target *target) {
+  ProgramLaunch launch;
+  char discID[DISC_ID_SIZE], address[UDPFS_LEASE_SPEC_LEN];
+  drawLaunchCard(target, "Checking the memory card", NULL);
+  if (udpfsGetAddressSpec(address) < 0)
+    address[0] = '\0';
+  if (preparePOPSCard(target, address, udpfsServerAddress(), LAUNCHER_OPTIONS.udpfsKey))
+    return;
 
-static uint8_t calculateCRC(const uint8_t *data, int len) {
-  uint8_t crc = 0x00;
-  for (int i = 0; i < len; i++) {
-    crc += data[i];
+  // The barcode stays on the screen while POPStarter is read
+  int hasID = !getPOPSDiscID(target->fullPath, discID);
+  drawLaunchCard(target, "Loading POPStarter", hasID ? discID : NULL);
+  const char *error = loadPOPS(&launch, target, PROGRAM_BUFFER);
+  if (error) {
+    copyPrompt(target, error, 0);
+    return;
   }
-  return 0x100 - crc;
-}
 
-void drawGameID(const char *gameID) {
-  uint8_t data[64] = {0};
-  int gidlen = strnlen(gameID, 11); // Ensure the length does not exceed 11 characters
-
-  int dpos = 0;
-  data[dpos++] = 0xA5; // detect word
-  data[dpos++] = 0x00; // address offset
-  dpos++;
-  data[dpos++] = gidlen;
-
-  memcpy(&data[dpos], gameID, gidlen);
-  dpos += gidlen;
-
-  data[dpos++] = 0x00;
-  data[dpos++] = 0xD5; // end word
-  data[dpos++] = 0x00; // padding
-
-  int data_len = dpos;
-  data[2] = calculateCRC(&data[3], data_len - 3);
-
-  int xstart = (gsGlobal->Width / 2) - (data_len * 8);
-  int ystart = gsGlobal->Height - (((gsGlobal->Height / 8) * 2) + 20);
-  int height = 2;
-
-  for (int i = 0; i < data_len; i++) {
-    for (int j = 7; j >= 0; j--) {
-      int x = xstart + (i * 16 + ((7 - j) * 2));
-      int x1 = x + 1;
-      gsKit_prim_sprite(gsGlobal, x, ystart, x1, ystart + height, 0, GS_SETREG_RGBA(0xFF, 0x00, 0xFF, 0x80));
-
-      uint32_t color = (data[i] >> j) & 1 ? GS_SETREG_RGBA(0x00, 0xFF, 0xFF, 0x80) : GS_SETREG_RGBA(0xFF, 0xFF, 0x00, 0x80);
-      gsKit_prim_sprite(gsGlobal, x1, ystart, x1 + 1, ystart + height, 0, color);
-    }
-  }
+  closePad();
+  closeUI();
+  launchPOPS(target, &launch);
 }
 
 //
 // Splash screen functions
 //
 
-struct {
-  int32_t doneSema;          // Used to signal UI splash thread to exit
-  int32_t newStringSema;     // Used to signal UI splash thread that a new string is ready
-  int32_t drawnSema;         // Used to signal that UI splash thread has finished drawing or closed
-  UILogLevelType level;      // Log level
-  char neutrinoVersion[100]; // Neutrino version string
-  char buf[255];             // String buffer. String must be null-terminated
-} logBuffer = {};
-#define THREAD_STACK_SIZE 0x1000
-static uint8_t threadStack[THREAD_STACK_SIZE] __attribute__((aligned(16)));
+// Only touched by the main thread
+static StartupScreen splash = {.left = GIT_VERSION};
 
-// Initializes and starts UI splash thread
 int startSplashScreen() {
-  DPRINTF("Starting UI splash thread\n");
-  // Initialize splash semaphores
-  ee_sema_t semaphore;
-  semaphore.init_count = 0;
-  semaphore.max_count = 1;
-  semaphore.option = 0;
-  logBuffer.drawnSema = CreateSema(&semaphore);
-  logBuffer.newStringSema = CreateSema(&semaphore);
-  logBuffer.doneSema = CreateSema(&semaphore);
-
-  // Initialize thread
-  ee_thread_t thread;
-  thread.func = uiSplashThread;
-  thread.stack = threadStack;
-  thread.stack_size = THREAD_STACK_SIZE;
-  thread.gp_reg = &_gp;
-  thread.initial_priority = 0x2;
-  thread.attr = thread.option = 0;
-
-  // Start thread
-  int32_t threadID;
-  if ((threadID = CreateThread(&thread)) >= 0) {
-    if (StartThread(threadID, NULL) < 0) {
-      DeleteThread(threadID);
-      threadID = -1;
-    }
-  }
-
-  return threadID;
+  showStartup(&splash);
+  return startStartup("NHDDL");
 }
 
-// Draws loading splash screen in a separate thread
-void uiSplashThread() {
-  // Draw logo and version
-  gsKit_mode_switch(gsGlobal, GS_PERSISTENT);
-  gsKit_TexManager_nextFrame(gsGlobal);
-  drawBackground();
-  drawParticles(0);
-  drawLogo((gsGlobal->Width - getLogoWidth()) / 2, gsGlobal->Height / 4, 2);
-  drawTextWindow(0, (gsGlobal->Height / 4 + getLogoHeight() + 10), gsGlobal->Width, 0, 0, GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80), ALIGN_HCENTER,
-                 GIT_VERSION);
-  // Accent line under the version lines, and a band behind the log
-  int splashLineY = gsGlobal->Height / 4 + getLogoHeight() + 2 * getFontLineHeight() + 18;
-  drawRect(gsGlobal->Width / 2 - 90, splashLineY, gsGlobal->Width / 2 + 90, splashLineY + 2, 0, AccentDimColor);
-  drawRect(0, gsGlobal->Height - footerHeight - getFontLineHeight() * 3 - 8, gsGlobal->Width, gsGlobal->Height - footerHeight + 8, 0, PanelColor);
-  gsKit_mode_switch(gsGlobal, GS_ONESHOT);
+void stopUISplashThread() { stopStartup(); }
 
-  drawGameID("NHDDL");
-
-  uint64_t color = HeaderTextColor;
-  int logStartY = gsGlobal->Height - footerHeight - getFontLineHeight() * 3;
-  // Loop until something sends a signal
-  while (PollSema(logBuffer.doneSema) != logBuffer.doneSema) {
-    gsKit_queue_exec(gsGlobal);
-    gsKit_finish();
-    gsKit_sync_flip(gsGlobal);
-    // Wait until a new string is written to buffer
-    WaitSema(logBuffer.newStringSema);
-    gsKit_TexManager_nextFrame(gsGlobal);
-    switch (logBuffer.level) {
-    case LEVEL_INFO_NODELAY:
-    case LEVEL_INFO:
-      color = HeaderTextColor;
-      break;
-    case LEVEL_WARN:
-      color = WarnTextColor;
-      break;
-    case LEVEL_ERROR:
-      color = ErrorTextColor;
-      break;
-    }
-    drawTextWindow(0, logStartY, gsGlobal->Width, gsGlobal->Height - footerHeight, 0, color, ALIGN_CENTER, logBuffer.buf);
-    if (logBuffer.neutrinoVersion[0] != '\0')
-      drawTextWindow(0, (gsGlobal->Height / 4 + getLogoHeight() + getFontLineHeight() + 10), gsGlobal->Width, 0, 0,
-                     GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80), ALIGN_HCENTER, logBuffer.neutrinoVersion);
-    SignalSema(logBuffer.drawnSema);
-  }
-  gsKit_queue_reset(gsGlobal->Per_Queue);
-  DeleteSema(logBuffer.doneSema);
-  DeleteSema(logBuffer.newStringSema);
-  SignalSema(logBuffer.drawnSema);
-  ExitDeleteThread();
-}
-
-// Stops UI splash thread
-void stopUISplashThread() {
-  SignalSema(logBuffer.doneSema);
-  SignalSema(logBuffer.newStringSema);
-  WaitSema(logBuffer.drawnSema);
-  DeleteSema(logBuffer.drawnSema);
-}
-
-// Logs to splash screen and debug console in a thread-safe way
+// Logs to splash screen and debug console
 void uiSplashLogString(UILogLevelType level, const char *str, ...) {
   va_list args;
   va_start(args, str);
-
-  logBuffer.level = level;
-  vsnprintf(logBuffer.buf, 255, str, args);
+  vsnprintf(splash.detail, sizeof(splash.detail), str, args);
   va_end(args);
-  DPRINTF("%s", logBuffer.buf);
+  DPRINTF("%s", splash.detail);
 
-  if (!gsGlobal)
-    return;
+  int problem = level == LEVEL_WARN || level == LEVEL_ERROR;
+  strlcpy(splash.status, problem ? "" : "Loading your games", sizeof(splash.status));
+  splash.statusColor = TextBrightColor;
+  splash.detailColor = level == LEVEL_WARN ? WarnTextColor : level == LEVEL_ERROR ? ErrorTextColor : HeaderTextColor;
+  showStartup(&splash);
 
-  SignalSema(logBuffer.newStringSema);
-  WaitSema(logBuffer.drawnSema);
-
-  switch (level) {
-  case LEVEL_INFO_NODELAY:
-    return;
-  case LEVEL_INFO:
-    sleep(1);
-    return;
-  case LEVEL_WARN:
-  case LEVEL_ERROR:
-    sleep(2);
-    return;
-  }
+  if (level != LEVEL_INFO_NODELAY)
+    sleep(problem ? 2 : 1);
 }
 
 // Sets Neutrino version on the splash screen
 void uiSplashSetNeutrinoVersion(const char *str) {
-  if (!gsGlobal)
-    return;
-
   if (str[0] == '\0')
     return;
 
-  strcpy(logBuffer.neutrinoVersion, "Neutrino");
-  strncat(logBuffer.neutrinoVersion, str, 100 - 10);
-
-  SignalSema(logBuffer.newStringSema);
-  WaitSema(logBuffer.drawnSema);
+  snprintf(splash.right, sizeof(splash.right), "Neutrino%s", str);
+  showStartup(&splash);
 }

@@ -1,8 +1,8 @@
 package udprdma2
 
 // rxSeq tracks which sequence numbers of the peer's DATA stream have been
-// received. cum is the highest seq received in order; got[s] is set for
-// seqs received above cum (cleared again as cum passes them).
+// received. cum is the highest seq received in order. got[s] is set for seqs
+// received above cum, and cleared again as cum passes them.
 type rxSeq struct {
 	cum uint16
 	got [seqMask + 1]bool
@@ -56,21 +56,22 @@ func (r *rxSeq) sack() (lo, hi uint32) {
 	return lo, hi
 }
 
-// rxMsg assembles one message of the peer's DATA stream, either into a
-// buffer posted with PostRecv or into a growing buffer for Incoming().
-// Packets land at their offset as they arrive, in any order; completion is
-// FIRST seen, FIN seen, and every byte up to FIN's end received.
+// rxMsg assembles one message of the peer's DATA stream, either into a buffer
+// posted with PostRecv or into a growing buffer for Incoming(). Packets land
+// at their offset as they arrive, in any order. The message is complete when
+// FIRST and FIN have been seen and every byte up to FIN's end has been
+// received.
 type rxMsg struct {
 	id     uint32
 	posted bool
 	ch     chan RecvResult // posted only
 
-	buf  []byte // posted: caller's data buffer; incoming: assembled data
-	hdr  []byte // posted: caller's header buffer; incoming: copy of AppHdr
+	buf  []byte // posted: caller's data buffer, incoming: assembled data
+	hdr  []byte // posted: caller's header buffer, incoming: copy of AppHdr
 	hdrN int
 
 	first bool
-	end   int // data length from the FIN packet; -1 until FIN seen
+	end   int // data length from the FIN packet, -1 until FIN seen
 	got   int // data bytes received (each seq is counted once)
 	err   error
 }

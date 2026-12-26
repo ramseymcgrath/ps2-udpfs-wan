@@ -53,8 +53,8 @@ int ministack_args_set_ip(const char *args, int arg_len, const char *addr, char 
     for (i = 3; i < n - 1; i++)
         if (out[i] == ',')
             out[i] = 0;
-    /* every piece is a well-formed address: ministack would quietly turn a
-     * bad one into something else (DHCP, or a guessed mask) */
+    /* Every piece must be a well-formed address. ministack would quietly turn
+     * a bad one into something else (DHCP, or a guessed mask). */
     for (i = 0; i < n; i += strlen(&out[i]) + 1) {
         const char *a = &out[i];
         if (i == 0)
@@ -112,10 +112,10 @@ int ministack_args_dhcp(const char *args, int arg_len)
 {
     int i, dhcp = 0;
 
-    /* As ministack's _start: the last ip= wins; "dhcp" and anything it
-     * cannot parse mean DHCP. is_addr is the stricter of the two parsers,
-     * so a doubtful address counts as DHCP (the full build is the safe
-     * choice). 0.0.0.0 is what ministack's parser reports as invalid. */
+    /* As in ministack's _start, the last ip= wins, and "dhcp" and anything it
+     * can't parse mean DHCP. is_addr is stricter than ministack's parser, so a
+     * doubtful address counts as DHCP (the full build is the safe choice).
+     * ministack's parser returns 0.0.0.0 for an invalid address. */
     for (i = 0; i < arg_len; i += strlen(&args[i]) + 1) {
         const char *a = &args[i];
         if (!strncmp(a, "ip=", 3))
@@ -165,8 +165,8 @@ int udpfs_server_is_name(const char *value)
 {
     int i, n = host_len(value);
 
-    /* udpfs looks a server= up only when it is not an address and has a
-     * letter (na_parse_host); an address has none */
+    /* udpfs only looks a server= up when it is not an address and has a
+     * letter (na_parse_host). An address has none. */
     for (i = 0; i < n; i++) {
         char c = value[i];
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))

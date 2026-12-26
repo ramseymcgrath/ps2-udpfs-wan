@@ -18,7 +18,7 @@
  * (576-byte IP datagram minus IP and UDP headers). We send no option 57,
  * so a server must not send more. */
 #define DHCP_MAX_MSG 548
-/* Built messages are padded to the BOOTP minimum; some servers drop less. */
+/* Built messages are padded to the BOOTP minimum. Some servers drop shorter ones. */
 #define DHCP_MIN_MSG 300
 
 #define DHCP_FIXED_LEN 236 /* op .. file */
@@ -54,7 +54,7 @@ typedef struct
  * @param server_id option 54 (selected server), 0 = omit
  * @return message length (>= DHCP_MIN_MSG), or -1 if cap is too small
  *
- * REQUEST forms (RFC 2131 4.3.2): SELECTING = req_ip + server_id;
+ * REQUEST forms (RFC 2131 4.3.2): SELECTING = req_ip + server_id,
  * INIT-REBOOT = req_ip only.
  */
 int dhcp_build(uint8_t *buf, size_t cap, uint8_t type, uint32_t xid, uint16_t secs,

@@ -288,14 +288,13 @@ static int anyEnabled(CheatList *list) {
 static int isHook(uint32_t addr) { return (addr & 0xfe000000) == 0x90000000; }
 
 // Neutrino's engine reads the code list up to the first 0x00000000 0x00000000
-// pair (ee_core cheat_api.c SetupCheats), so that pair can't be written as
-// is. It turns up as the second line of a type 4 serial write that writes
-// zeros, e.g. "40365860 00160001 / 00000000 00000000": those become one
-// type 2 32-bit write per address. Any other all-zero pair is dropped.
-// Returns how many address/value pairs code j of c turns into (written to
-// out when it isn't NULL, which needs room for CHEAT_MAX_CODES pairs: more
-// can't fit in the engine anyway), and sets
-// *used to the number of input pairs it took.
+// pair (ee_core cheat_api.c SetupCheats), so that pair can't be written as is.
+// It is the second line of a type 4 serial write that writes zeros, e.g.
+// "40365860 00160001 / 00000000 00000000". Those become one type 2 32-bit
+// write per address. Any other all-zero pair is dropped.
+// Returns how many address/value pairs code j of c turns into and sets *used
+// to the number of input pairs it took. The pairs go to out unless it is NULL.
+// It needs room for CHEAT_MAX_CODES pairs (more can't fit in the engine).
 static int expandCode(CheatList *list, Cheat *c, int j, uint32_t *out, int *used) {
   uint32_t addr = list->codes[(c->firstCode + j) * 2];
   uint32_t val = list->codes[(c->firstCode + j) * 2 + 1];
@@ -338,18 +337,24 @@ void countCheatCodes(CheatList *list, int *codes, int *hooks) {
   }
 }
 
+// fclose alone doesn't report a write that failed earlier
+static int closeConfig(FILE *f) {
+  int failed = ferror(f);
+  return fclose(f) || failed;
+}
+
 int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
   int hasCheats = list && anyEnabled(list);
   if (!hasCheats && !(settings && settings[0]))
     return 0;
   FILE *f = fopen(path, "wb");
   if (!f)
-    return -EIO;
+    return -ENOENT;
   fputs("# Written by NHDDL at launch: this title's settings and cheats\n", f);
   if (settings)
     fputs(settings, f);
   if (!hasCheats)
-    return fclose(f) ? -EIO : 1;
+    return closeConfig(f) ? -EIO : 1;
   // Neutrino reads the list from the eecore table (loader config.c,
   // load_config_eecore), like compat.toml's eecore.cheats
   fputs("[eecore]\ncheats = [\n", f);
@@ -380,15 +385,15 @@ int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
     }
   }
   fputs("]\n", f);
-  if (fclose(f))
+  if (closeConfig(f))
     return -EIO;
   return written + 1;
 }
 
-// Arguments that hold long paths. They are passed in the config file, as
-// Neutrino's default_<name> settings, instead of on the command line: the
-// PS2 kernel passes at most 256 bytes of arguments to a program, and a
-// launch with more than that hangs on a black screen before Neutrino starts
+// Arguments that hold long paths. They go in the config file as Neutrino's
+// default_<name> settings instead of on the command line. The PS2 kernel
+// passes at most 256 bytes of arguments to a program, and a launch with more
+// hangs on a black screen before Neutrino starts
 static const char *const movedArguments[] = {"dvd", "mc0", "mc1"};
 #define MOVED_ARGUMENT_COUNT (int)(sizeof(movedArguments) / sizeof(movedArguments[0]))
 
@@ -431,6 +436,7 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
   Argument *cfg = getArgument(arguments, "cfg");
   if (cfg && !cfg->isDisabled) {
     DPRINTF("WARN: cfg is already set, cheats are not applied\n");
+    snprintf(cheatStatus, sizeof(cheatStatus), "cheats: not applied, this title has its own cfg");
     return;
   }
 
@@ -483,7 +489,7 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
   char *slash = strrchr(path, '/');
   if (!slash)
     slash = strrchr(path, ':');
-  int res = 0;
+  int res = -ENOENT;
   if (slash) {
     slash[1] = '\0';
     size_t dirLen = strlen(path);
@@ -495,10 +501,17 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
       if (written > 0) {
         DPRINTF("Wrote the launch config to %s\n", path);
         res = written;
-      } else
+      } else {
         DPRINTF("WARN: failed to write %s: %d\n", path, written);
+        if (res <= 0)
+          res = written;
+        if (res == -EIO)
+          break; // Neutrino would read this incomplete file, not the next one
+      }
     }
   }
+  if (res < 0 && hasList && anyEnabled(&list))
+    snprintf(cheatStatus, sizeof(cheatStatus), "cheats: not applied, the launch config could not be written");
   if (hasList)
     freeCheats(&list);
   if (res <= 0)

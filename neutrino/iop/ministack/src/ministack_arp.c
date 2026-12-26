@@ -8,7 +8,7 @@
 
 typedef struct {
     uint8_t  mac[6];
-    uint32_t ip;
+    volatile uint32_t ip; /* 0 = free. The smap RX thread changes entries at any time */
 } arp_entry_t;
 #define MS_ARP_ENTRIES 8
 static arp_entry_t arp_table[MS_ARP_ENTRIES];
@@ -26,15 +26,20 @@ static arp_entry_t *arp_find(uint32_t ip)
 
 int arp_add_entry(uint32_t ip, const uint8_t mac[6])
 {
-    // Update the existing entry, or take a free one (ip 0)
+    // Update the existing entry, or take a free one (ip 0). When the table is
+    // full, the entries are replaced in turn
+    static int next;
     arp_entry_t *e = arp_find(ip);
 
     if (e == NULL)
         e = arp_find(0);
-    if (e == NULL)
-        return -1;
-    e->ip = ip;
+    if (e == NULL) {
+        e = &arp_table[next];
+        next = (next + 1) % MS_ARP_ENTRIES;
+        e->ip = 0;
+    }
     memcpy(e->mac, mac, 6);
+    e->ip = ip;
     return 0;
 }
 
@@ -45,7 +50,7 @@ int arp_lookup(uint32_t ip, uint8_t mac[6])
     if (e == NULL)
         return -1;
     memcpy(mac, e->mac, 6);
-    return 0;
+    return e->ip == ip ? 0 : -1; // replaced while it was copied
 }
 
 /*
@@ -104,13 +109,15 @@ int handle_rx_arp(const uint8_t *hdr)
 {
     const arp_packet_t *req = (const arp_packet_t *)hdr;
     uint32_t sender_ip = ntohl(req->arp.sender_ip);
+    int for_us = ms_ip_get_ip() != 0 && ntohl(req->arp.target_ip) == ms_ip_get_ip();
 
-    // Learn sender's MAC/IP from any ARP packet
-    if (sender_ip != 0)
+    // Learn the sender of packets for us. Other hosts would fill the table, so
+    // their packets only update an entry that is already there
+    if (sender_ip != 0 && (for_us || arp_find(sender_ip) != NULL))
         arp_add_entry(sender_ip, req->arp.sender_mac);
 
     // A request for our address: answer from it (the request's target)
-    if (ntohs(req->arp.oper) == 1 && ms_ip_get_ip() != 0 && ntohl(req->arp.target_ip) == ms_ip_get_ip())
+    if (ntohs(req->arp.oper) == 1 && for_us)
         arp_send(2, req->arp.sender_mac, sender_ip); // reply
 
     return -1;

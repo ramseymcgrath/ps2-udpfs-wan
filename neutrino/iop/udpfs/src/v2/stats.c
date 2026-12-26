@@ -36,7 +36,7 @@ static void put_u(wr_t *w, uint32_t v)
         put_c(w, t[--i]);
 }
 
-/* " k=v"; returns the end of k (its NUL). */
+/* " k=v". Returns the end of k (its NUL). */
 static const char *put_kv(wr_t *w, const char *k, uint32_t v)
 {
     put_c(w, ' ');
@@ -60,7 +60,7 @@ static int finish(wr_t *w, char *buf, uint32_t len)
     return (int)w->n;
 }
 
-/* The NSTAT keys in nstat_t field order, each NUL-terminated; an empty
+/* The NSTAT keys in nstat_t field order, each NUL-terminated. An empty
  * key ends the list. */
 static const char nstat_keys[] = "up\0rd\0rdkb\0hit\0miss\0pf\0retx\0sack\0to\0reconn\0srtt\0"
                                  "stallmax\0ring\0ringsz\0mem\0pl\0sum\0sumbad\0raoff\0rxovr\0"

@@ -34,7 +34,7 @@ int smap_register_rx_callback(int (*cb)(uint16_t len, const uint8_t *hdr, uint16
  */
 void smap_fifo_read(uint16_t offset, void *dst, uint32_t bytes);
 
-/** RX health counters (diagnostics; read-only for other modules). */
+/** RX health counters (diagnostics, read-only for other modules). */
 struct smap_rx_stats {
     uint32_t frames;     /* good frames handed to the RX callback */
     uint32_t bd_err;     /* frames dropped for a BD error bit */
