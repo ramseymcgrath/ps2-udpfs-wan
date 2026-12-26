@@ -95,7 +95,8 @@ func TestParseShort(t *testing.T) {
 	}
 	for _, p := range pkts {
 		for n := 0; n < len(p); n++ {
-			// must not panic; hello pad is not validated so only require no panic there
+			// must not panic. HELLO padding is not validated, so past the
+			// HELLO header that is all this checks
 			_, _, _, err := Parse(p[:n])
 			if n < 22 && err == nil {
 				t.Fatalf("len %d of type %d parsed without error", n, p[0]&0xF)

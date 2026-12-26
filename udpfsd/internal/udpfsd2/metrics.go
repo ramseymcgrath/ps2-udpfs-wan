@@ -15,7 +15,8 @@ func (s *Server) NSTATAddr() net.Addr {
 }
 
 // sessionForIP maps a source IP (port ignored) to the hex session id of a
-// live session from that IP; the most recently active one if several.
+// live session from that IP, the most recently active one if there are
+// several.
 func (s *Server) sessionForIP(ip net.IP) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -42,7 +43,7 @@ func (p *peer) tags() []string { return *p.tagCache.Load() }
 
 // emitMetrics runs per session: gauges and count deltas every MetricsEvery,
 // and one udpfsd.stall per episode of more than StallAfter without progress
-// while requests are outstanding. Sink calls are fire-and-forget UDP writes.
+// while requests are outstanding. Sink calls don't block.
 func (p *peer) emitMetrics() {
 	defer p.wg.Done()
 	sink := p.srv.cfg.Metrics
@@ -92,9 +93,9 @@ func (p *peer) emitMetrics() {
 		}
 		prev.retx, prev.sent = st.Retransmits, st.DataSent
 
-		// Progress is ACKs from the client or requests executed. Sending
-		// or retransmitting is not progress: a blackholed client is
-		// retransmitted to forever.
+		// Progress is ACKs from the client or requests executed. Sending or
+		// retransmitting is not: the server keeps retransmitting to a
+		// blackholed client until DeadPeer.
 		m := st.AcksRecv + p.completed.Load()
 		if m != marker || outstanding == 0 {
 			marker, lastProgress, stalled = m, time.Now(), false

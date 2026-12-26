@@ -5,7 +5,7 @@
  * UDPFS Core - File System Protocol over UDPRDMA
  *
  * Core protocol implementation for UDPFS.
- * Provides low-level file and block I/O operations using server_handle directly.
+ * Provides low-level file and block I/O operations.
  * All operations use UDPRDMA for reliable transport.
  */
 
@@ -44,12 +44,19 @@ void udpfs_core_get_rtt(uint32_t *srtt_ms, uint32_t *retx);
 
 /* Open file or directory
  * is_dir: 1 to open as directory, 0 for file
- * Returns server handle via handle_out on success, negative errno on error
+ * Returns a handle for the calls below via handle_out on success, negative
+ * errno on error. When the server loses the session, a file that is open
+ * read-only is opened again on its next use if its size is still the same.
+ * Other handles then fail with -EBADF. With FEATURE_UDPFS_POPS, a file that
+ * is open for writing is opened again too.
  */
 int udpfs_core_open(const char *path, int flags, int mode, int is_dir, int32_t *handle_out);
 
 /* Close file/directory */
 int udpfs_core_close(int32_t handle);
+
+/* The server's handle, as BD/FHI use it, or a negative errno */
+int32_t udpfs_core_server_handle(int32_t handle);
 
 /* Read from file
  * Returns bytes read on success, 0 for EOF, negative errno on error
@@ -99,8 +106,8 @@ int udpfs_core_bwrite(int32_t handle, uint64_t sector, const void *buffer, uint3
  */
 int udpfs_core_get_sector_count(int32_t handle);
 
-/* BD/FHI: the transport socket and the handle check bread/bwrite use
- * (Task 11: the fhi read path drives the socket directly). */
+/* BD/FHI: the transport socket (the fhi read path drives it directly) and the
+ * handle check bread/bwrite use. */
 struct udprdma_socket *udpfs_core_socket(void);
 int udpfs_core_handle_ok(int32_t handle);
 

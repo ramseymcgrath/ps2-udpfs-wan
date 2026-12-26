@@ -47,6 +47,7 @@ IRX_DEFINE(smap);
 IRX_DEFINE(ministack);
 IRX_DEFINE(udpfs_ioman);
 IRX_DEFINE(ps2hdd_bdm);
+IRX_DEFINE(ps2hdd);
 IRX_DEFINE(ps2fs);
 
 // Function used to initialize module arguments.
@@ -111,6 +112,8 @@ static ModuleListEntry moduleList[] = {
     INT_MODULE(IEEE1394_bd_mini, MODE_ILINK, NULL),
     // PS2HDD driver
     INT_MODULE(ps2hdd_bdm, MODE_HDL, &initPS2HDDArguments),
+    // The same on top of ata_bd, for initPartitions. bdm hides the partitions of a drive that also has an exFAT one
+    INT_MODULE(ps2hdd, MODE_NONE, &initPS2HDDArguments),
     // PFS driver
     INT_MODULE(ps2fs, MODE_HDL, &initPS2FSArguments),
 };
@@ -124,6 +127,7 @@ uint8_t isWarmReboot = 0;
 
 // Initializes IOP modules
 int initModules(ModeType modeType) {
+  int allModes = modeType == MODE_ALL;
   switch (modeType) {
   case MODE_NONE:
     // For MODE_NONE, only init RPC and fileXio
@@ -162,8 +166,9 @@ int initModules(ModeType modeType) {
 
     while (!SifIopReset("", 0)) {
     };
-    while (!SifIopSync()) {
-    };
+    // Sleep between checks so the splash screen keeps moving
+    while (!SifIopSync())
+      usleep(1000);
 
     // Initialize the RPC manager
     sceSifInitRpc(0);
@@ -192,7 +197,9 @@ int initModules(ModeType modeType) {
 
     if ((moduleList[i].irx != NULL) && (moduleList[i].size != NULL)) {
       if ((ret = loadModule(&moduleList[i]))) {
-        if ((modeType == MODE_ALL) && (moduleList[i].mode != MODE_ALL)) {
+        // ata_bd doesn't load without a hard drive, like on a slim PS2. The other modes work without it
+        int noDrive = !strcmp(moduleList[i].name, "ata_bd") && (modeType & ~(moduleList[i].mode | MODE_BASIC));
+        if ((allModes && (moduleList[i].mode != MODE_ALL)) || noDrive) {
           // Ignore errors and disable the failed mode when loading all modes
           modeType &= ~(moduleList[i].mode);
           LAUNCHER_OPTIONS.mode &= ~(moduleList[i].mode);
@@ -219,6 +226,26 @@ int initModules(ModeType modeType) {
   }
 
   LAUNCHER_OPTIONS.mode |= modeType;
+  return 0;
+}
+
+int initPartitions(void) {
+  // HDL mode comes with a driver for hdd0:
+  if (LAUNCHER_OPTIONS.mode & MODE_HDL)
+    return 0;
+  for (int i = 0; i < MODULE_COUNT; i++) {
+    ModuleListEntry *mod = &moduleList[i];
+    if ((loadedModules & (1 << i)) || (strcmp(mod->name, "ps2hdd") && strcmp(mod->name, "ps2fs")))
+      continue;
+    int ret = loadModule(mod);
+    free(mod->argStr);
+    mod->argStr = NULL;
+    if (ret) {
+      DPRINTF("Failed to initialize module %s: %d\n", mod->name, ret);
+      return ret;
+    }
+    loadedModules |= (1 << i);
+  }
   return 0;
 }
 
@@ -289,7 +316,7 @@ char *initMinistackArguments(uint32_t *argLength) {
   }
 
   // NUL-separated arguments: ip=, then mask=, gw= and dns= if set. ministack
-  // uses mask= and gw= with a static address only; DHCP takes them from the
+  // uses mask= and gw= with a static address only. DHCP takes them from the
   // lease. dns= replaces the lease's DNS server.
   char *argStr = calloc(sizeof(char), 96);
   int len = snprintf(argStr, 19, "ip=%s", LAUNCHER_OPTIONS.udpfsIp) + 1;
@@ -304,8 +331,8 @@ char *initMinistackArguments(uint32_t *argLength) {
   return argStr;
 }
 
-// Builds server and key arguments for udpfs_ioman (none set: no arguments, the
-// server is found by broadcast)
+// Builds server and key arguments for udpfs_ioman. Without a server it uses
+// broadcast to find one
 char *initUDPFSArguments(uint32_t *argLength) {
   // 204 bytes at most, including both argument names and terminators.
   char *argStr = calloc(1, 7 + sizeof(LAUNCHER_OPTIONS.udpfsServer) + 4 + sizeof(LAUNCHER_OPTIONS.udpfsKey));
@@ -340,14 +367,18 @@ char *initPS2HDDArguments(uint32_t *argLength) {
   return argStr;
 }
 
-// up to 10 descriptors, 40 buffers
+// up to 10 descriptors, 40 buffers, 2 mounted partitions
 char ps2fsArguments[] = "-o"
                         "\0"
                         "10"
                         "\0"
                         "-n"
                         "\0"
-                        "40";
+                        "40"
+                        "\0"
+                        "-m"
+                        "\0"
+                        "2";
 // Sets arguments for PS2HDD modules
 char *initPS2FSArguments(uint32_t *argLength) {
   *argLength = sizeof(ps2fsArguments);

@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* macOS libc defines these as macros; ministack has its own inline ones */
+/* macOS libc defines these as macros, ministack has its own inline ones */
 #undef htons
 #undef ntohs
 #undef htonl
@@ -69,8 +69,8 @@ int SMAPGetMACAddress(uint8_t *buffer)
     return 0;
 }
 
-/* The frame being "received": 44-byte header then the DHCP message from
- * its third byte, zero-padded like stale FIFO contents. */
+/* The frame being "received": 44-byte header, then the DHCP message from
+ * its third byte. The rest is 0xee, like stale FIFO contents. */
 static uint8_t fifo[44 + DHCP_MAX_MSG + 64];
 
 void smap_fifo_read(uint16_t offset, void *dst, uint32_t bytes)
@@ -552,7 +552,7 @@ static void test_slow_offer(void)
     t0 = now_us;
     CHECK_EQ(dhcp_acquire(0, NULL), 0);
     CHECK_EQ(my_ip, OFFERED);
-    CHECK_EQ(discovers, 2);                    /* at 0 s and 1 s; offer lands at 3 s */
+    CHECK_EQ(discovers, 2);                    /* at 0 s and 1 s, the offer lands at 3 s */
     CHECK_EQ(sent[nsent - 1].type, DHCPREQUEST);
     CHECK_EQ(sent[nsent - 1].xid, sent[0].xid); /* retries keep the xid */
     CHECK((now_us - t0) / 1000 < 3200);

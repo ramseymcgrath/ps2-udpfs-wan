@@ -2,10 +2,14 @@ package fs
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/pcm720/udpfsd/udpfs"
 )
 
 func historyBackend(t *testing.T, keep int, opts ...BackendOptFunc) (*Backend, string) {
@@ -164,5 +168,75 @@ func TestVMCHistoryFollowSymlinks(t *testing.T) {
 	openRW(t, be, "VMC/a.bin", os.O_RDWR)
 	if h := historyFiles(t, root, "a.bin"); len(h) != 1 {
 		t.Fatalf("history = %v", h)
+	}
+}
+
+// Two versions of a card in the same second are both kept, in order.
+func TestVMCHistorySameSecond(t *testing.T) {
+	be, root := historyBackend(t, 5)
+	card := filepath.Join(root, "VMC", "a.bin")
+	now := time.Now()
+	for _, v := range []string{"one", "two", "three"} {
+		if err := os.WriteFile(card, []byte(v), 0644); err != nil {
+			t.Fatal(err)
+		}
+		be.snapshotVMC(card, now)
+	}
+	var got []string
+	for _, name := range be.historyVersions(filepath.Join(HistoryDir, "a.bin")) {
+		b, _ := os.ReadFile(filepath.Join(root, HistoryDir, "a.bin", name))
+		got = append(got, string(b))
+	}
+	if !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Fatalf("history = %q", got)
+	}
+}
+
+// A file too big to be a card is never read into memory.
+func TestHugeCardNotRead(t *testing.T) {
+	be, root := historyBackend(t, 5)
+	path := filepath.Join(root, gameCard)
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	const size = 128<<20 + 1
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+	openRW(t, be, gameCard, os.O_RDWR)
+	if h := historyFiles(t, root, filepath.Base(gameCard)); len(h) != 0 {
+		t.Errorf("history = %v", h)
+	}
+	if _, _, err := be.Open(cardPath(make([]byte, size), gameCard), os.O_RDONLY, false); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("open by hash: %v", err)
+	}
+}
+
+// With no free handles left, an open fails. It must not take the handle a game
+// saves with, however long ago that was.
+func TestNoFreeHandles(t *testing.T) {
+	be, root := historyBackend(t, 0)
+	for _, name := range []string{"a.bin", "b.bin"} {
+		if err := os.WriteFile(filepath.Join(root, "VMC", name), make([]byte, 8), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, _, err := be.Open("VMC/a.bin", os.O_RDWR, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := int32(1); n < maxHandles; n++ {
+		if h, _, err := be.Open("VMC", os.O_RDONLY, true); h < 0 || err != nil {
+			t.Fatal(h, err)
+		}
+	}
+	if h, _, _ := be.Open("VMC/b.bin", os.O_RDWR, false); h != -udpfs.EMFILE {
+		t.Errorf("open without a free handle = %d", h)
+	}
+	if _, err := be.WriteAt(a, 0, []byte("save")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "VMC", "a.bin")); string(b[:4]) != "save" {
+		t.Fatalf("a.bin = %q", b)
 	}
 }

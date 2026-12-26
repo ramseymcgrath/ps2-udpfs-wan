@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,15 +12,17 @@ import (
 )
 
 // HistoryDir is where WithVMCHistory keeps its copies, relative to the FS
-// root. It is outside every writable folder, so clients can't change it.
+// root. Clients can't change it when WithWritablePaths is set, unless that
+// lists it too.
 const HistoryDir = ".vmc-history"
 
 // WithVMCHistory keeps the last keep versions of each memory card image in
-// the root's VMC folder: before a client opens an existing card there for
-// writing, the server copies it to .vmc-history/<card name>/<UTC time>.bin,
-// unless it is identical to the newest copy. Each game session opens its
-// card for writing once, so a bad session can be undone by copying a
-// version back. keep <= 0 turns it off.
+// the root's VMC folder. Before a client opens an existing card there for
+// writing, or replaces it with an upload (see CardsPath), the server copies
+// it to .vmc-history/<card name>/<UTC time>.bin, unless it is identical to
+// the newest copy. Each game session opens its card for writing once, so a
+// bad session can be undone by copying a version back. keep <= 0 turns it
+// off.
 func WithVMCHistory(keep int) func(s *Backend) {
 	return func(s *Backend) {
 		s.vmcHistory = keep
@@ -50,7 +53,7 @@ func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
 		return
 	}
 	defer src.Close()
-	data, err := io.ReadAll(src)
+	data, err := readCard(src)
 	if err != nil {
 		logger().Warn("vmc history: can't read the card", "path", s.rel(hostPath), "err", err)
 		return
@@ -64,6 +67,10 @@ func (s *Backend) snapshotVMC(hostPath string, now time.Time) {
 	}
 
 	stamp := now.UTC().Format("20060102-150405") + ".bin"
+	for slices.Contains(versions, stamp) {
+		now = now.Add(time.Second)
+		stamp = now.UTC().Format("20060102-150405") + ".bin"
+	}
 	tmp := filepath.Join(dir, ".tmp-"+stamp)
 	if err := s.writeAll(tmp, data); err != nil {
 		logger().Warn("vmc history: can't write the copy", "path", tmp, "err", err)
@@ -113,7 +120,19 @@ func (s *Backend) readAll(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	return readCard(f)
+}
+
+// maxCardSize is the largest card read into memory. A PS2 card has 8 MB, but a
+// client can make a file of any size with a single write.
+const maxCardSize = 128 << 20
+
+func readCard(f *os.File) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(f, maxCardSize+1))
+	if err == nil && len(data) > maxCardSize {
+		return nil, errors.New("too big for a memory card")
+	}
+	return data, err
 }
 
 func (s *Backend) writeAll(name string, data []byte) error {

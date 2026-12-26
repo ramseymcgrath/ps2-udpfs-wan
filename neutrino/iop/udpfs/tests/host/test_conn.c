@@ -129,7 +129,7 @@ static void poll_at(uint32_t t)
     conn_poll(&C);
 }
 
-/* Last HELLO sent: epoch, payload; returns its index or -1. */
+/* Epoch and payload of the last HELLO sent. Returns its index or -1. */
 static int last_hello(uint8_t *epoch, uint16_t *p)
 {
     int i;
@@ -270,7 +270,7 @@ static void test_settle_adopt(void)
         last_hello(&ec, &pc);
         CHECK_EQ(ec, (uint8_t)(e2 + 1));
         CHECK_EQ(pc, 1408);
-        /* repeated each interval until answered; a late e1 answer is ignored */
+        /* repeated each interval until answered, and a late e1 answer is ignored */
         poll_at(now + 300000);
         last_hello(&ec, &pc);
         CHECK_EQ(ec, (uint8_t)(e2 + 1));
@@ -296,7 +296,7 @@ static void test_settle_adopt(void)
     CHECK_EQ(C.payload, 1280);
 }
 
-/* Bring a request outstanding and let it stall into RESUMING. */
+/* Get a request outstanding and let it stall into RESUMING. */
 static uint32_t stall_with_request(uint8_t *buf, uint32_t cap, int mutating)
 {
     uint8_t ah[8] = {0x14, 0, 0, 0, 0, 0, 0, 0};
@@ -445,7 +445,7 @@ static void srv_ack(uint8_t epoch, uint16_t trig, uint16_t cum)
     rx(b, (uint32_t)w2_ack_encode(b, &a), SRV_IP, SRV_PORT);
 }
 
-/* M1: stale-epoch ACKs from the peer do not hold off stall detection. */
+/* Stale-epoch ACKs from the peer do not hold off stall detection. */
 static void test_stale_epoch_does_not_delay_stall(void)
 {
     uint8_t ah[8] = {0x14, 0, 0, 0, 0, 0, 0, 0};
@@ -462,6 +462,32 @@ static void test_stale_epoch_does_not_delay_stall(void)
     CHECK_EQ(conn_state(&C), CONN_S_RESUMING);
     CHECK(now - t0 <= CONN_STALL_CAP_US + 100000);
     CHECK(C.st.stale_epoch > 0);
+}
+
+/* A write's reply arrives, but the ACK of its data is lost and the server
+ * restarts. The write must still finish. */
+static void test_done_write_with_dead_session(void)
+{
+    static uint8_t block[512];
+    uint8_t ah[8] = {0x16, 0, 0, 0, 0, 0, 0, 0}, rh[8] = {0x18, 0, 0, 0, 0, 0, 0, 0}, rb[8], e;
+    uint16_t p;
+    uint32_t id, rl, t0;
+    up();
+    CHECK(conn_post(&C, NULL, 0, rb, sizeof(rb), &id) >= 0);
+    CHECK_EQ(conn_send(&C, id, ah, 8, block, sizeof(block), 1), CONN_OK);
+    t0 = now;
+    poll_at(t0 + 1000);
+    data(1, id, 0, NULL, 0, W2_FLAG_FIRST | W2_FLAG_FIN, rh, 2);
+    CHECK_EQ(conn_take(&C, id, &rl), CONN_EAGAIN); /* block may be sent again */
+    while (conn_state(&C) == CONN_S_UP && now < t0 + 10000000)
+        poll_at(now + 50000);
+    CHECK_EQ(conn_state(&C), CONN_S_RESUMING);
+    poll_at(now + 1000);
+    last_hello(&e, &p);
+    hello_ack(e, p, 0);
+    CHECK_EQ(conn_state(&C), CONN_S_UP);
+    CHECK_EQ(conn_take(&C, id, &rl), 0);
+    CHECK_EQ(rl, 8);
 }
 
 /* A resume that settled on 1152, then the request completes. */
@@ -488,8 +514,9 @@ static uint32_t degraded_idle(void)
     return now;
 }
 
-/* M3: after a degraded resume, one HELLO at the old payload once healthy
- * and idle; request packets wait for its answer; answered -> adopted. */
+/* After a degraded resume, one HELLO goes out at the old payload once the
+ * link is healthy and idle. Request packets wait for its answer, and an
+ * answer is adopted. */
 static void test_reprobe_up_answered(void)
 {
     uint8_t e, e0, ah[8] = {0x14, 0, 0, 0, 0, 0, 0, 0};
@@ -520,7 +547,7 @@ static void test_reprobe_up_answered(void)
     i0 = nsent;
     poll_at(now + 100000);
     CHECK_EQ(nsent, i0);
-    /* a wrong-size answer is ignored; the right one is adopted */
+    /* a wrong-size answer is ignored, the right one is adopted */
     hello_ack(e, 1280, 1);
     CHECK_EQ(C.payload, 1152);
     hello_ack(e, 1408, 1);
@@ -547,8 +574,8 @@ static void test_reprobe_up_answered(void)
     CHECK(last_hello(NULL, NULL) < i0);
 }
 
-/* M3: an unanswered re-probe releases the held request at the old epoch
- * and backs off; a resumed = 0 answer is a session loss (R14b). */
+/* An unanswered re-probe releases the held request at the old epoch and
+ * backs off. A resumed = 0 answer is a session loss (R14b). */
 static void test_reprobe_up_unanswered_and_lost(void)
 {
     uint8_t e, e0, ah[8] = {0x14, 0, 0, 0, 0, 0, 0, 0};
@@ -594,7 +621,7 @@ static void test_reprobe_up_unanswered_and_lost(void)
     CHECK_EQ(conn_session_gen(&C), 1);
 }
 
-/* M3: a connection that never had a larger payload never re-probes. */
+/* A connection that never had a larger payload never re-probes. */
 static void test_no_reprobe_at_ceiling(void)
 {
     int i0;
@@ -649,6 +676,27 @@ static void test_keepalive(void)
         CHECK(w2_peek(sent[i].b, sent[i].len, &type, &seq) == W2_OK && type == W2_T_HELLO);
 }
 
+/* The mtu= argument: a value the packets can't have is moved into range. */
+static void test_payload_hint_range(void)
+{
+    static const uint16_t in[] = {1, 7, 8, 31, 511, 512, 1281, 1408, 1409, 65535};
+    static const uint16_t want[] = {512, 512, 512, 512, 512, 512, 1280, 1408, 1408, 1408};
+    uint32_t i;
+    for (i = 0; i < sizeof(in) / sizeof(in[0]); i++) {
+        w2_hello_t h;
+        memset(&C, 0, sizeof(C));
+        nsent = 0;
+        now = 1000;
+        conn_init(&C, &OPS, 0x12345678, 200, DISC_IP, DISC_PORT);
+        conn_start(&C, in[i]);
+        poll_at(1000);
+        CHECK(nsent > 0 && w2_hello_decode(sent[0].b, sent[0].len, &h) == W2_OK);
+        CHECK_EQ(h.max_payload, want[i]);
+        CHECK_EQ(h.pad_len, want[i] - 8u);
+        CHECK_EQ(sent[0].len, 14u + want[i]);
+    }
+}
+
 /* Request app headers: up to CONN_MAX_HDR (32) bytes go out byte-identical
  * (8 words), anything longer is refused before it is queued. */
 static void test_req_hdr_limit(void)
@@ -686,6 +734,8 @@ int main(void)
     RUN(test_reprobe_up_answered);
     RUN(test_reprobe_up_unanswered_and_lost);
     RUN(test_no_reprobe_at_ceiling);
+    RUN(test_done_write_with_dead_session);
+    RUN(test_payload_hint_range);
     RUN(test_req_hdr_limit);
     return DONE("test_conn");
 }

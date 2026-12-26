@@ -16,6 +16,7 @@ type recFS struct {
 
 func (f *recFS) Open(string, int, bool) (int32, StatInfo, error) { return 5, StatInfo{}, nil }
 func (f *recFS) Close(h int32) error                             { f.closed = append(f.closed, h); return nil }
+func (f *recFS) Discard(h int32) error                           { return f.Close(h) }
 func (f *recFS) Read(h int32, _ uint32, _ []byte) (int32, []byte, error) {
 	f.used = append(f.used, h)
 	return 0, nil, nil

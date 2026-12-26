@@ -5,18 +5,18 @@
  * Uses pre-opened server-side file handles stored in fhi_fileid struct
  * (populated by EE loader during LE phase via smap_udpfs_ioman.irx).
  *
- * Task 11: reads go through the fhi read path (v2/rapath.c): a read-ahead
- * ring allocated at module start plus a prefetch thread (priority 7,
- * between the network thread at 6 and cdvdman at 8). This file is only
- * the IOP glue (semaphores, thread, udprdma calls); the host harness in
- * tests/integration runs the same rapath.c over its own glue.
+ * Reads go through the fhi read path (v2/rapath.c): a read-ahead ring
+ * allocated at module start plus a prefetch thread (priority 7, between the
+ * network thread at 6 and cdvdman at 8). This file is only the IOP glue
+ * (semaphores, thread, udprdma calls). The host harness in tests/integration
+ * runs the same rapath.c over its own glue.
  *
  * Module args (bsd-udpfs*.toml, udpfs_fhi args):
- *   ra=<KiB>   read-ahead ring (default FHI_RA_DEFAULT_KIB; 0 = off; less
- *              than two 64 KiB slots = off). Halved until it allocates.
+ *   ra=<KiB>   read-ahead ring (default FHI_RA_DEFAULT_KIB). 0 or less than
+ *              two 64 KiB slots = off. Halved until it allocates.
  *   rawin=<slots>  read-ahead start window (0 or absent = from RTT).
  *   ddepth=<n>     direct reads in flight (0 or absent = from RTT).
- *   mtu=<B>    max payload hint for the connect probe (0 = probe).
+ *   mtu=<B>    max payload hint for the connect probe, 512 to 1408 (0 = probe).
  *   rlim=<s>   demand reads give up after this many seconds (default 600,
  *              0 = never). Writes never give up.
  */
@@ -37,7 +37,7 @@
 #include "v2/conn.h"
 #include "v2/rapath.h"
 
-#define FHI_RA_DEFAULT_KIB 768 /* see task-11-report.md: WAN Goal 1 sizing */
+#define FHI_RA_DEFAULT_KIB 768 /* for reads over a WAN, see ra= in bsd-udpfs.toml */
 #define FHI_RA_SLOT        (64u * 1024u)
 #define FHI_RA_MIN         (2u * FHI_RA_SLOT)
 #define FHI_PF_PRIO        7
@@ -110,10 +110,10 @@ static void o_fill_signal(void *ctx)
 
 /* Clear, then check the generation, then sleep on the bit. With one
  * waiter a completion after the check leaves the bit set, so it is not
- * lost. With several waiters it can be: A clears and checks, B (woken by
- * the completion) clears the bit before A sleeps, and A sleeps on a clear
- * bit. rapath bounds every fill_wait to RP_FILL_SLICE_MS (50 ms), so such
- * a waiter re-checks within one slice instead of a 10 s read slice. */
+ * lost. With several it can be: A clears and checks, a fill completes, B
+ * clears the bit before A sleeps, and A sleeps on a clear bit. rapath limits
+ * every fill_wait to RP_FILL_SLICE_MS (50 ms), so A re-checks within one
+ * slice instead of a 10 s read slice. */
 static int o_fill_wait(void *ctx, const volatile uint32_t *gen, uint32_t seen, uint32_t timeout_ms)
 {
     (void)ctx;
@@ -187,7 +187,7 @@ static uint32_t o_now(void *ctx)
     return sec * 1000u + usec / 1000u;
 }
 
-/* Prefetch thread stack high-water: paint the unused part at start, log
+/* Prefetch thread stack high-water: paint the unused part at start and log
  * whenever the deepest use grows (checked every 4096 steps). */
 static uint8_t *g_pf_stack;
 static uint32_t g_pf_stack_size, g_pf_hw;
@@ -282,8 +282,8 @@ int fhi_read(int file_handle, void *buffer, unsigned int sector_start, unsigned 
 }
 
 /*
- * FHI interface: write sectors to file (R13 via udprdma_call; the written
- * range is invalidated in the ring at issue and at reply)
+ * FHI interface: write sectors to file (R13 via udprdma_call). The written
+ * range is invalidated in the ring at issue and at reply.
  */
 int fhi_write(int file_handle, const void *buffer, unsigned int sector_start, unsigned int sector_count)
 {
@@ -463,7 +463,7 @@ int fhi_init(int argc, char *argv[])
     if (ret < 0) {
         /* Only on a local failure (socket, thread). The network thread,
          * its alarm and the udp_bind _ist hook may be live and point into
-         * this module, so it must stay resident (udprdma_destroy); with
+         * this module, so it must stay resident (udprdma_destroy). With
          * g_sema < 0 the exports are inert. */
         printf("udpfs_fhi: init failed (%d); inert\n", ret);
         delete_sync();
@@ -487,9 +487,10 @@ int fhi_init(int argc, char *argv[])
         th.option = 0;
         tid = CreateThread(&th);
         if (tid < 0 || StartThread(tid, NULL) < 0) {
-            /* No worker: demand reads still collect their own fills
-             * (RA_PENDING path), only idle-time harvesting is lost. */
-            printf("udpfs_fhi: prefetch thread failed (%d)\n", tid);
+            /* Nothing would collect the prefetches, and a read of a range in
+             * flight would wait until rlim. Read without them. */
+            g_rp.pf_off = 1;
+            printf("udpfs_fhi: prefetch thread failed (%d), read-ahead off\n", tid);
         }
     }
     udprdma_set_stats_hook(stats_hook, NULL);

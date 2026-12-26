@@ -55,9 +55,16 @@ int udpfsGetDHCPAddress(char *addr);
 // Returns 0 for a DHCP lease, 1 for a static address, negative on error.
 int udpfsGetAddressSpec(char *spec);
 
+// Address and port of the server in use, for a driver that can't look up a name.
+// Empty if the server was found by broadcast
+const char *udpfsServerAddress(void);
+
 // The chosen endpoint, or the configured value with an older UDPFS module.
 char *udpfsLaunchServer(void);
 const char *udpfsLaunchStatus(void);
+
+// Loads play history for the titles on this UDPFS device when the summary is available.
+void udpfsLoadPlays(TargetList *titles, struct DeviceMapEntry *device);
 
 // Live link numbers from udpfs_ioman. Counters wrap: take deltas
 typedef struct {

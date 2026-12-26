@@ -1,4 +1,4 @@
-/* UDPRDMA v2 codec; see wire2.h and docs/specs/udprdma-v2-wire.md. */
+/* UDPRDMA v2 codec. See wire2.h. */
 #include "wire2.h"
 
 int w2_hello_encode(uint8_t *b, const w2_hello_t *h)

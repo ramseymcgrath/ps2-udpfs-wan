@@ -38,8 +38,8 @@ func (l *logRec) wait(n int) []string {
 }
 
 // I3: IOP events and udptty printf lines from live-session IPs reach the
-// server log with a ps2: prefix and the client IP; NSTAT lines are not
-// logged, long lines are cut, control bytes neutralized, and the rate is
+// server log with a ps2: prefix and the client IP. NSTAT lines are not
+// logged, long lines are cut, control bytes are replaced, and the rate is
 // capped per IP with drops counted.
 func TestNSTATLogsChatter(t *testing.T) {
 	r, lg := &rec{}, &logRec{}
@@ -121,8 +121,8 @@ func TestNSTATLogsChatter(t *testing.T) {
 }
 
 // The listener binds with SO_REUSEADDR, so a debug listener can share the
-// port and both see a broadcast-style datagram (Linux: exact duplicate
-// binds with SO_REUSEADDR on every socket; BSD/macOS needs SO_REUSEPORT).
+// port and both see a broadcast-style datagram. On Linux that takes
+// SO_REUSEADDR on every socket, BSD/macOS needs SO_REUSEPORT.
 func TestNSTATPortShared(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("duplicate UDP binds with SO_REUSEADDR alone are Linux behaviour")

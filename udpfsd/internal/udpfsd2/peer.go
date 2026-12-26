@@ -45,25 +45,25 @@ type req struct {
 	rep      *reply // set once executed (or answered from the ring)
 	sending  bool
 	sendGen  uint64 // p.gen when the reply was queued on the transport
-	resend   bool   // a re-issue arrived after sendGen; resend on ErrReset
+	resend   bool   // a re-issue arrived after sendGen, resend on ErrReset
 }
 
-// peer is one client session. Locking order: peer.mu, then the Session's
-// own lock (SendMessageAsync and Reset are called with peer.mu held, so
-// "queue a reply" and "HELLO resets the epoch" are atomic with respect to
-// each other).
+// peer is one client session. Locking order: peer.mu, then the Session's own
+// lock. SendMessageAsync and Reset are called with peer.mu held, so "queue a
+// reply" and "HELLO resets the epoch" are atomic with respect to each other.
 type peer struct {
 	srv    *Server
 	id     uint32
 	addr   atomic.Pointer[net.UDPAddr]
 	sess   *udprdma2.Session
 	lastRx atomic.Int64      // UnixNano of the last packet from the client
-	dev    udprdma2.DeviceID // with Config.Keys: the device that opened the session (s.mu)
+	dev    udprdma2.DeviceID // device that opened the session
+	signed bool
 
 	cc        *udprdma2.BBRLite
 	txBytes   atomic.Uint64 // bytes handed to the UDP socket for this session
 	rebinds   atomic.Uint64
-	tagCache  atomic.Pointer[[]string] // metric tags; rebuilt when the peer address changes
+	tagCache  atomic.Pointer[[]string] // metric tags, rebuilt when the peer address changes
 	completed atomic.Uint64            // requests executed (progress marker for stalls)
 	// ran is set when the session accepts its first request (into its
 	// queue). Until then the session is "fresh": it has no handles and
@@ -95,10 +95,12 @@ type peer struct {
 	slots    chan struct{} // replies handed to the transport (QueuedReplies)
 }
 
-func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload int) *peer {
+func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload int, dev udprdma2.DeviceID, signed bool) *peer {
 	p := &peer{
 		srv:     s,
 		id:      id,
+		dev:     dev,
+		signed:  signed,
 		epoch:   epoch,
 		gen:     1,
 		pending: map[uint32]*req{},
@@ -133,11 +135,13 @@ func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload i
 }
 
 // hello handles a HELLO for this existing session and reports whether to
-// answer it. Epochs move forward only: one 1..127 ahead (serial
-// arithmetic) resets the transport, failing in-flight replies with
-// ErrReset (the client re-issues its outstanding requests); the current
-// epoch is a retransmission or another MTU probe and is only re-answered;
-// anything else is a delayed HELLO from an older epoch and is ignored.
+// answer it. Epochs move forward only (serial arithmetic):
+//   - 1..127 ahead resets the transport. In-flight replies fail with ErrReset,
+//     and the client re-issues its outstanding requests.
+//   - The current epoch is a retransmission or another MTU probe, and is only
+//     re-answered.
+//   - Anything else is a delayed HELLO from an older epoch, and is ignored.
+//
 // The payload is the one of the most recent HELLO answered, which is the
 // probe the client settles on.
 func (p *peer) hello(epoch uint8, maxPayload int) (ok, resumed bool) {
@@ -176,11 +180,11 @@ func (p *peer) sameEpoch(epoch uint8) bool {
 }
 
 // quiesce stops the transport of a session whose client address another
-// session took: replies being sent fail with ErrReset (so nothing is
-// retransmitted) and later sends go nowhere until this session's client
-// sends a HELLO again (the next reset re-sends what it still needs, as
-// after any stall resume). The session, its dedupe ring and its handle
-// ownership are kept.
+// session took. Replies being sent fail with ErrReset, so nothing is
+// retransmitted, and later sends go nowhere until this session's client sends
+// a HELLO again. The next reset re-sends what it still needs, as after any
+// stall resume. The session, its dedupe ring and its handle ownership are
+// kept.
 func (p *peer) quiesce() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -238,13 +242,13 @@ func (p *peer) enqueue(m udprdma2.Message) {
 		data:     m.Data,
 		mutating: isMutating(t, len(m.AppHdr)),
 	}
-	p.ran.Store(true) // R22: a request was accepted; the session is not fresh
+	p.ran.Store(true) // R22: a request was accepted, so the session is not fresh
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if old := p.pending[r.id]; old != nil && old.fp == r.fp {
-		// A re-issue of a request we still hold. If its reply was queued in
-		// an earlier epoch, that send fails with ErrReset (or ErrDeadPeer)
-		// and must be repeated; if queued in this epoch it will arrive.
+		// A re-issue of a request we still hold. A reply queued in an earlier
+		// epoch fails with ErrReset (or ErrDeadPeer) and must be sent again.
+		// One queued in this epoch will arrive.
 		if old.sending && old.sendGen != p.gen {
 			old.resend = true
 		}
@@ -280,9 +284,9 @@ func (p *peer) enqueue(m udprdma2.Message) {
 	}
 }
 
-// work executes requests in arrival order and queues each reply on the transport without waiting for the
-// previous reply's ACKs, up to QueuedReplies at once, so replies stream
-// back to back.
+// work executes requests in arrival order. It queues each reply on the
+// transport without waiting for the previous reply's ACKs, up to
+// QueuedReplies at once, so replies stream back to back.
 func (p *peer) work() {
 	defer p.wg.Done()
 	for {

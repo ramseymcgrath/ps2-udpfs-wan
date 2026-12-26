@@ -1,7 +1,7 @@
 /*
- * Task 11 gate harness: the IOP's fhi read path (src/v2/rapath.c + ra.c,
- * the code udpfs_fhi.c runs) over the host glue (hostconn) against the Go
- * v2 server, optionally through linkproxy. The IOP-only parts are
+ * Gate harness: the IOP's fhi read path (src/v2/rapath.c + ra.c, the code
+ * udpfs_fhi.c runs) over the host glue (hostconn) against the Go v2
+ * server, optionally through linkproxy. The IOP-only parts are
  * replaced 1:1: semaphore -> mutex, prefetch thread (prio 7) -> pthread,
  * udprdma_wait_recv -> hc_wait_timeout, udpfs_core_bwrite -> BWRITE calls.
  *
@@ -13,10 +13,10 @@
  *       --hold N (occupy N transport slots with posted, never-sent requests:
  *       prefetch, direct reads and writes compete for the rest)
  *
- * Checks: data (seq: by the caller's sha256 of OUT; random: every read vs
- * REF), and "no fill_done before release": every payload copy into ring
+ * Checks: the data (seq: by the caller's sha256 of OUT, random: every read
+ * vs REF), and "no fill_done before release": every payload copy into ring
  * memory must land in a slot whose fill is armed (posted, not yet
- * completed); a copy into a disarmed slot is a violation.
+ * completed). A copy into a disarmed slot is a violation.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>

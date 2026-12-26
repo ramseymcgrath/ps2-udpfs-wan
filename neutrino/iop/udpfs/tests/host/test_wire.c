@@ -351,7 +351,7 @@ static void test_parse_short(void)
     CHECK_EQ(w2_data_decode(b, 18, &d), W2_EDATA);
 }
 
-/* Task 2 review: hdr_words without FIRST, and hdr_words > 15. */
+/* hdr_words without FIRST, and hdr_words > 15. */
 static void test_data_reject_hdr_words(void)
 {
     uint8_t b[14 + 64 * 4];

@@ -1,6 +1,6 @@
-// Package metrics emits DogStatsD metrics over UDP and forwards the PS2's
-// NSTAT lines. Emission is fire-and-forget: it never blocks the transport
-// and errors are only counted.
+// Package metrics sends metrics as DogStatsD over UDP or through
+// OpenTelemetry, and forwards the PS2's NSTAT lines. Sending is
+// fire-and-forget: it never blocks the transport and errors are only counted.
 package metrics
 
 import (

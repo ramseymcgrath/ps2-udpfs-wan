@@ -23,7 +23,7 @@ DRYRUN="${DRYRUN:-0}"
 
 die() { echo "netem.sh: $*" >&2; exit 1; }
 
-# Mutating commands go through run(); read-only queries run directly.
+# Commands that change something go through run(). Read-only ones run directly.
 run() {
   if [ "$DRYRUN" = 1 ]; then echo "+ $*"; else "$@"; fi
 }
@@ -60,8 +60,8 @@ check_foreign() {
   local root
   root="$(tc qdisc show dev "$NIC" root 2>/dev/null || true)"
   if [ -n "$root" ] && ! ours_egress; then
-    # kernel default roots print as "qdisc <kind> 0: root ..."; anything with a
-    # non-zero explicit handle was installed by someone.
+    # kernel default roots print as "qdisc <kind> 0: root ...". Someone
+    # installed anything with a non-zero handle.
     if echo "$root" | grep -vqE '^qdisc [a-z_]+ 0: root'; then
       die "NIC $NIC already has a root qdisc not created by netem.sh:
 $root

@@ -21,7 +21,7 @@ static int x_read_all(void *ctx, const char *path, uint8_t **buf, uint32_t *len,
     fd = fileXioOpen(path, FIO_O_RDONLY);
     if (fd < 0) {
         iox_stat_t st;
-        /* bdmfs/udpfs error codes for "missing" vary: decide with a stat */
+        /* bdmfs and udpfs give different error codes for "missing", so use a stat */
         if (fileXioGetStat(path, &st) < 0)
             return SYNC_ENOENT;
         return fd;
@@ -78,6 +78,55 @@ static int x_write_all(void *ctx, const char *path, const uint8_t *buf, uint32_t
     return r < 0 ? r : 0;
 }
 
+static int x_read_at(void *ctx, const char *path, uint32_t off, uint8_t *buf, uint32_t len)
+{
+    uint32_t done = 0;
+    int r = 0, fd = fileXioOpen(path, FIO_O_RDONLY);
+    (void)ctx;
+    if (fd < 0)
+        return fd;
+    if (fileXioLseek(fd, (int)off, FIO_SEEK_SET) != (int)off)
+        r = -EIO;
+    while (r >= 0 && done < len) {
+        r = fileXioRead(fd, buf + done, len - done > CHUNK ? CHUNK : (int)(len - done));
+        if (r <= 0)
+            break;
+        done += (uint32_t)r;
+    }
+    fileXioClose(fd);
+    return r < 0 ? r : (int)done;
+}
+
+static int x_write_at(void *ctx, const char *path, uint32_t off, const uint8_t *buf, uint32_t len)
+{
+    uint32_t done = 0;
+    int r = 1, fd = fileXioOpen(path, FIO_O_WRONLY | (off ? 0 : FIO_O_CREAT | FIO_O_TRUNC), 0666);
+    int closed;
+    (void)ctx;
+    if (fd < 0)
+        return fd;
+    if (off && fileXioLseek(fd, (int)off, FIO_SEEK_SET) != (int)off)
+        r = -EIO;
+    while (r > 0 && done < len) {
+        r = fileXioWrite(fd, buf + done, len - done > CHUNK ? CHUNK : (int)(len - done));
+        if (r > 0)
+            done += (uint32_t)r;
+    }
+    closed = fileXioClose(fd);
+    return r <= 0 ? (r < 0 ? r : -EIO) : closed < 0 ? closed : 0;
+}
+
+static int x_size(void *ctx, const char *path)
+{
+    int size, fd = fileXioOpen(path, FIO_O_RDONLY);
+    (void)ctx;
+    if (fd < 0)
+        return fd;
+    size = fileXioLseek(fd, 0, FIO_SEEK_END);
+    fileXioClose(fd);
+    return size;
+}
+
 static int x_remove(void *ctx, const char *path)
 {
     (void)ctx;
@@ -124,6 +173,9 @@ void vfs_ps2_init(vfs_t *v)
     memset(v, 0, sizeof(*v));
     v->read_all = x_read_all;
     v->write_all = x_write_all;
+    v->read_at = x_read_at;
+    v->write_at = x_write_at;
+    v->size = x_size;
     v->remove = x_remove;
     v->rename = x_rename;
     v->mkdir = x_mkdir;

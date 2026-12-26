@@ -10,11 +10,11 @@ import (
 )
 
 // proxy puts an emulated link between one client and the server. The client
-// dials p.Disc() (in front of the server's discovery socket); packets the
-// server sends come back to the client from the proxy's data socket, so the
-// client learns that as the server's data address. The client address is
-// the latest source seen, so a client Rebind is followed; like a NAT, a new
-// client address gets a new upstream socket, so the server sees the rebind.
+// dials p.Disc() (in front of the server's discovery socket). Packets the
+// server sends come back from the proxy's data socket, so the client learns
+// that as the server's data address. The client address is the latest source
+// seen, so a client Rebind is followed. Like a NAT, a new client address gets
+// a new upstream socket, so the server sees the rebind.
 type proxy struct {
 	disc, data       *net.UDPConn
 	up               atomic.Pointer[net.UDPConn]

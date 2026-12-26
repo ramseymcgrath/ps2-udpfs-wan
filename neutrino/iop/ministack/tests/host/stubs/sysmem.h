@@ -1,4 +1,4 @@
-/* Host stand-in for the IOP sysmem API (see fake_iop.c). */
+/* Host stand-in for the IOP sysmem API. Each test has its own fakes. */
 #ifndef STUB_SYSMEM_H
 #define STUB_SYSMEM_H
 #define ALLOC_FIRST 0

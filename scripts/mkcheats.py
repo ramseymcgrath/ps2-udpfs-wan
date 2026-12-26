@@ -123,15 +123,15 @@ def main():
         ws = os.path.join(a.widescreen, tid + ".cht") if a.widescreen else None
         if ws and os.path.exists(ws):
             wtitle, wcheats = parse_cht(open(ws, encoding="utf-8-sig", errors="replace"))
-            # Some discs reuse another game's ID (cheat discs, demos): skip a
-            # patch whose title shares no word with the game's
+            # Some discs reuse another game's ID (cheat discs, demos), so skip
+            # a patch whose title shares no word with the game's
             words = {w for w in norm(name).split() if len(w) > 2}
             wwords = {w for w in norm((wtitle or "").split("/ID")[0]).split() if len(w) > 2}
             if words and wwords and not (words & wwords):
                 wcheats = []
             wcodes = []
-            # The pack puts its patch right under the mastercode, split off
-            # only by a comment, so sort codes by type: 9 and F are hooks
+            # The pack puts its patch right under the mastercode, with only a
+            # comment between them, so sort codes by type (9 and F are hooks)
             hooks = []
             for n, codes in wcheats:
                 for c in codes:

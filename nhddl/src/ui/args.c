@@ -119,10 +119,9 @@ int gcDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int max
   // Draw compatibility modes
   for (int idx = 0; idx < ARG_GC_NUM_MODES; idx++) {
     if (arg->state & gcValueMap[idx].mode) {
-      drawIconWindow(x, y, 20, y + getFontLineHeight(), 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
+      drawIconWindow(x, y, 20, y + getFontLineHeight(), 0, TextureColor, ALIGN_CENTER, ICON_ENABLED);
     }
-    y = drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, (((arg->activeElementIdx == idx) && isActive) ? ColorSelected : FontMainColor),
-                 gcValueMap[idx].name);
+    y = drawItem(x + getIconWidth(ICON_ENABLED), y, 0, (arg->activeElementIdx == idx) && isActive, gcValueMap[idx].name);
   }
 
   return y;
@@ -228,10 +227,9 @@ int gsmDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int ma
   y = drawTextWindow(x, y, gsGlobal->Width - x, 0, 0, FontMainColor, ALIGN_HCENTER, arg->name);
   for (int idx = 0; idx < sizeof(gsmValueMap) / sizeof(ArgValueMap); idx++) {
     if (arg->state & gsmValueMap[idx].mode) {
-      drawIconWindow(x, y, 20, y + getFontLineHeight(), 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
+      drawIconWindow(x, y, 20, y + getFontLineHeight(), 0, TextureColor, ALIGN_CENTER, ICON_ENABLED);
     }
-    y = drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, (((arg->activeElementIdx == idx) && isActive) ? ColorSelected : FontMainColor),
-                 gsmValueMap[idx].name);
+    y = drawItem(x + getIconWidth(ICON_ENABLED), y, 0, (arg->activeElementIdx == idx) && isActive, gsmValueMap[idx].name);
   }
 
   return y;
@@ -470,7 +468,7 @@ int cheatsDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int
     snprintf(line, sizeof(line), "Cheats: off");
   else
     snprintf(line, sizeof(line), "Cheats: %d on", arg->state);
-  y = drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, ((isActive) ? ColorSelected : FontMainColor), line);
+  y = drawItem(x + getIconWidth(ICON_ENABLED), y, 0, isActive, line);
   if (isActive)
     y = drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, HeaderTextColor, "Press X to choose");
   return y;
@@ -509,8 +507,8 @@ void cheatsParse(NeutrinoArgument *arg, ArgumentList *list) {
 int toggleDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int maxWidth, int maxHeight) {
   // Draw argument
   if (arg->state)
-    drawIconWindow(x, y, 20, y + getFontLineHeight(), 0, FontMainColor, ALIGN_CENTER, ICON_ENABLED);
-  return drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, ((isActive) ? ColorSelected : FontMainColor), arg->name);
+    drawIconWindow(x, y, 20, y + getFontLineHeight(), 0, TextureColor, ALIGN_CENTER, ICON_ENABLED);
+  return drawItem(x + getIconWidth(ICON_ENABLED), y, 0, isActive, arg->name);
 }
 
 ActionType toggleInput(NeutrinoArgument *arg, int input) {
@@ -562,7 +560,7 @@ int vmcDraw(NeutrinoArgument *arg, uint8_t isActive, int x, int y, int z, int ma
   static const char *names[] = {"this game's own card", "the shared card", "off"};
   char line[64];
   snprintf(line, sizeof(line), "Memory card: %s", names[arg->state % 3]);
-  return drawText(x + getIconWidth(ICON_ENABLED), y, 0, 0, 0, ((isActive) ? ColorSelected : FontMainColor), line);
+  return drawItem(x + getIconWidth(ICON_ENABLED), y, 0, isActive, line);
 }
 
 ActionType vmcInput(NeutrinoArgument *arg, int input) {

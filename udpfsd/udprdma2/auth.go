@@ -74,7 +74,7 @@ func SignHello(pkt, key []byte, id DeviceID) error {
 	return nil
 }
 
-// HelloDevice returns the device id of a signed HELLO; ok is false when pkt
+// HelloDevice returns the device id of a signed HELLO. ok is false when pkt
 // carries no auth block.
 func HelloDevice(pkt []byte) (id DeviceID, ok bool) {
 	if len(pkt) < helloHdrLen+AuthLen || le.Uint16(pkt[12:])&HelloFlagAuth == 0 {
@@ -122,9 +122,9 @@ func (ks KeySet) Lookup(id DeviceID) []byte {
 
 // ParseKeys reads a key file: one device per line, its MAC address then its
 // key (32 hex digits), separated by spaces. "*" in place of the MAC gives a
-// key that any device may use: simpler to set up, since the MAC a console
-// reports (its adapter's own) is not always the one the network shows for
-// it. Empty lines and anything after a '#' are ignored.
+// key that any device may use. That is simpler to set up, since the MAC a
+// console reports (its adapter's own) is not always the one the network shows
+// for it. Empty lines and anything after a '#' are ignored.
 //
 //	00:15:c1:12:34:56  000102030405060708090a0b0c0d0e0f  # living room
 //	*                  0f0e0d0c0b0a09080706050403020100  # anyone with this key

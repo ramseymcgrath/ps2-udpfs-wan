@@ -1,4 +1,4 @@
-/* RTO estimator; see rto.h. Mirrors udpfsd/udprdma2/rto.go. */
+/* RTO estimator. See rto.h. Mirrors udpfsd/udprdma2/rto.go. */
 #include "rto.h"
 
 static uint32_t clamp(uint32_t v)

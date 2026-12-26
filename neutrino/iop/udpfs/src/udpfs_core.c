@@ -4,7 +4,7 @@
  * Each request and each reply is one v2 message (spec "UDPFS over v2"):
  * the fixed UDPFS struct in the app header, paths / file bytes / DREAD
  * names in the message data. Offset READ (20 B), BREAD and GETSTAT are
- * non-mutating and may pipeline; everything else is mutating and goes
+ * non-mutating and may pipeline. Everything else is mutating and goes
  * through udprdma_call's R13 serialization.
  */
 
@@ -27,17 +27,22 @@
 #include "main.h"
 
 /*
- * Connect wait (I1). udpfs_fhi is loaded in-game, again after every IOP
- * reboot the game does; giving up there leaves the game with no disc,
- * which is worse than waiting out a WAN gap, so it waits without limit.
+ * How long to wait for the server.
+ * udpfs_fhi is loaded in-game, again after every IOP reboot the game does.
+ * Giving up there leaves the game with no disc, so it waits without limit and
+ * rides out a WAN gap.
  * udpfs_bd (the udpbd alternative) loads with env LE and EE, so the same
- * binary also reloads in-game: no limit either. udpfs_ioman only runs in
- * the loader (env LE), where a bounded wait lets Neutrino report the
- * failure and return instead of hanging on a server that is down; 15 s
- * rides out a short WAN blip at launch.
+ * binary also reloads in-game: no limit either.
+ * udpfs_ioman only runs in the loader (env LE). The wait is bounded so Neutrino
+ * can report a server that is down and return. 15 s rides out a short WAN
+ * blip at launch.
+ * The driver for PS1 games (iop/pops) starts right after the network adapter,
+ * which can take a while to get a link, so it gets 30 s.
  */
 #if defined(FEATURE_UDPFS_FHI) || defined(FEATURE_UDPFS_BD)
 #define CONNECT_TIMEOUT_MS 0 /* no limit */
+#elif defined(FEATURE_UDPFS_POPS)
+#define CONNECT_TIMEOUT_MS 30000
 #else
 #define CONNECT_TIMEOUT_MS 15000
 #endif
@@ -51,7 +56,7 @@ static int g_buf_sema = -1; /* see _buf_lock */
 
 /*
  * Request helpers.
- * hdr/data go out as one message; the reply's app header lands in rhdr and
+ * hdr/data go out as one message. The reply's app header lands in rhdr and
  * its data in rbuf. Returns the reply data length, or a negative errno
  * (-EIO for transport errors and session loss).
  */
@@ -72,26 +77,39 @@ static int _call(const void *hdr, uint32_t hdr_len, const void *data, uint32_t d
 }
 
 /*
- * Handles. Server handles are server-wide (R11); after a session loss
- * (R14b) every handle of the old session is invalid. Handles this module
- * opened are tracked with their session generation (and, for IOMAN, the
- * file position used for offset READ/WRITE). Handles opened elsewhere (the
- * EE loader, for FHI) are valid only while no session was lost.
+ * Handles. Server handles are server-wide (R11). After a session loss
+ * (R14b) every handle of the old session is invalid, and a restarted server
+ * gives out the same numbers again. So IOMAN's handles are indexes into
+ * g_handles, which has the server's handle, its session generation and the
+ * file position used for offset READ/WRITE. Handles opened elsewhere (the EE
+ * loader, for FHI) are valid only while no session was lost.
  */
 #ifdef FEATURE_UDPFS_IOMAN
 #define MAX_TRACKED 16
+#ifdef FEATURE_UDPFS_POPS
+/* PS1 games keep their memory card open, and can't open it again or repeat
+ * a request. The server has every write it answered on its disk. */
+#define REOPEN_WRITABLE 1
+#define REOPEN_TRIES    4
+#else
+#define REOPEN_WRITABLE 0
+#define REOPEN_TRIES    1
+#endif
 typedef struct
 {
-    int32_t handle;
+    int32_t server; /* the server's handle */
     uint32_t gen;
     int64_t pos;
     uint64_t size;
     uint8_t read_only;
+    uint8_t reopen; /* access mode for _reopen, 0 = not reopened */
     uint8_t used;
+    char path[UDPFS_MAX_PATH]; /* for _reopen */
 } tracked_t;
 static tracked_t g_handles[MAX_TRACKED];
 
-/* NHDDL keeps nested directories open as it recurses. Beyond four, DREAD returns one entry at a time. */
+/* NHDDL keeps nested directories open as it recurses. Past four, DREAD
+ * returns one entry at a time. */
 #define DREAD_PAGE_SLOTS 4
 #define DREAD_PAGE_BYTES 4096
 typedef struct
@@ -108,46 +126,13 @@ static dread_page_t g_dread_pages[DREAD_PAGE_SLOTS];
 
 static tracked_t *_track_find(int32_t h)
 {
-    int i;
-    for (i = 0; i < MAX_TRACKED; i++)
-        if (g_handles[i].used && g_handles[i].handle == h)
-            return &g_handles[i];
-    return NULL;
+    return h >= 0 && h < MAX_TRACKED && g_handles[h].used ? &g_handles[h] : NULL;
 }
 
 static int _handle_ok(int32_t h)
 {
-    tracked_t *t;
-    if (h < 0)
-        return 0;
-    t = _track_find(h);
-    if (t)
-        return t->gen == udprdma_session_gen(g_socket);
-    return udprdma_session_gen(g_socket) == 0;
-}
-
-static void _track_add(int32_t h, int64_t pos, uint64_t size, int read_only)
-{
-    int i;
     tracked_t *t = _track_find(h);
-    for (i = 0; t == NULL && i < MAX_TRACKED; i++)
-        if (!g_handles[i].used)
-            t = &g_handles[i];
-    if (t == NULL)
-        t = &g_handles[h % MAX_TRACKED]; /* full: evict (it falls back to gen 0 rules) */
-    t->used = 1;
-    t->handle = h;
-    t->gen = udprdma_session_gen(g_socket);
-    t->pos = pos;
-    t->size = size;
-    t->read_only = read_only;
-}
-
-static void _track_del(int32_t h)
-{
-    tracked_t *t = _track_find(h);
-    if (t)
-        t->used = 0;
+    return t != NULL && t->gen == udprdma_session_gen(g_socket);
 }
 #else
 /* BD and FHI open no handles themselves (nothing is tracked): every handle
@@ -159,7 +144,8 @@ static int _handle_ok(int32_t h)
 #endif
 
 /*
- * Core UDPFS initialization (socket + v2 HELLO / payload probe)
+ * Core UDPFS initialization: module arguments, then the socket and the v2
+ * HELLO / payload probe
  */
 void udpfs_core_set_payload_hint(uint16_t hint)
 {
@@ -193,6 +179,9 @@ static int resolve_server(void *ctx, const char *name, int retry, uint32_t *ip)
 {
     int r;
     (void)ctx;
+#ifdef FEATURE_UDPFS_POPS
+    retry = 0; /* it has no resolver */
+#endif
     printf("UDPFS: looking up %s\n", name);
     while ((r = ms_dns_resolve(name, ip)) != 0) {
         if (!retry)
@@ -308,8 +297,8 @@ int udpfs_core_is_connected(void)
 #ifdef FEATURE_UDPFS_IOMAN
 
 /* The request path (OPEN, GETSTAT, MKDIR/REMOVE/RMDIR) or the reply name
- * (DREAD): one buffer, as every user holds _buf_lock from request to
- * reply. */
+ * (DREAD without a page). One buffer is enough, as every user holds _buf_lock
+ * from request to reply. */
 static uint8_t g_path_buf[UDPFS_MAX_PATH + 4] __attribute__((aligned(4)));
 /* Guards the path buffer and directory pages from request to reply.
  * The transport uses request data in place, including on re-issue.
@@ -368,46 +357,120 @@ static int _path_op(uint8_t msg_type, const char *path, uint16_t mode)
     return reply.result;
 }
 
-int udpfs_core_open(const char *path, int flags, int mode, int is_dir, int32_t *handle_out)
+/* OPEN: the server's handle and the size. The caller holds _buf_lock. */
+static int _open_req(const char *path, int flags, int mode, int is_dir, int32_t *server, uint64_t *size)
 {
     udpfs_msg_open_req_t req;
     uint8_t rbuf[60] __attribute__((aligned(4)));
     udpfs_msg_open_reply_t *reply = (udpfs_msg_open_reply_t *)rbuf;
     uint32_t plen, gh;
-    uint64_t size;
-    int64_t pos = 0;
     int ret;
 
-    M_DEBUG("udpfs_core_open(%s, is_dir=%d)\n", path, is_dir);
-    if (!udprdma_is_connected(g_socket))
-        return g_socket ? -EIO : -ENODEV;
-    _buf_lock();
-    if ((ret = _path_data(path, &plen)) < 0) {
-        _buf_unlock();
+    if ((ret = _path_data(path, &plen)) < 0)
         return ret;
-    }
     req.msg_type = UDPFS_MSG_OPEN_REQ;
     req.is_dir = is_dir ? 1 : 0;
     req.flags = flags;
     req.mode = mode;
     ret = _call(&req, sizeof(req), g_path_buf, plen, NULL, 0, rbuf, sizeof(rbuf), 1, &gh);
     if (ret < 0)
-        goto out;
-    if (gh < 20 || reply->msg_type != UDPFS_MSG_OPEN_REPLY) {
-        ret = -EIO;
+        return ret;
+    if (gh < 20 || reply->msg_type != UDPFS_MSG_OPEN_REPLY)
+        return -EIO;
+    if (reply->handle < 0)
+        return reply->handle;
+    *server = reply->handle;
+    *size = ((uint64_t)reply->hisize << 32) | reply->size;
+    return 0;
+}
+
+static void _close_req(int32_t server)
+{
+    udpfs_msg_close_req_t req;
+    udpfs_msg_close_reply_t reply;
+
+    req.msg_type = UDPFS_MSG_CLOSE_REQ;
+    req.reserved[0] = req.reserved[1] = req.reserved[2] = 0;
+    req.handle = server;
+    _call(&req, sizeof(req), NULL, 0, NULL, 0, &reply, sizeof(reply), 1, NULL);
+}
+
+/* Open t's file again in the current session. The position stays. A file of
+ * another size is not the one that was open, unless we were writing to it. */
+static int _reopen(tracked_t *t)
+{
+    uint32_t gen;
+    uint64_t size;
+    int32_t server;
+    int ret = 0, tries = REOPEN_TRIES;
+
+    _buf_lock();
+    while (t->gen != (gen = udprdma_session_gen(g_socket)) && tries-- > 0) { /* else another thread did it */
+        ret = _open_req(t->path, t->reopen, 0, 0, &server, &size);
+        if (ret == 0 && t->read_only && size != t->size) {
+            _close_req(server);
+            ret = -EIO;
+        }
+        if (ret == 0) {
+            t->server = server;
+            t->gen = gen;
+        }
+        printf("UDPFS: session lost, reopening %s: %d\n", t->path, ret);
+        if (gen == udprdma_session_gen(g_socket))
+            break; /* the session wasn't lost again */
+    }
+    _buf_unlock();
+    return ret;
+}
+
+/* The tracked handle, usable in the current session. Without REOPEN_WRITABLE,
+ * files open for writing are not reopened: the server may have lost what was
+ * written to them. */
+static int _handle_get(int32_t h, tracked_t **t)
+{
+    *t = _track_find(h);
+    if (_handle_ok(h))
+        return 0;
+    return *t != NULL && (*t)->reopen ? _reopen(*t) : -EBADF;
+}
+
+/* After a failed request: whether the session was lost and the handle is
+ * usable again, to repeat the request. */
+static int _recovered(int32_t h, tracked_t **t, int *tries)
+{
+    return (*tries)-- > 0 && !_handle_ok(h) && _handle_get(h, t) == 0;
+}
+
+int udpfs_core_open(const char *path, int flags, int mode, int is_dir, int32_t *handle_out)
+{
+    tracked_t *t;
+    uint32_t gen;
+    int32_t h;
+    int ret;
+
+    M_DEBUG("udpfs_core_open(%s, is_dir=%d)\n", path, is_dir);
+    if (!udprdma_is_connected(g_socket))
+        return g_socket ? -EIO : -ENODEV;
+    _buf_lock();
+    for (h = 0; h < MAX_TRACKED && g_handles[h].used; h++)
+        ;
+    if (h == MAX_TRACKED) {
+        ret = -EMFILE;
         goto out;
     }
-    if (reply->handle < 0) {
-        ret = reply->handle;
+    t = &g_handles[h];
+    gen = udprdma_session_gen(g_socket);
+    ret = _open_req(path, flags, mode, is_dir, &t->server, &t->size);
+    if (ret < 0)
         goto out;
-    }
-    size = ((uint64_t)reply->hisize << 32) | reply->size;
-    if (flags & 0x0100) /* O_APPEND: offset writes start at the end */
-        pos = (int64_t)size;
+    t->gen = gen;
+    t->pos = flags & 0x0100 ? (int64_t)t->size : 0; /* O_APPEND: offset writes start at the end */
     /* The write bit is set for both FIO_O_WRONLY and FIO_O_RDWR. */
-    _track_add(reply->handle, pos, size, !is_dir && !(flags & FIO_O_WRONLY));
-    *handle_out = reply->handle;
-    ret = 0;
+    t->read_only = !is_dir && !(flags & FIO_O_WRONLY);
+    t->reopen = t->read_only ? FIO_O_RDONLY : REOPEN_WRITABLE && !is_dir ? flags & FIO_O_RDWR : 0;
+    memcpy(t->path, g_path_buf, sizeof(t->path));
+    t->used = 1;
+    *handle_out = h;
 out:
     _buf_unlock();
     return ret;
@@ -415,8 +478,9 @@ out:
 
 int udpfs_core_close(int32_t handle)
 {
-    udpfs_msg_close_req_t req;
-    udpfs_msg_close_reply_t reply;
+    tracked_t *t = _track_find(handle);
+    int ok = _handle_ok(handle);
+    int32_t server = ok ? t->server : -1;
     unsigned int i;
 
     _buf_lock();
@@ -425,30 +489,33 @@ int udpfs_core_close(int32_t handle)
             g_dread_pages[i].used = 0;
     _buf_unlock();
 
+    if (t != NULL)
+        t->used = 0;
     if (!udprdma_is_connected(g_socket))
         return g_socket ? -EIO : -ENODEV;
-    if (!_handle_ok(handle)) {
-        _track_del(handle);
+    if (!ok)
         return -EBADF;
-    }
-    req.msg_type = UDPFS_MSG_CLOSE_REQ;
-    req.reserved[0] = req.reserved[1] = req.reserved[2] = 0;
-    req.handle = handle;
-    _call(&req, sizeof(req), NULL, 0, NULL, 0, &reply, sizeof(reply), 1, NULL);
-    _track_del(handle);
+    _close_req(server);
     return 0;
+}
+
+int32_t udpfs_core_server_handle(int32_t handle)
+{
+    tracked_t *t;
+    int ret = _handle_get(handle, &t);
+    return ret < 0 ? ret : t->server;
 }
 
 /* Offset READ at the tracked position (64 KiB per request, sequential). */
 int udpfs_core_read(int32_t handle, void *buffer, int size)
 {
     tracked_t *t;
-    int total = 0;
+    int total = 0, tries = REOPEN_TRIES, err;
 
     if (!udprdma_is_connected(g_socket))
         return g_socket ? -EIO : -ENODEV;
-    if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
-        return -EBADF;
+    if ((err = _handle_get(handle, &t)) < 0)
+        return err;
     while (size > 0) {
         udpfs_msg_rw_req_v2_t req;
         udpfs_msg_result_reply_t res;
@@ -457,11 +524,13 @@ int udpfs_core_read(int32_t handle, void *buffer, int size)
 
         req.msg_type = UDPFS_MSG_READ_REQ;
         req.reserved[0] = req.reserved[1] = req.reserved[2] = 0;
-        req.handle = handle;
+        req.handle = t->server;
         req.size = chunk;
         req.offset_lo = (uint32_t)t->pos;
         req.offset_hi = (uint32_t)((uint64_t)t->pos >> 32);
         ret = _call(&req, sizeof(req), NULL, 0, buffer, chunk, &res, sizeof(res), 0, &gh);
+        if (ret < 0 && _recovered(handle, &t, &tries))
+            continue;
         if (ret < 0 || gh < sizeof(res) || res.msg_type != UDPFS_MSG_RESULT_REPLY)
             return total > 0 ? total : -EIO;
         if (res.result < 0)
@@ -482,12 +551,12 @@ int udpfs_core_read(int32_t handle, void *buffer, int size)
 int udpfs_core_write(int32_t handle, const void *buffer, int size)
 {
     tracked_t *t;
-    int total = 0;
+    int total = 0, tries = REOPEN_TRIES, err;
 
     if (!udprdma_is_connected(g_socket))
         return g_socket ? -EIO : -ENODEV;
-    if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
-        return -EBADF;
+    if ((err = _handle_get(handle, &t)) < 0)
+        return err;
     while (size > 0) {
         udpfs_msg_rw_req_v2_t req;
         udpfs_msg_write_done_t done;
@@ -496,11 +565,13 @@ int udpfs_core_write(int32_t handle, const void *buffer, int size)
 
         req.msg_type = UDPFS_MSG_WRITE_REQ;
         req.reserved[0] = req.reserved[1] = req.reserved[2] = 0;
-        req.handle = handle;
+        req.handle = t->server;
         req.size = chunk;
         req.offset_lo = (uint32_t)t->pos;
         req.offset_hi = (uint32_t)((uint64_t)t->pos >> 32);
         ret = _call(&req, sizeof(req), buffer, chunk, NULL, 0, &done, sizeof(done), 1, &gh);
+        if (ret < 0 && _recovered(handle, &t, &tries))
+            continue; /* the same bytes at the same offset */
         if (ret < 0 || gh < sizeof(done) || done.msg_type != UDPFS_MSG_WRITE_DONE)
             return total > 0 ? total : -EIO;
         if (done.result < 0)
@@ -515,7 +586,8 @@ int udpfs_core_write(int32_t handle, const void *buffer, int size)
     return total;
 }
 
-/* Offset I/O keeps the position locally. Writable handles query the current size for SEEK_END. */
+/* Offset I/O keeps the position locally. SEEK_END on a handle that is not
+ * read-only asks the server for the current size. */
 int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
 {
     udpfs_msg_lseek_req_t req;
@@ -523,12 +595,12 @@ int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
     tracked_t *t;
     int64_t pos;
     uint32_t gh;
-    int ret;
+    int ret, tries = REOPEN_TRIES;
 
     if (!udprdma_is_connected(g_socket))
         return g_socket ? -EIO : -ENODEV;
-    if (!_handle_ok(handle) || (t = _track_find(handle)) == NULL)
-        return -EBADF;
+    if ((ret = _handle_get(handle, &t)) < 0)
+        return ret;
     if (whence == SEEK_SET || whence == SEEK_CUR || (whence == SEEK_END && t->read_only)) {
         int64_t base = whence == SEEK_CUR ? t->pos : 0;
         if (whence == SEEK_END) {
@@ -547,10 +619,12 @@ int64_t udpfs_core_lseek(int32_t handle, int64_t offset, int whence)
     req.msg_type = UDPFS_MSG_LSEEK_REQ;
     req.whence = whence;
     req.reserved = 0;
-    req.handle = handle;
     req.offset_lo = (int32_t)(offset & 0xFFFFFFFF);
     req.offset_hi = (int32_t)(offset >> 32);
-    ret = _call(&req, sizeof(req), NULL, 0, NULL, 0, &reply, sizeof(reply), 1, &gh);
+    do {
+        req.handle = t->server;
+        ret = _call(&req, sizeof(req), NULL, 0, NULL, 0, &reply, sizeof(reply), 1, &gh);
+    } while (ret < 0 && _recovered(handle, &t, &tries));
     if (ret < 0)
         return ret;
     if (gh < sizeof(reply) || reply.msg_type != UDPFS_MSG_LSEEK_REPLY)
@@ -652,7 +726,7 @@ int udpfs_core_dread(int32_t handle, iox_stat_t *stat, char *name, int name_max)
     req.msg_type = UDPFS_MSG_DREAD_REQ;
     req.flags = page != NULL ? UDPFS_DREAD_F_PAGE : 0;
     req.reserved = 0;
-    req.handle = handle;
+    req.handle = _track_find(handle)->server;
     req.max_data = page != NULL ? sizeof(page->data) : 0;
     buf = page != NULL ? page->data : g_path_buf;
     buf_size = page != NULL ? req.max_data : sizeof(g_path_buf);
@@ -819,7 +893,7 @@ int udpfs_core_bread(int32_t handle, uint64_t sector, void *buffer, uint32_t cou
             req.sector_nr_lo = (uint32_t)(sec & 0xFFFFFFFF);
             req.sector_nr_hi = (uint32_t)(sec >> 32);
             q[k].n = n;
-            /* post the reply buffer, then send (spec order) */
+            /* Post the reply buffer, then send (spec order). */
             if (udprdma_post_recv_wait(g_socket, &q[k].id, (uint8_t *)buffer + issued * sector_size,
                                        n * sector_size, &q[k].res, sizeof(q[k].res), 0) != UDPRDMA_OK) {
                 err = -EIO;
@@ -846,7 +920,7 @@ int udpfs_core_bread(int32_t handle, uint64_t sector, void *buffer, uint32_t cou
                 uint32_t got = (uint32_t)r / sector_size;
                 good += got < q[head].n ? got : q[head].n;
                 if ((uint32_t)r < q[head].n * sector_size) {
-                    /* Short (end of device): stop issuing; report what was read. */
+                    /* Short (end of device): stop issuing and report what was read. */
                     short_read = 1;
                 }
             }

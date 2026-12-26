@@ -2,6 +2,7 @@
 #include <debug.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 
 // Logs to debug screen and debug console
 void logString(const char *str, ...) {

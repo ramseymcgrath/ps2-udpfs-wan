@@ -1,5 +1,19 @@
 # UDPRDMA Protocol Specification
 
+> **This describes v1.** The PS2 modules in this repo use v2, and udpfsd speaks v2 with `-v2`. The two don't work together. The v2 packet format is defined in [`udprdma2/wire.go`](../../../udpfsd/udprdma2/wire.go), and its signed HELLO in [`udprdma2/auth.go`](../../../udpfsd/udprdma2/auth.go).
+>
+> What changed in v2:
+>
+> | | v1 | v2 |
+> |---|---|---|
+> | Service ID for UDPFS | 0xF5F5 | 0xF5F7 |
+> | Ports | 62966 for discovery, any port for data | 62976 for discovery, 62977 for data. A client can also connect straight to the data port |
+> | Packet types | DISCOVERY, INFORM, DATA | HELLO, HELLO_ACK, DATA, ACK |
+> | Lost packets | Go-Back-N with NACK | Selective repeat (the ACK lists what arrived) |
+> | Requests | One at a time | Several at once, matched by a 24-bit request ID |
+> | Connection | Tied to the client's address | A session ID, so the client's address can change |
+> | Sign-in | None | Optional HMAC-SHA-256 on the HELLO |
+
 **UDP Remote DMA** - A lightweight reliable transport protocol designed for the PS2 IOP. Provides service discovery and reliable data transfer over UDP with DMA-optimized packet structures.
 
 ## Design Goals

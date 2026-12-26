@@ -1,6 +1,8 @@
 package fs
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 )
@@ -28,9 +30,19 @@ func (s *Backend) createGameCard(hostPath string) bool {
 		return false
 	}
 	rel := s.rel(hostPath)
+	// Only a card that isn't there: one the server can't read, or a symlink to
+	// one, has saves the template must not replace.
+	if _, err := s.root.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
+		logger().Warn("vmc: can't read the card", "path", rel, "err", err)
+		return false
+	}
 	if s.vmcTemplate == "" || !gameCardName.MatchString(filepath.Base(hostPath)) {
 		logger().Info("vmc: card doesn't exist and isn't made", "path", rel,
 			"why", map[bool]string{true: "no -vmc-template", false: "not a <title ID>_<slot>.bin name"}[s.vmcTemplate == ""])
+		return false
+	}
+	if !s.canWrite(hostPath) {
+		logger().Warn("vmc: can't make the card: not in a writable folder", "path", rel)
 		return false
 	}
 	template := filepath.Join(filepath.Dir(rel), s.vmcTemplate)

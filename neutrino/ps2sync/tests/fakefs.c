@@ -93,6 +93,56 @@ static int f_write_all(void *ctx, const char *path, const uint8_t *buf, uint32_t
     return 0;
 }
 
+static int f_read_at(void *ctx, const char *path, uint32_t off, uint8_t *buf, uint32_t len)
+{
+    fakefs_t *f = (fakefs_t *)ctx;
+    ff_node_t *n;
+    if (hit(f->fail_read, path))
+        return -5;
+    n = fakefs_get(f, path);
+    if (!n || n->is_dir)
+        return SYNC_ENOENT;
+    if (off >= n->len)
+        return 0;
+    if (len > n->len - off)
+        len = n->len - off;
+    memcpy(buf, n->data + off, len);
+    return (int)len;
+}
+
+/* like FatFs: a write past the end fills up to it with garbage */
+static int f_write_at(void *ctx, const char *path, uint32_t off, const uint8_t *buf, uint32_t len)
+{
+    fakefs_t *f = (fakefs_t *)ctx;
+    ff_node_t *n;
+    f->writes++;
+    if (hit(f->fail_write, path))
+        return -5;
+    n = fakefs_get(f, path);
+    if (!n && (!parent_ok(f, path) || !(n = alloc_node(f, path))))
+        return SYNC_ENOENT;
+    if (n->is_dir)
+        return -21;
+    if (off == 0)
+        n->len = 0;
+    if (off + len > n->len) {
+        n->data = (uint8_t *)realloc(n->data, off + len);
+        if (off > n->len)
+            memset(n->data + n->len, 0xee, off - n->len);
+        n->len = off + len;
+    }
+    memcpy(n->data + off, buf, len);
+    if (hit(f->corrupt_write, path))
+        n->data[off + len / 2] ^= 0x5a;
+    return 0;
+}
+
+static int f_size(void *ctx, const char *path)
+{
+    ff_node_t *n = fakefs_get((fakefs_t *)ctx, path);
+    return !n || n->is_dir ? SYNC_ENOENT : (int)n->len;
+}
+
 static int f_remove(void *ctx, const char *path)
 {
     fakefs_t *f = (fakefs_t *)ctx;
@@ -166,6 +216,9 @@ void fakefs_init(fakefs_t *f, vfs_t *v)
     v->ctx = f;
     v->read_all = f_read_all;
     v->write_all = f_write_all;
+    v->read_at = f_read_at;
+    v->write_at = f_write_at;
+    v->size = f_size;
     v->remove = f_remove;
     v->rename = f_rename;
     v->mkdir = f_mkdir;

@@ -20,8 +20,8 @@
  * @param prev_ip address from an earlier lease to confirm first (RFC 2131
  *                INIT-REBOOT), 0 = start with DISCOVER
  * @param lease   filled on success, may be NULL
- * @return 0 on success; -1 when no lease was obtained, in which case the
- *         address ministack had before the call is restored
+ * @return 0 on success, or -1 when no lease was obtained. The address
+ *         ministack had before the call is then restored.
  */
 int dhcp_acquire(uint32_t prev_ip, dhcp_reply_t *lease);
 

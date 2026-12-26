@@ -1,5 +1,5 @@
-/* rxc_copy (op_copy's FIFO placement): every destination alignment and
- * length up to a full frame. The fake FIFO enforces the smap_fifo_read
+/* rxc_copy (op_copy's FIFO placement): every destination alignment, with
+ * lengths up to a full frame. The fake FIFO enforces the smap_fifo_read
  * contract (4-aligned destination, whole words, forwards only) and the
  * test checks the bytes, the buffer bounds and the FIFO read pattern
  * (same bytes as one read of len rounded up to a word). */

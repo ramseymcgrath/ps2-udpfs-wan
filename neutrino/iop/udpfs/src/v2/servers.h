@@ -5,8 +5,9 @@
 
 #define UDPFS_SERVER_FAST_TIMEOUT_MS 3000
 
-/* Call ms_dns_resolve once unless retry is set for the last valid entry
- * with no timeout. Both callbacks return 0 on success. */
+/* Both callbacks return 0 on success. resolve looks a name up once, or until
+ * it works when retry is set. Only the last valid entry gets retry, and only
+ * without a timeout. */
 typedef int (*udpfs_resolve_fn)(void *ctx, const char *name, int retry, uint32_t *ip);
 typedef int (*udpfs_connect_fn)(void *ctx, uint32_t ip, uint16_t port, uint32_t timeout_ms);
 

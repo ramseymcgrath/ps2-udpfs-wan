@@ -1,6 +1,8 @@
 # Wireshark dissector for UDPRDMA / UDPFS
 
-Decodes UDP traffic for the UDPRDMA and UDPFS protocols.
+Decodes UDP traffic for the UDPRDMA and UDPFS protocols, version 1 (UDP port 62966).
+
+**It can't decode v2** (`udpfsd -v2`, ports 62976 and 62977), which the PS2 programs in this repo use. The packet format of v2 is in [`wire.go`](../../udprdma2/wire.go).
 
 - **UDPRDMA**: 2-byte base header (packet type + 12-bit seq_nr). Then:
   - **DISCOVERY (0)** / **INFORM (1)**: 4-byte header (service_id, reserved). Server IP is the packet source.
@@ -23,7 +25,7 @@ Decodes UDP traffic for the UDPRDMA and UDPFS protocols.
 In Wireshark’s init file (e.g. `%APPDATA%\Wireshark\init.lua` or `~/.wireshark/init.lua`), add:
 
 ```lua
-dofile("/path/to/udpfs-go/docs/wireshark/udpfs_udprdma.lua")
+dofile("/path/to/ps2-udpfs-wan/udpfsd/docs/wireshark/udpfs_udprdma.lua")
 ```
 
 Then restart Wireshark or run *Analyze → Reload Lua Plugins*.

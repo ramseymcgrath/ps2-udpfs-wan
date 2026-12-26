@@ -22,10 +22,10 @@ type Config struct {
 	BurstLoss     float64       // per-packet probability of entering the bad state
 	BurstLen      float64       // mean bad-state length in packets
 	Reorder       float64       // probability a packet is delayed past its successor
-	// RateBps is the serialization rate in bits/s; 0 = unlimited.
+	// RateBps is the serialization rate in bits/s (0 = unlimited).
 	RateBps int64
 	// QueueLen bounds the packets waiting behind the rate limiter (including
-	// the one being serialized): a packet arriving when QueueLen are queued
+	// the one being serialized). A packet arriving when QueueLen are queued
 	// is dropped (drop-tail). 0 = unbounded: a sender faster than RateBps
 	// sees ever-growing latency and no drops. Ignored without RateBps.
 	QueueLen int

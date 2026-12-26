@@ -1,4 +1,4 @@
-// statsdsink: test-only DogStatsD UDP listener; appends every datagram to a
+// statsdsink: test-only DogStatsD UDP listener. It appends every datagram to a
 // file, one per line. Usage: statsdsink 127.0.0.1:PORT OUTFILE
 package main
 

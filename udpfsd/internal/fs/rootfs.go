@@ -14,6 +14,7 @@ import (
 type rootFS interface {
 	OpenFile(name string, flag int, perm os.FileMode) (*os.File, error)
 	Stat(name string) (os.FileInfo, error)
+	Lstat(name string) (os.FileInfo, error)
 	Mkdir(name string, perm os.FileMode) error
 	MkdirAll(name string, perm os.FileMode) error
 	Remove(name string) error
@@ -29,6 +30,7 @@ func (r hostRoot) OpenFile(name string, flag int, perm os.FileMode) (*os.File, e
 	return os.OpenFile(r.path(name), flag, perm)
 }
 func (r hostRoot) Stat(name string) (os.FileInfo, error)     { return os.Stat(r.path(name)) }
+func (r hostRoot) Lstat(name string) (os.FileInfo, error)    { return os.Lstat(r.path(name)) }
 func (r hostRoot) Mkdir(name string, perm os.FileMode) error { return os.Mkdir(r.path(name), perm) }
 func (r hostRoot) MkdirAll(name string, perm os.FileMode) error {
 	return os.MkdirAll(r.path(name), perm)
@@ -56,6 +58,9 @@ func (s *Backend) readDir(hostPath string) ([]os.DirEntry, error) {
 	}
 	defer d.Close()
 	entries, err := d.ReadDir(-1)
+	if hostPath == s.fsRoot {
+		entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == ChecksumPath })
+	}
 	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	return entries, err
 }

@@ -19,6 +19,7 @@
 #include "ps2logo.h"
 #include "util.h"
 #include "asm.h"
+#include "reset.h"
 #include "cheat_api.h"
 #include "gsm_api.h"
 #include "eecore_config.h"

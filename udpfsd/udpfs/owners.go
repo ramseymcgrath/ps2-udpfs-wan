@@ -35,7 +35,7 @@ func (o *HandleOwners) set(h int32, ip netip.Addr) {
 }
 
 // open runs the backend open and records ip as the owner of the new
-// handle in one step. A slot the backend evicted and handed out again
+// handle in one step. A slot that was closed and handed out again
 // moves to its new opener, and no close or ownership check can run in
 // between.
 func (o *HandleOwners) open(ip netip.Addr, fn func() (int32, StatInfo, error)) (int32, StatInfo, error) {
