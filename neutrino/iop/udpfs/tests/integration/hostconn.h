@@ -1,7 +1,7 @@
 /*
  * Host (Linux) glue for the v2 connection core: the same role as
  * src/udprdma.c on the IOP, over a UDP socket and pthreads.
- *   - network thread: ppoll on the socket and a wake pipe; every received
+ *   - network thread: ppoll on the socket and a wake pipe. Every received
  *     datagram goes to conn_rx (copy = memcpy), then conn_poll runs.
  *   - waiters: a mutex + condvar broadcast on every slot/state wake.
  *   - R13: a mutex serializes mutating calls, as udprdma_call does.
@@ -32,16 +32,16 @@ typedef struct
     uint8_t rxbuf[2048];
 } hostconn_t;
 
-/* Bind a UDP socket, start the network thread and probe the server at
- * disc_ip:disc_port (host order); timeout_ms 0 waits without limit, as
- * udpfs_fhi does (logs every 10 s). 0 on success. */
 /* Before hc_open: sign HELLOs with key as device mac (a server with -keys). */
 void hc_set_auth(const uint8_t key[CONN_AUTH_KEY_LEN], const uint8_t mac[6]);
+/* Bind a UDP socket, start the network thread and probe the server at
+ * disc_ip:disc_port (host order). timeout_ms 0 waits without limit, as
+ * udpfs_fhi does (logs every 10 s). 0 on success. */
 int hc_open(hostconn_t *h, uint32_t disc_ip, uint16_t disc_port, uint16_t hint, uint32_t timeout_ms);
 void hc_close(hostconn_t *h);
 
 /* post + send + wait (no timeout). Returns the reply data length or a
- * CONN_E* error; *rhdr_len gets the reply header length. */
+ * CONN_E* error. *rhdr_len gets the reply header length. */
 int hc_call(hostconn_t *h, const void *hdr, uint32_t hdr_len, const void *data, uint32_t data_len,
             void *rbuf, uint32_t rcap, void *rhdr, uint32_t rhcap, int mutating, uint32_t *rhdr_len);
 
@@ -49,12 +49,12 @@ int hc_call(hostconn_t *h, const void *hdr, uint32_t hdr_len, const void *data, 
 int hc_start(hostconn_t *h, const void *hdr, uint32_t hdr_len, void *rbuf, uint32_t rcap,
              void *rhdr, uint32_t rhcap, uint32_t *id);
 int hc_wait(hostconn_t *h, uint32_t id, uint32_t *rhdr_len);
-/* As hc_wait, at most timeout_ms (0 = forever): CONN_EAGAIN on timeout
- * (still posted). CONN_EINVAL: id unknown (another thread took it). */
-/* conn_post, waiting while all slots are busy (timeout_ms, 0 = forever);
+/* conn_post, waiting while all slots are busy (timeout_ms, 0 = forever).
  * CONN_ENOSLOT on timeout. hc_call uses it with no limit. */
 int hc_post_wait(hostconn_t *h, void *rbuf, uint32_t rcap, void *rhdr, uint32_t rhcap, uint32_t *id,
                  uint32_t timeout_ms);
+/* As hc_wait, at most timeout_ms (0 = forever): CONN_EAGAIN on timeout
+ * (still posted). CONN_EINVAL: id unknown (another thread took it). */
 int hc_wait_timeout(hostconn_t *h, uint32_t id, uint32_t timeout_ms, uint32_t *rhdr_len);
 int hc_cancel(hostconn_t *h, uint32_t id);
 

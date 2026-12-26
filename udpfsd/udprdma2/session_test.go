@@ -12,8 +12,8 @@ import (
 	"github.com/pcm720/udpfsd/internal/linkemu"
 )
 
-// pair joins a client Session and a server Session with two emulated links.
-// Links are closed before the sessions at cleanup.
+// testPair joins a client Session and a server Session with two emulated
+// links. Links are closed before the sessions at cleanup.
 type testPair struct {
 	cli, srv *Session
 	c2s, s2c *linkemu.Link
@@ -209,7 +209,7 @@ func TestOutage60s(t *testing.T) {
 }
 
 func TestDeadPeer(t *testing.T) {
-	// Outage covers the first 4 s; dead-peer fires at 2 s. After Reset (what
+	// Outage covers the first 4 s, dead-peer fires at 2 s. After Reset (what
 	// HELLO does) the same Sessions must work again once the link is back.
 	lc := linkemu.Config{Delay: 10 * time.Millisecond, Outages: []linkemu.Outage{{At: 0, For: 4 * time.Second}}}
 	p := newPair(t, lc, lc, Config{}, Config{DeadPeer: 2 * time.Second})
@@ -289,7 +289,8 @@ func TestRTOClamp(t *testing.T) {
 	if r.get() != rtoMax {
 		t.Fatal("not at cap")
 	}
-	// Karn: the caller only samples fresh packets; a fresh sample clears backoff.
+	// Karn: the caller only samples fresh packets. A fresh sample clears
+	// backoff.
 	r.sample(10 * time.Millisecond)
 	if g := r.get(); g != rtoMin {
 		t.Fatalf("sample did not clear backoff: %v", g)
@@ -321,8 +322,8 @@ func TestKarnNoSampleFromRetransmit(t *testing.T) {
 	}
 }
 
-// collector records packets a Session transmits (send may be called from
-// several goroutines).
+// collector counts the ACKs a Session sends (send may be called from several
+// goroutines).
 type collector struct {
 	mu   sync.Mutex
 	acks int
@@ -502,5 +503,16 @@ func TestDoneClosedByClose(t *testing.T) {
 	case <-s.Done():
 	case <-time.After(time.Second):
 		t.Fatal("Done not closed")
+	}
+}
+
+// An offset past what an int holds on 32-bit is dropped like any other
+// oversize one. Only GOARCH=386 and other 32-bit builds can fail this.
+func TestIncomingOffsetOver2GDropped(t *testing.T) {
+	s := NewSession(Config{DeliverUnposted: true, Epoch: 1}, func([]byte) error { return nil })
+	defer s.Close()
+	s.OnPacket(MarshalData(Data{Seq: 1, RequestID: 1, Epoch: 1, Offset: 0xFFFFFFF0, Flags: FlagFIRST, Payload: []byte("abcd")}))
+	if n := s.Stats().DroppedOversize; n != 1 {
+		t.Fatalf("DroppedOversize = %d", n)
 	}
 }

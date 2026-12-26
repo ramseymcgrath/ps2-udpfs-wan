@@ -6,19 +6,18 @@
  *   1. Classify and copy cached data under the lock. Wait for the fill
  *      signal if the whole range is covered but some data is in flight.
  *      Fetch a single uncovered range by read-through or direct BREAD.
- *   2. ra_on_read feeds the stream detector and issues the new prefetches
- *      at once (post + send are non-blocking), at most pf_max in flight so
- *      demand reads and the one mutating request always find a transport
- *      slot ("demand jumps the queue": prefetch never takes the last
- *      slots, and a demand read never waits behind prefetch issuing).
+ *   2. ra_on_read feeds the stream detector and returns the new prefetches,
+ *      which go out at once (post + send are non-blocking). At most pf_max
+ *      are in flight: prefetch never takes the last transport slots, so
+ *      demand reads and the one mutating request don't wait behind it.
  * The worker (prefetch thread) is the only collector of prefetch replies:
  * it waits on the oldest fill, completes it (also when the transport says
- * the id is gone or failed: no buffer is owned any more), signals
- * fill_gen and tops the newest stream's window up (ra_refill).
+ * the id is gone or failed, as nothing writes the buffer any more), signals
+ * fill_gen and tops up the newest stream's window (ra_refill).
  * Prefetch gives up if no transport slot is free. Demand reads wait for
  * one within the read limit.
  *
- * Read limit: a demand read gives up after rlim_ms (RP_ERLIM); its own
+ * Read limit: a demand read gives up after rlim_ms (RP_ERLIM). Its own
  * transport requests are cancelled, in-flight prefetches stay with the
  * worker. Writes never give up (ops.bwrite).
  */
@@ -119,7 +118,8 @@ static void mark(rp_t *rp, const void *buf, uint32_t len, int armed)
         rp->ops.fill_mark(rp->ops.ctx, buf, len, armed);
 }
 
-/* Only inspect a successful reply with data in the slot buffer. */
+/* For a successful reply with its data in buf: 1 = checksum matches, -1 = it
+ * does not, 0 = the reply has none. */
 static int fill_checksum(const uint8_t *res, const void *buf, uint32_t len)
 {
     uint32_t sum = get32(res) >> 8;
@@ -230,7 +230,7 @@ static void fill_complete(rp_t *rp, rp_fill_t *f, int r, int sum)
     signal_fill(rp);
 }
 
-/* Lock held. Issue k requests from ra; returns the number issued. A
+/* Lock held. Issue k requests from ra and return the number issued. A
  * request that cannot be issued, and every one after it, is aborted. */
 static int issue_all(rp_t *rp, ra_req_t *req, int k)
 {
@@ -288,7 +288,7 @@ static int budget(const rp_t *rp)
     if (rp->slot_waiters)
         return 0; /* a demand read waits for a transport slot: it goes first */
     if (rp->pf_off)
-        return 0; /* read-ahead gave up on bad checksums */
+        return 0; /* read-ahead is off */
     return b > ISSUE_MAX ? ISSUE_MAX : (int)b;
 }
 
@@ -369,7 +369,7 @@ static int post_rlim(rp_t *rp, void *buf, uint32_t cap, void *rhdr, uint32_t rhc
 }
 
 /* Lock held on entry and exit: wait (lock released) for the next fill
- * completion. RP_ETIMEDOUT only when the read limit is used up; 0 means
+ * completion. RP_ETIMEDOUT only when the read limit is used up. 0 means
  * probe again (a fill completed, or a wait slice ended). */
 static int wait_fill(rp_t *rp, uint32_t t0)
 {
@@ -377,8 +377,8 @@ static int wait_fill(rp_t *rp, uint32_t t0)
     if (left == 0)
         return RP_ETIMEDOUT;
     rp->ops.unlock(rp->ops.ctx);
-    /* Short slices: a waiter can miss a wake with several waiters (see
-     * udpfs_fhi.c o_fill_wait), so it re-checks at least every slice. */
+    /* Short slices: with several waiters one can miss a wake (see
+     * udpfs_fhi.c o_fill_wait), so re-check at least every slice. */
     rp->ops.fill_wait(rp->ops.ctx, &rp->fill_gen, seen, left < RP_FILL_SLICE_MS ? left : RP_FILL_SLICE_MS);
     rp->ops.lock(rp->ops.ctx);
     return 0;
@@ -693,10 +693,10 @@ void rp_worker_step(rp_t *rp, uint32_t wait_ms)
     if (r == RP_ETIMEDOUT)
         return; /* blocked wait_ms */
     /* A reply, an error, or RP_EGONE (the transport no longer knows the
-     * id, so nothing writes its buffer): complete it either way, so this
-     * step made progress and the next one waits on another fill. */
-    /* The slot stays FILLING while the owner checks the checksum outside
-     * the lock (about 2 ms per 64 KiB on the IOP). */
+     * id, so nothing writes its buffer): complete it either way, and the
+     * next step waits on another fill. The slot stays FILLING while we
+     * check the checksum outside the lock (about 2 ms per 64 KiB on the
+     * IOP). */
     gone = r == RP_EGONE;
     r = reply_result(oldest->res, rhl, r);
     if (r == (int)want)

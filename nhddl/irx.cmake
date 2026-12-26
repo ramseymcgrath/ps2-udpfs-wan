@@ -16,6 +16,7 @@ set(IRX_FILES
     iLinkman
     IEEE1394_bd_mini
     ps2hdd-bdm
+    ps2hdd
     ps2fs
 )
 
@@ -42,8 +43,8 @@ add_custom_command(
 
 
 # smap, ministack, udpfs_ioman
-# NEUTRINO_IOP_DIR: build these from a Neutrino tree's iop/ (ps2-netplay wan-v2
-# fork: UDPRDMA v2 transport) instead of the copied-in v1 sources.
+# NEUTRINO_IOP_DIR: build these from a Neutrino tree's iop/ (neutrino/iop in this
+# repo has the UDPRDMA v2 transport) instead of the v1 sources in iop/udpfs.
 set(NEUTRINO_IOP_DIR "" CACHE PATH "Neutrino iop/ directory for smap, ministack, udpfs")
 if(NEUTRINO_IOP_DIR)
     set(UDPFS_IOP_DIR ${NEUTRINO_IOP_DIR})

@@ -54,7 +54,7 @@ static void test_rxmap_gap_sack(void)
     CHECK_EQ(hi, 0);
     CHECK_EQ(m.received, 2);
 
-    /* bit 32 = cum+33, bit 63 = cum+64; cum+65 not reported */
+    /* bit 32 = cum+33, bit 63 = cum+64, cum+65 not reported */
     CHECK_EQ(rxmap_mark(&m, 3 + 33), 1);
     CHECK_EQ(rxmap_mark(&m, 3 + 64), 1);
     CHECK_EQ(rxmap_mark(&m, 3 + 65), 1);
@@ -92,7 +92,7 @@ static void test_rxmap_duplicate(void)
     CHECK_EQ(m.received, 1);
 }
 
-/* Review Focus 1: wrap across 4095 -> 0. */
+/* Wrap across 4095 -> 0. */
 static void test_rxmap_wrap(void)
 {
     rxmap_t m;
@@ -158,7 +158,7 @@ static void test_rxmap_window(void)
     CHECK_EQ(m.npkts, 1024);
 }
 
-/* Fill the full 1024 window in reverse; cum jumps once the hole closes. */
+/* Fill the full 1024 window in reverse. cum jumps once the hole closes. */
 static void test_rxmap_full_window(void)
 {
     rxmap_t m;

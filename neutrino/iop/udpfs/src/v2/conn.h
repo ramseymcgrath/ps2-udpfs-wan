@@ -1,5 +1,5 @@
 /*
- * UDPRDMA v2 client connection core (docs/specs/udprdma-v2-wire.md).
+ * UDPRDMA v2 client connection core. The packets are in wire2.h.
  *
  * Pure C, no IOP headers: the protocol state machine for one client
  * session. It covers HELLO payload probing, stall-driven resume and
@@ -31,17 +31,18 @@
 #include "hmac_sha256.h"
 
 #ifndef CONN_SLOTS
-#define CONN_SLOTS 16 /* request slots (posted + zombie); wake bits 8..8+N-1 (Task 11: 8 -> 16) */
+#define CONN_SLOTS 16 /* request slots (posted + zombie), wake bits 8..8+N-1 */
 #endif
 #define CONN_TX_WIN      16 /* sender window, packets (power of 2) */
 #define CONN_ACKQ        32 /* queued immediate ACKs (one per arrival) */
 #define CONN_DONE_IDS    32 /* recently finished/canceled request ids (>= 2 x CONN_SLOTS) */
-/* Request app header bytes (conn_send). The wire allows 60 (15 words);
- * every request sent is at most 20 (udpfs_packet.h), and UDPRDMA.md gives
- * 32 (UDPRDMA_MAX_APP_HDR): each request slot keeps a copy for re-issue,
- * so the bound is the documented 32, not 60. Reply headers are bounded by
- * the caller's rhcap only. */
+/* Request app header bytes (conn_send). The wire allows 60 (15 words) and
+ * every request we send is at most 20 (udpfs_packet.h). Each request slot
+ * keeps a copy for re-issue, so the limit is the 32 from UDPRDMA.md
+ * (UDPRDMA_MAX_APP_HDR), not 60. Reply headers are only limited by the
+ * caller's rhcap. */
 #define CONN_MAX_HDR     32
+#define CONN_MIN_PAYLOAD 512  /* smallest payload hint */
 #define CONN_MAX_PROBE   1408
 #define CONN_NPROBE      3
 #define CONN_ACK_EVERY   8
@@ -52,10 +53,10 @@
 #define CONN_STALL_MIN_US     2000000u /* R17 floor */
 #define CONN_STALL_CAP_US     3000000u
 #define CONN_DUPTHRESH   3
-/* M3 payload re-probe: after a resume adopted a payload below the highest
- * one this connection ever adopted (ceil_p), one HELLO at ceil_p, epoch + 1,
- * once the link has been healthy (no stall) and idle for CONN_UPPROBE_US;
- * unanswered attempts back off x2 up to CONN_UPPROBE_MAX_SHIFT. */
+/* Payload re-probe: a resume can adopt a payload below the highest one this
+ * connection ever adopted (ceil_p). CONN_UPPROBE_US later, as soon as
+ * nothing is outstanding, one HELLO goes out at ceil_p, epoch + 1. Each
+ * unanswered attempt doubles the wait, up to CONN_UPPROBE_MAX_SHIFT times. */
 #define CONN_UPPROBE_US        30000000u
 #define CONN_UPPROBE_MAX_SHIFT 3
 #define CONN_UPPROBE_WAIT_MIN_US 300000u /* answer wait: max(this, 3 x SRTT), */
@@ -72,7 +73,7 @@
 #define CONN_OK        0
 #define CONN_EINVAL   (-1)
 #define CONN_ENOSLOT  (-2) /* all slots in use */
-#define CONN_EBUSY    (-3) /* R13: a mutating request is outstanding; or pinned */
+#define CONN_EBUSY    (-3) /* R13: a mutating request is outstanding, or the slot is pinned */
 #define CONN_ESESSION (-4) /* server lost the session (resumed=0) */
 #define CONN_ESHORT   (-5) /* reply larger than the posted buffer */
 #define CONN_ENOTCONN (-6)
@@ -95,7 +96,8 @@ typedef struct
     void *ctx;
     /* Send one datagram to ip:port: hdr[0..hdr_len) then data_len bytes of
      * data. data == NULL with data_len > 0 means data_len zero bytes
-     * (HELLO padding). hdr_len is 22 (HELLO; 46 when signed), 16 (ACK) or 14 + 4k (DATA). */
+     * (HELLO padding). hdr_len is 22 (HELLO), 46 (signed HELLO), 16 (ACK)
+     * or 14 + 4k (DATA). */
     int (*send)(void *ctx, uint32_t ip, uint16_t port, const uint8_t *hdr, uint32_t hdr_len,
                 const void *data, uint32_t data_len);
     uint32_t (*now_us)(void *ctx); /* monotonic, wraps at 2^32 */
@@ -113,7 +115,7 @@ typedef struct
     uint32_t data_rx, dup_rx, unposted, stale_epoch, discarded;
     uint32_t hellos_tx, stalls, resumes, sessions_lost, reissued, reprobes;
     uint32_t sack_retx;      /* fast retransmits marked by SACK holes (subset of retx) */
-    uint32_t upprobes, upprobe_ok; /* M3 payload re-probes sent / answered */
+    uint32_t upprobes, upprobe_ok; /* payload re-probes sent / answered */
     uint32_t keepalives;     /* idle ACKs sent (CONN_KEEPALIVE_US) */
     uint32_t srtt_us, rto_us;
     uint32_t peer_ip;       /* snapshot under the same lock as the counters */
@@ -139,7 +141,7 @@ typedef struct
 typedef struct
 {
     uint8_t state; /* SLOT_* (conn.c) */
-    uint8_t zombie;   /* reply taken; waiting for request packets' ACKs */
+    uint8_t zombie;   /* unused, see SLOT_ZOMBIE (conn.c) */
     uint8_t mutating;
     uint8_t sent;     /* conn_send called */
     uint8_t pins;     /* conn_rx copies in progress into rbuf/rhdr */
@@ -189,9 +191,9 @@ typedef struct
     uint16_t hold_port;
     uint32_t hold_ip, hold_us;
     uint32_t settle_us, hello_next_us, hello_start_us;
-    /* M3 payload re-probe (state UP only) */
+    /* payload re-probe (state UP only) */
     uint16_t ceil_p;    /* highest payload adopted on this connection */
-    uint8_t upprobing;  /* a re-probe HELLO is out; new request packets wait */
+    uint8_t upprobing;  /* a re-probe HELLO is out, new request packets wait */
     uint8_t up_sent, up_epoch, up_shift;
     uint32_t up_at_us, up_deadline_us;
 
@@ -222,7 +224,7 @@ typedef struct
     uint32_t mut_cancel_id; /* ... until its reply is discarded or a reset */
     uint32_t session_gen; /* bumped on session loss (handles invalid) */
 
-    /* HELLO authentication (conn_set_auth); network thread only */
+    /* HELLO authentication (conn_set_auth), network thread only */
     uint8_t auth_on;
     uint8_t auth_key[CONN_AUTH_KEY_LEN];
     uint8_t auth_id[W2_AUTH_ID_LEN];
@@ -241,21 +243,22 @@ void conn_init(conn_t *c, const conn_ops_t *ops, uint32_t session_id, uint8_t ep
 
 /*
  * Sign every HELLO with a key shared with the server (wire2.h, auth block).
- * dev_id is the adapter's MAC: the server looks the key up by it, so a key
- * only works from the device it was issued to. Call after conn_init and
- * before conn_start. Without it HELLOs are unsigned, which a server that
- * requires keys ignores.
+ * mac is the adapter's MAC. The server looks the key up by it, so a key only
+ * works from the device it was issued to. Call after conn_init and before
+ * conn_start. Without it HELLOs are unsigned, and a server that requires
+ * keys ignores them.
  */
 void conn_set_auth(conn_t *c, const uint8_t key[CONN_AUTH_KEY_LEN], const uint8_t mac[6]);
 
-/* Start probing: 1408, 1280, 1152, or only max_payload_hint if non-zero. */
+/* Start probing: 1408, 1280, 1152, or only max_payload_hint if non-zero
+ * (moved into 512..1408). */
 void conn_start(conn_t *c, uint16_t max_payload_hint);
 /* Back to IDLE (connect timed out). Outstanding requests fail. */
 void conn_stop(conn_t *c);
 int conn_state(conn_t *c);
 
 /* Receive path: one UDP payload of pkt_len bytes from src. hdr holds its
- * first avail bytes (avail >= min(pkt_len, 22)); the rest is read with
+ * first avail bytes (avail >= min(pkt_len, 22)). The rest is read with
  * ops.copy(ctx, rx, ...). Never sends, never blocks. */
 void conn_rx(conn_t *c, void *rx, const uint8_t *hdr, uint32_t avail, uint32_t pkt_len,
              uint32_t src_ip, uint16_t src_port);
@@ -282,17 +285,17 @@ int conn_send(conn_t *c, uint32_t id, const void *hdr, uint32_t hdr_len, const v
 
 /*
  * Collect a finished request: the reply's data length (>= 0), or
- * CONN_ESESSION / CONN_ESHORT, and *rhdr_len = reply header bytes. Returns
- * CONN_EAGAIN while it is not finished (wait for its slot wake bit). After
- * a result the buffers are released: no further writes into rbuf/rhdr and
- * no further reads of data.
+ * CONN_ESESSION / CONN_ESHORT / CONN_ENOTCONN (conn_stop), and *rhdr_len =
+ * reply header bytes. Returns CONN_EAGAIN while it is not finished (wait for
+ * its slot wake bit). After a result the buffers are released: no more
+ * writes into rbuf/rhdr and no more reads of data.
  */
 int conn_take(conn_t *c, uint32_t id, uint32_t *rhdr_len);
 
 /*
  * Abandon a request. On CONN_OK nothing writes into its buffers any more
  * and its data is no longer read (unacknowledged request packets are
- * retransmitted empty). CONN_EBUSY: a copy into the buffer is in progress;
+ * retransmitted empty). CONN_EBUSY: a copy into the buffer is in progress,
  * yield and retry. Late reply DATA for the id is ACKed and discarded.
  */
 int conn_cancel(conn_t *c, uint32_t id);

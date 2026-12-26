@@ -22,7 +22,7 @@ static void wr32(uint8_t *p, uint32_t v)
     p[3] = v;
 }
 
-/* Find option code in a built message; returns pointer to its length byte. */
+/* Find option code in a built message. Returns a pointer to its length byte. */
 static const uint8_t *find_opt(const uint8_t *m, int len, uint8_t code)
 {
     int i = DHCP_OPTS_OFF;

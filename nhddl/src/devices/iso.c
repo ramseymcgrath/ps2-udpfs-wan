@@ -34,7 +34,7 @@ void freeTitleCache(TitleIDCache *cache);
 
 // Directories to skip when browsing for ISOs
 const char *ignoredDirs[] = {
-    "nhddl", "neutrino", "APPS", "ART", "CFG", "CHT", "LNG", "THM", "VMC", "XEBPLUS", "MemoryCards", "bbnl",
+    "nhddl", "neutrino", "APPS", "ART", "CFG", "CHT", "LNG", "THM", "VMC", "XEBPLUS", "MemoryCards", "bbnl", "EMBER", "Ember",
 };
 
 // Used by _findISO to limit recursion depth

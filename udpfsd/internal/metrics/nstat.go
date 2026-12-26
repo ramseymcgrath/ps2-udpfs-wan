@@ -28,10 +28,10 @@ func sanitizeKey(k string) string {
 }
 
 // ParseNSTAT parses "NSTAT k=v k=v ...". The marker may follow a prefix
-// (udptty may add one); a trailing CR/LF is ignored. Keys are lowercased
+// (udptty may add one), and a trailing CR/LF is ignored. Keys are lowercased
 // and sanitized to [a-z0-9_], malformed pairs are skipped, at most 32 keys
-// are kept and lines over 512 bytes are rejected. ok is false when the
-// line is not an NSTAT line or carries no valid pair.
+// are kept and lines over 512 bytes are rejected. ok is false when the line
+// is not an NSTAT line or carries no valid pair.
 func ParseNSTAT(line string) (map[string]float64, bool) {
 	if len(line) > maxNSTATLine {
 		return nil, false
@@ -61,18 +61,19 @@ func ParseNSTAT(line string) (map[string]float64, bool) {
 
 // Framing (ruling R15): a record is one "NSTAT " line terminated by '\n'
 // (CRLF accepted). The IOP emits each full line in a single sendto ending in
-// '\n'. A datagram may carry several terminated lines; a final line without
-// a terminator is truncated or split, so it is discarded. A prefix before
-// "NSTAT " (e.g. a udptty tag) is tolerated. Per session, at most
-// maxSessionKeys distinct keys are forwarded (extra keys dropped) and at
-// most one datagram per minNSTATGap is accepted (the rest dropped); every
+// '\n'. A datagram may carry several terminated lines. A final line without a
+// terminator is truncated or split, so it is discarded. A prefix before
+// "NSTAT " (e.g. a udptty tag) is tolerated.
+//
+// Per session, at most maxSessionKeys distinct keys are forwarded and at most
+// one datagram per minNSTATGap is accepted. The rest is dropped, and every
 // drop is counted (NSTATStats, and udpfsd.nstat_dropped with a reason tag).
 const (
 	maxSessionKeys = 64
 	minNSTATGap    = 100 * time.Millisecond
-	maxSessions    = 1024 // limiter-state entries kept; the stalest is evicted past it
+	maxSessions    = 1024 // limiter-state entries kept, past it the stalest is evicted
 
-	maxGaugesPerDatagram = 64 // bounds sink writes per datagram; excess counted
+	maxGaugesPerDatagram = 64 // bounds sink writes per datagram, the excess is counted
 
 	// IOP chatter (every non-NSTAT line: udprdma stall/reconn events and
 	// udptty printf output) from live-session IPs goes to the server log as
@@ -251,16 +252,16 @@ func (l *NSTATListener) logLine(ip, line string) {
 }
 
 // ListenNSTAT binds addr. lookup maps a source IP (the port is ignored) to
-// the hex session id of a live session; datagrams from other IPs are dropped.
-// NSTAT lines become gauges; every other line (IOP events and udptty printf
+// the hex session id of a live session. Datagrams from other IPs are dropped.
+// NSTAT lines become gauges. Every other line (IOP events and udptty printf
 // output) is logged as "ps2: <ip> <line>", rate limited per IP.
 //
 // The socket is bound with SO_REUSEADDR so a debug listener (e.g. a second
 // "socat -u UDP-RECV:18194,reuseaddr -") can share the port: udptty
-// broadcasts, and a broadcast datagram is delivered to every socket bound
-// to the port. SO_REUSEPORT is deliberately not set: on Linux it load
-// balances unicast datagrams across the sockets in the group, so a debug
-// listener would steal NSTAT lines sent to the server unicast.
+// broadcasts, and a broadcast datagram is delivered to every socket bound to
+// the port. SO_REUSEPORT is deliberately not set. On Linux it load balances
+// unicast datagrams across the sockets in the group, so a debug listener
+// would steal NSTAT lines sent to the server unicast.
 func ListenNSTAT(addr string, lookup func(ip net.IP) (session string, ok bool), sink Sink) (*NSTATListener, error) {
 	return listenNSTAT(addr, lookup, sink, log.Printf)
 }

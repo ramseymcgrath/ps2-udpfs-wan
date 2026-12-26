@@ -197,7 +197,7 @@ static void f_copy(void *ctx, void *rx, uint32_t off, void *dst, uint32_t len)
     memcpy(dst, (const uint8_t *)rx + off, len);
 }
 /* The lock is "interrupts off" on the IOP: the HMAC must not run under it.
- * The scratch area's h[0] changes whenever a hash runs; f_unlock compares. */
+ * The scratch area's h[0] changes whenever a hash runs, so f_unlock checks it. */
 static conn_t C;
 static uint32_t lock_h0;
 static int hmac_locked;

@@ -33,17 +33,17 @@ void buildConfigFilePath(char *targetPath, const char *targetMountpoint, const c
 
 // Gets last launched title path into titlePath
 // Searches for the latest file across all mounted BDM devices
-int getLastLaunchedTitle(char *titlePath);
+int getLastLaunchedTitle(char *titlePath, struct DeviceMapEntry **device);
 
 // Writes last launched title path into lastTitle file on title mountpoint
 int updateLastLaunchedTitle(struct DeviceMapEntry *device, char *titlePath);
 
 // Generates ArgumentList from global config file located on device
-// Will reinitialize result without clearing existing contents. On error, result will contain invalid pointer.
+// Will reinitialize result without clearing existing contents.
 int getGlobalLaunchArguments(ArgumentList *result, struct DeviceMapEntry *device);
 
 // Generates ArgumentList from title-specific config file.
-// Will reinitialize result without clearing existing contents. On error, result will contain invalid pointer.
+// Will reinitialize result without clearing existing contents.
 int getTitleLaunchArguments(ArgumentList *result, Target *target);
 
 // Saves title launch arguments to title-specific config file.

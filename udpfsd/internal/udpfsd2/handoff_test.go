@@ -13,7 +13,7 @@ import (
 	"github.com/pcm720/udpfsd/udprdma2"
 )
 
-// R27 (I2): the loader session opens the VMC and goes idle; the in-game
+// R27 (I2): the loader session opens the VMC and goes idle, and the in-game
 // session from the same IP never touches it. Idle GC of the loader must not
 // close the handle: it passes to the live session, and the next save works.
 func TestHandleInheritedBySameIPSession(t *testing.T) {
@@ -62,9 +62,8 @@ func TestHandleInheritedBySameIPSession(t *testing.T) {
 	// Once the heir expires too (no live session from the IP), it closes.
 	game.Close()
 	waitFor(t, "game session GC", 3*time.Second, func() bool { return e.srv.Stats().Sessions == 0 })
-	if e.fs.IsOpen(int32(vmc)) {
-		t.Fatal("handle still open with no live session from its IP")
-	}
+	// The session leaves the count just before its handles close
+	waitFor(t, "VMC handle to close", time.Second, func() bool { return !e.fs.IsOpen(int32(vmc)) })
 }
 
 // A session from another IP does not inherit (needs a second loopback
@@ -208,5 +207,173 @@ func TestOpenUnchangedFileStillShared(t *testing.T) {
 	}
 	if ha != hb {
 		t.Fatalf("second open got handle %d, want the shared %d", hb, ha)
+	}
+}
+
+// A console switched off in a PS1 game leaves its memory card open for
+// writing. After the restart, POPStarter may open it another way, which must
+// not fail until the old session expires.
+func TestOpenAfterRebootClosesOldHandle(t *testing.T) {
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	console := udpfs2client.Options{LocalAddr: probe.LocalAddr().String()}
+	probe.Close()
+
+	e := newEnv(t, Config{})
+	e.file(t, "SLOT0.VMC", make([]byte, 4096))
+	addr := e.srv.DiscoveryAddr().String()
+	before := dial(t, addr, 0x6201, console)
+	old, err := before.Open("SLOT0.VMC", oRDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another client can't take the card from a running game
+	other := dial(t, addr, 0x6202, udpfs2client.Options{})
+	if _, err := other.Open("SLOT0.VMC", oRDONLY); err == nil {
+		t.Fatal("card in use opened by another client")
+	}
+	before.Close()
+
+	after := dial(t, addr, 0x6203, console)
+	if _, err := other.Open("SLOT0.VMC", oRDONLY); err == nil {
+		t.Fatal("card opened by a client other than the restarted console")
+	}
+	h, err := after.Open("SLOT0.VMC", oRDONLY)
+	if err != nil {
+		t.Fatalf("open after the restart: %v", err)
+	}
+	if h == old {
+		t.Fatal("got the old handle, which is open for writing")
+	}
+	if _, err := after.Read(h, 0, 16); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A restarted console shares the card its old session still holds open. It can
+// close the card and open it again while that session is alive.
+func TestReopenSharedCardAfterClose(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.file(t, "card.bin", make([]byte, 8192))
+	addr := e.srv.DiscoveryAddr().String()
+	old := dial(t, addr, 0x7101, udpfs2client.Options{})
+	if _, err := old.Open("card.bin", oRDWR); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, addr, 0x7102, udpfs2client.Options{})
+	for i := 0; i < 3; i++ {
+		h, err := c.Open("card.bin", oRDWR)
+		if err != nil {
+			t.Fatalf("open %d: %v", i+1, err)
+		}
+		if err := c.Write(h, 0, []byte("save")); err != nil {
+			t.Fatalf("write %d: %v", i+1, err)
+		}
+		if err := c.CloseFile(h); err != nil {
+			t.Fatalf("close %d: %v", i+1, err)
+		}
+	}
+}
+
+// A shared handle is closed once the session that opened it first has expired
+// and the other one closes it.
+func TestSharedHandleClosedAfterOwnerExpires(t *testing.T) {
+	e := newEnv(t, Config{IdleTTL: 400 * time.Millisecond})
+	e.file(t, "card.bin", make([]byte, 8192))
+	addr := e.srv.DiscoveryAddr().String()
+	old := dial(t, addr, 0x7201, udpfs2client.Options{})
+	if _, err := old.Open("card.bin", oRDWR); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, addr, 0x7202, udpfs2client.Options{})
+	h, err := c.Open("card.bin", oRDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	waitFor(t, "the first session to expire", 3*time.Second, func() bool {
+		if _, err := c.Read(h, 0, 10); err != nil {
+			t.Fatal(err)
+		}
+		return e.srv.Stats().Sessions == 1
+	})
+	if err := c.CloseFile(h); err != nil {
+		t.Fatal(err)
+	}
+	if e.fs.IsOpen(int32(h)) {
+		t.Fatal("handle still open with no session left that uses it")
+	}
+}
+
+// The in-game session keeps the card its loader opened when another console
+// shares the card and closes it after the loader has expired.
+func TestInheritedCardSurvivesOtherConsoleClosing(t *testing.T) {
+	e := newEnv(t, Config{IdleTTL: 500 * time.Millisecond})
+	e.file(t, "card.bin", make([]byte, 8192))
+	e.file(t, "game.iso", make([]byte, 4096))
+	addr := e.srv.DiscoveryAddr().String()
+	console := udpfs2client.Options{LocalAddr: "127.0.0.2:0"}
+	loader := dial(t, addr, 0x7301, console)
+	card, err := loader.Open("card.bin", oRDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	game := dial(t, addr, 0x7302, console)
+	iso := openFile(t, game, "game.iso")
+	other := dial(t, addr, 0x7303, udpfs2client.Options{})
+	h, err := other.Open("card.bin", oRDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader.Close()
+	waitFor(t, "the loader's session to expire", 5*time.Second, func() bool {
+		game.Read(iso, 0, 16)
+		other.Read(h, 0, 16)
+		return e.srv.Stats().Sessions == 2
+	})
+	time.Sleep(50 * time.Millisecond)
+	if err := other.CloseFile(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := game.Write(card, 0, []byte("save")); err != nil {
+		t.Fatalf("save after the other console closed the card: %v", err)
+	}
+}
+
+// Opening a file to replace it empties it, also when a session that is gone
+// still has it open the same way.
+func TestTruncatingOpenIsNotShared(t *testing.T) {
+	e := newEnv(t, Config{})
+	addr := e.srv.DiscoveryAddr().String()
+	for i, text := range []string{"a long first version", "short"} {
+		c := dial(t, addr, 0x7401+uint32(i), udpfs2client.Options{})
+		h, err := c.Open("options.yaml", udpfs.Flag_WriteOnly|udpfs.Flag_Create|udpfs.Flag_Truncate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Write(h, 0, []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(e.root, "options.yaml")); string(b) != text {
+			t.Fatalf("file = %q, want %q", b, text)
+		}
+	}
+}
+
+func TestAppend(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.file(t, "log.txt", []byte("abc"))
+	c := dial(t, e.srv.DiscoveryAddr().String(), 0x7501, udpfs2client.Options{})
+	h, err := c.Open("log.txt", udpfs.Flag_WriteOnly|udpfs.Flag_Append)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Write(h, 3, []byte("def")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(e.root, "log.txt")); string(b) != "abcdef" {
+		t.Fatalf("file = %q", b)
 	}
 }

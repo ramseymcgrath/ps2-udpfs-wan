@@ -1,6 +1,6 @@
-# UDPFS v2 (WAN) server, built from this tree. Mirrors the v1 image in
-# /app/ps2-udpfs: CGO + libchdr so CHD decompresses on the fly (do not add the
-# nochd tag). Build context is this directory; see scripts/deploy-server.sh.
+# UDPFS v2 (WAN) server, built from this tree with CGO + libchdr, so CHD
+# decompresses on the fly (do not add the nochd tag). Build context is
+# this directory.
 FROM golang:1.26-trixie AS build
 ARG VERSION=dev
 RUN apt-get update \

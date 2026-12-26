@@ -32,6 +32,8 @@
 
 /* iopmgr.c */
 .extern New_SifSetDma
+
+/* reset.c */
 .extern Reset_To_OSD
 
 .globl  Hook_SifSetDma
@@ -71,16 +73,16 @@ _SifSetDma:
 Hook_SifSetDma:
 
     /*
-     * RESET button: with DEV9 powered, a tap raises a power-off request in
-     * the CDVD registers and nothing else happens (same test as OPL's
-     * padhook.c: NDIN & 0x20 and POFF & 0x04). Leave the syscall through
-     * _ResetTrap, like the IOP reboot trap below.
+     * RESET button: with DEV9 powered, a tap only raises a power-off request
+     * in the CDVD registers (same test as OPL's padhook.c: NDIN & 0x20 and
+     * POFF & 0x04). Leave the syscall through _ResetTrap, like the IOP reboot
+     * trap below.
      *
      * Only for SifSetDma called from a thread. The kernel's dispatcher runs
      * those with Status.EXL clear on its own stack, with the return address
      * at 0x0008($sp). iSifSetDma from an interrupt handler keeps EXL set and
      * the caller's stack, with another frame, and must pass through. The
-     * stack pointer is checked too: SifSetDma(NULL, 0) from ee_core records
+     * stack pointer is checked too. SifSetDma(NULL, 0) from ee_core records
      * it once.
      */
     mfc0    $v0, $12
@@ -155,7 +157,7 @@ Hook_SifSetDma:
 
 /*
  * _ResetTrap: entered instead of returning from SifSetDma. Runs in the
- * game's thread on our own stack
+ * game's thread, on our own stack.
  */
  .ent    _ResetTrap
 _ResetTrap:

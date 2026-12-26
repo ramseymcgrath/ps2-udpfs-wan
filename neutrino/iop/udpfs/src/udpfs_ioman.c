@@ -2,7 +2,7 @@
  * UDPFS iomanX - iomanX Device Wrapper for UDPFS
  *
  * Thin wrapper that translates iomanX device operations to core UDPFS protocol calls.
- * Manages file descriptor table mapping iomanX file pointers to server handles.
+ * Manages file descriptor table mapping iomanX file pointers to udpfs_core handles.
  */
 
 #include <errno.h>
@@ -22,7 +22,7 @@
 
 /* Per-handle state for file descriptor mapping */
 typedef struct {
-    int32_t server_handle;  /* Server-side handle, -1 = free */
+    int32_t handle;         /* udpfs_core handle, -1 = free */
     int     is_dir;         /* 1 if directory, 0 if file */
 } udpfs_fd_t;
 
@@ -36,7 +36,7 @@ static int _alloc_fd(void)
 {
     int i;
     for (i = 0; i < UDPFS_MAX_HANDLES; i++) {
-        if (g_fds[i].server_handle < 0)
+        if (g_fds[i].handle < 0)
             return i;
     }
     return -1;
@@ -48,11 +48,11 @@ static int _alloc_fd(void)
 static void _free_fd(int idx)
 {
     if (idx >= 0 && idx < UDPFS_MAX_HANDLES)
-        g_fds[idx].server_handle = -1;
+        g_fds[idx].handle = -1;
 }
 
 /*
- * Helper: validate file descriptor and extract server handle.
+ * Helper: validate file descriptor and extract its handle.
  * Returns 0 on success, negative errno on error.
  */
 static int _validate_fd(iomanX_iop_file_t *f, int *fd_idx_out, int32_t *handle_out)
@@ -62,10 +62,10 @@ static int _validate_fd(iomanX_iop_file_t *f, int *fd_idx_out, int32_t *handle_o
         return udpfs_core_has_socket() ? -EIO : -ENODEV;
     if (fd_idx < 0 || fd_idx >= UDPFS_MAX_HANDLES)
         return -EBADF;
-    if (g_fds[fd_idx].server_handle < 0)
+    if (g_fds[fd_idx].handle < 0)
         return -EBADF;
     *fd_idx_out = fd_idx;
-    *handle_out = g_fds[fd_idx].server_handle;
+    *handle_out = g_fds[fd_idx].handle;
     return 0;
 }
 
@@ -82,7 +82,7 @@ static int udpfs_init_dev(iomanX_iop_device_t *d)
 
     /* Initialize FD table */
     for (i = 0; i < UDPFS_MAX_HANDLES; i++)
-        g_fds[i].server_handle = -1;
+        g_fds[i].handle = -1;
 
     /* Keep the device registered so the EE can read a failed connection report. */
     if (udpfs_core_init() == 0) {
@@ -106,7 +106,7 @@ static int udpfs_format(iomanX_iop_file_t *f, const char *unk1, const char *unk2
 static int udpfs_open(iomanX_iop_file_t *f, const char *name, int flags, int mode)
 {
     int fd_idx, ret;
-    int32_t server_handle;
+    int32_t handle;
 
     M_DEBUG("%s(%s, 0x%x)\n", __FUNCTION__, name, flags);
 
@@ -116,14 +116,14 @@ static int udpfs_open(iomanX_iop_file_t *f, const char *name, int flags, int mod
         return -EMFILE;
 
     /* Call core open */
-    ret = udpfs_core_open(name, flags, mode, 0, &server_handle);
+    ret = udpfs_core_open(name, flags, mode, 0, &handle);
     if (ret < 0) {
         _free_fd(fd_idx);
         return ret;
     }
 
     /* Store handle and metadata */
-    g_fds[fd_idx].server_handle = server_handle;
+    g_fds[fd_idx].handle = handle;
     g_fds[fd_idx].is_dir = 0;
     f->privdata = (void *)(uintptr_t)fd_idx;
 
@@ -138,11 +138,11 @@ static int udpfs_close(iomanX_iop_file_t *f)
 
     if (fd_idx < 0 || fd_idx >= UDPFS_MAX_HANDLES)
         return -EBADF;
-    if (g_fds[fd_idx].server_handle < 0)
+    if (g_fds[fd_idx].handle < 0)
         return -EBADF;
 
     /* Call core close */
-    udpfs_core_close(g_fds[fd_idx].server_handle);
+    udpfs_core_close(g_fds[fd_idx].handle);
 
     _free_fd(fd_idx);
     return 0;
@@ -164,11 +164,11 @@ static uint32_t now_us(void)
 static int udpfs_read(iomanX_iop_file_t *f, void *buffer, int size)
 {
     int fd_idx;
-    int32_t server_handle;
+    int32_t handle;
     int ret;
     uint32_t start;
 
-    ret = _validate_fd(f, &fd_idx, &server_handle);
+    ret = _validate_fd(f, &fd_idx, &handle);
     if (ret < 0)
         return ret;
 
@@ -176,7 +176,7 @@ static int udpfs_read(iomanX_iop_file_t *f, void *buffer, int size)
 
     /* Delegate to core */
     start = now_us();
-    ret = udpfs_core_read(server_handle, buffer, size);
+    ret = udpfs_core_read(handle, buffer, size);
     if (ret > 0) {
         g_rd_bytes += (uint32_t)ret;
         g_rd_us += now_us() - start;
@@ -187,26 +187,26 @@ static int udpfs_read(iomanX_iop_file_t *f, void *buffer, int size)
 static int udpfs_write(iomanX_iop_file_t *f, void *buffer, int size)
 {
     int fd_idx;
-    int32_t server_handle;
+    int32_t handle;
     int ret;
 
-    ret = _validate_fd(f, &fd_idx, &server_handle);
+    ret = _validate_fd(f, &fd_idx, &handle);
     if (ret < 0)
         return ret;
 
     M_DEBUG("%s(fd=%d, %d bytes)\n", __FUNCTION__, fd_idx, size);
 
     /* Delegate to core */
-    return udpfs_core_write(server_handle, buffer, size);
+    return udpfs_core_write(handle, buffer, size);
 }
 
 static s64 udpfs_lseek64(iomanX_iop_file_t *f, s64 offset, int whence)
 {
     int fd_idx;
-    int32_t server_handle;
+    int32_t handle;
     int ret;
 
-    ret = _validate_fd(f, &fd_idx, &server_handle);
+    ret = _validate_fd(f, &fd_idx, &handle);
     if (ret < 0)
         return ret;
 
@@ -214,7 +214,7 @@ static s64 udpfs_lseek64(iomanX_iop_file_t *f, s64 offset, int whence)
         (unsigned int)(offset >> 32), (unsigned int)offset, whence);
 
     /* Delegate to core */
-    return udpfs_core_lseek(server_handle, offset, whence);
+    return udpfs_core_lseek(handle, offset, whence);
 }
 
 static int udpfs_lseek(iomanX_iop_file_t *f, int offset, int whence)
@@ -249,7 +249,7 @@ static int udpfs_rmdir(iomanX_iop_file_t *f, const char *path)
 static int udpfs_dopen(iomanX_iop_file_t *f, const char *path)
 {
     int fd_idx, ret;
-    int32_t server_handle;
+    int32_t handle;
 
     M_DEBUG("%s(%s)\n", __FUNCTION__, path);
 
@@ -259,14 +259,14 @@ static int udpfs_dopen(iomanX_iop_file_t *f, const char *path)
         return -EMFILE;
 
     /* Call core open for directory */
-    ret = udpfs_core_open(path, 0, 0, 1, &server_handle);
+    ret = udpfs_core_open(path, 0, 0, 1, &handle);
     if (ret < 0) {
         _free_fd(fd_idx);
         return ret;
     }
 
     /* Store handle and metadata */
-    g_fds[fd_idx].server_handle = server_handle;
+    g_fds[fd_idx].handle = handle;
     g_fds[fd_idx].is_dir = 1;
     f->privdata = (void *)(uintptr_t)fd_idx;
 
@@ -282,19 +282,19 @@ static int udpfs_dclose(iomanX_iop_file_t *f)
 static int udpfs_dread(iomanX_iop_file_t *f, iox_dirent_t *dirent)
 {
     int fd_idx;
-    int32_t server_handle;
+    int32_t handle;
     iox_stat_t stat;
     char name[256];
     int ret;
 
-    ret = _validate_fd(f, &fd_idx, &server_handle);
+    ret = _validate_fd(f, &fd_idx, &handle);
     if (ret < 0)
         return ret;
 
     M_DEBUG("%s(fd=%d)\n", __FUNCTION__, fd_idx);
 
     /* Call core dread */
-    ret = udpfs_core_dread(server_handle, &stat, name, sizeof(name));
+    ret = udpfs_core_dread(handle, &stat, name, sizeof(name));
     if (ret <= 0)
         return ret;  /* 0 = end of dir, negative = error */
 
@@ -388,7 +388,7 @@ static int udpfs_ioctl2(iomanX_iop_file_t *f, int cmd, void *data, unsigned int 
     if (cmd == 0x80) {
         int fd_idx = (int)(uintptr_t)f->privdata;
         if (fd_idx >= 0 && fd_idx < UDPFS_MAX_HANDLES)
-            return g_fds[fd_idx].server_handle;
+            return udpfs_core_server_handle(g_fds[fd_idx].handle);
         return -EBADF;
     }
     return -EIO;

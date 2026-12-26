@@ -17,7 +17,7 @@
  * form, plus the root label), type and class */
 #define DNS_MAX_QUERY (12 + DNS_MAX_NAME + 2 + 4)
 /* Largest reply taken: plain UDP DNS without EDNS (we send no OPT record,
- * so a server must not send more; it truncates instead) */
+ * so a server must truncate instead of sending more) */
 #define DNS_MAX_MSG 512
 
 /* dns_parse results */

@@ -6,9 +6,11 @@
  *   v2harness [opts] read PATH OUT    pipelined offset READs of the whole file
  *   v2harness [opts] write PATH [N]   N (256 KiB) bytes in <= 64 KiB WRITEs, reopen, read back
  * opts: --disc IP:PORT  --hint P  --depth N  --chunk BYTES
- *       --hook-at BYTES --hook-cmd CMD   run CMD once that many bytes are read
+ *       --hook-at BYTES --hook-cmd CMD   run CMD once that many bytes are read or written
  *       --expect-lost                    read must fail with session loss
- *   v2harness [opts] nstat PORT       Task 12: send NSTAT datagrams (formatted by src/v2/stats.c, the
+ *       --connect-timeout MS             default 10000, 0 = no limit
+ *       --key HEX MAC                    sign HELLOs (server started with -keys)
+ *   v2harness [opts] nstat PORT       send NSTAT datagrams (formatted by src/v2/stats.c, the
  *                                     IOP code) to the server listener on 127.0.0.1:PORT
  */
 #define _GNU_SOURCE
@@ -202,7 +204,7 @@ static int cmd_read(const char *path, const char *out)
         if (opt_expect_lost && got == CONN_ESESSION) {
             int32_t h2;
             printf("read: failed with session loss (CONN_ESESSION) after %.2f s, as expected\n", secs);
-            /* The old handle is gone; a fresh open must work in the new session. */
+            /* The old handle is gone. A fresh open must work in the new session. */
             h2 = do_open(path, F_RDONLY, &size);
             printf("reopen after loss: handle %d\n", h2);
             return h2 >= 0 ? 0 : 1;
@@ -297,9 +299,9 @@ static int cmd_write(const char *path, uint32_t total)
     return 0;
 }
 
-/* Task 12: what the IOP tick sends, unicast to the server over loopback. Datagram 1: an event line
- * plus the NSTAT line (one datagram, two terminated lines, two spaces of
- * udptty padding in front). Datagram 2, 300 ms later: a second NSTAT with
+/* What the IOP tick sends, unicast to the server over loopback. Datagram 1:
+ * an event line plus the NSTAT line (one datagram, two terminated lines, two
+ * spaces of udptty padding in front). Datagram 2, 300 ms later: a second NSTAT with
  * different values. Datagram 3 right after it (< 100 ms): dropped by the
  * server's rate limit. Datagram 4, 300 ms later: a truncated line (no
  * terminator), counted as unterminated. */

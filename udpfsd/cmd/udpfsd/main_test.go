@@ -30,7 +30,7 @@ func TestEveryDocumentedEnvVarIsRead(t *testing.T) {
 			return
 		}
 		key := strings.ToLower(strings.ReplaceAll(m[1], "_", "-"))
-		if !strings.Contains(env, `envVarLookup("`+key+`"`) {
+		if !strings.Contains(env, `("`+key+`"`) {
 			t.Errorf("-%s documents %s, but loadEnvironment never reads it", f.Name, m[1])
 		}
 	})
@@ -41,8 +41,22 @@ func TestVMCSettingsFromEnvironment(t *testing.T) {
 	t.Setenv("VMC_HISTORY", "10")
 	oldT, oldH := *vmcTemplate, *vmcHistory
 	t.Cleanup(func() { *vmcTemplate, *vmcHistory = oldT, oldH })
-	loadEnvironment()
+	if err := loadEnvironment(); err != nil {
+		t.Fatal(err)
+	}
 	if *vmcTemplate != "shared.bin" || *vmcHistory != 10 {
 		t.Fatalf("vmc-template=%q vmc-history=%d", *vmcTemplate, *vmcHistory)
+	}
+}
+
+// A setting the server can't read must stop it: RO=yes served read-write.
+func TestBadEnvironmentRefused(t *testing.T) {
+	for name, value := range map[string]string{"RO": "yes", "MAX_DEVICES": "two", "VMC_HISTORY": "ten", "PROTO": "v2"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			if err := loadEnvironment(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("%s=%s: %v", name, value, err)
+			}
+		})
 	}
 }

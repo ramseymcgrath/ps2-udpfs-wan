@@ -7,13 +7,25 @@
 // Defined in devices.h
 struct DeviceMapEntry;
 
+// Console the title is for
+typedef enum {
+  TARGET_PS2 = 0, // Runs in Neutrino
+  TARGET_POPS,    // PS1 title that runs in POPS
+} TargetType;
+
 // An entry in TargetList
 typedef struct Target {
-  uint16_t idx;           // ISO index (monotonically increasing). Used to uniquely identify the list entry
-  char *fullPath;         // Full path to ISO
+  uint16_t idx;           // Position in the title list
+  TargetType type;        // PS2 unless set
+  char *fullPath;         // Full path to ISO or .VCD
   char *name;             // Target name (extracted from file name)
-  char *id;               // Title ID
+  char *id;               // Title ID, or the name for POPS
+  uint32_t lastPlayed;    // Last play in Unix seconds, or 0 if unavailable
+  uint32_t playSeconds;   // Total recorded seconds, which can be 0 even after a play
   struct DeviceMapEntry *device; // Device entry
+  // Server entry for a copy on a local drive, and the other way around.
+  // NULL if the list has no other copy
+  struct Target *otherCopy;
 
   struct Target *prev; // Previous target in the list
   struct Target *next; // Next target in the list
@@ -32,7 +44,7 @@ void freeTargetList(TargetList *result);
 // Finds target with given index in the list and returns a pointer to it
 Target *getTargetByIdx(TargetList *targets, int idx);
 
-// Makes and returns a deep copy of src without prev/next pointers.
+// Makes and returns a deep copy of src without the pointers to other targets.
 Target *copyTarget(Target *src);
 
 // Inserts title in the list while keeping the alphabetical order

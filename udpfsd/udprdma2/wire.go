@@ -1,4 +1,6 @@
-// Package udprdma2 implements the UDPRDMA v2 wire codec (see docs/specs/udprdma-v2-wire.md).
+// Package udprdma2 implements the UDPRDMA v2 transport: the wire format, which
+// this file defines, reliable sessions, congestion control and signed HELLOs.
+// The PS2's side is in neutrino/iop/udpfs/src/v2.
 package udprdma2
 
 import (
@@ -22,7 +24,7 @@ const (
 
 	DataHdrLen = 14 // base + data header
 	MaxWindow  = 1024
-	// MaxRequestID: request_id is 24 bits; the top byte of the DATA u32 at
+	// MaxRequestID: request_id is 24 bits. The top byte of the DATA u32 at
 	// offset 2 carries the session epoch.
 	MaxRequestID = 0xFFFFFF
 
@@ -89,9 +91,9 @@ func MarshalHello(h Hello) []byte {
 	return b
 }
 
-// MarshalData encodes d. data_len is len(Payload); hdr_words is derived from
-// len(AppHdr) (HdrWords is ignored). Panics on malformed input, including a
-// RequestID wider than 24 bits.
+// MarshalData encodes d. data_len is len(Payload), and hdr_words is derived
+// from len(AppHdr) (HdrWords is ignored). Panics on malformed input,
+// including a RequestID wider than 24 bits.
 func MarshalData(d Data) []byte {
 	if len(d.AppHdr)%4 != 0 || len(d.AppHdr) > 60 {
 		panic("udprdma2: AppHdr length must be a multiple of 4 and <= 60")

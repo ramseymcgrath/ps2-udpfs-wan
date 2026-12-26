@@ -1,16 +1,19 @@
-# Per-title switch to the UDPFS driver without read-ahead (Task 11).
-#
-# NHDDL always passes -bsd=<mode> itself, so a title cannot pick another
-# bsd config with -bsd=. Instead its NHDDL file nhddl/<ISO name>.yaml
-# (prefix match) gets this exact line:
+# Turns read-ahead off for one title. Use it for a game that boots from USB or
+# HDD but not from UDPFS, since it may be short on IOP RAM. Add this exact line
+# to the title's NHDDL file, nhddl/<ISO name>.yaml (used for every ISO whose
+# name starts with <ISO name>):
 #
 #     cfg: udpfs-ra0
 #
-# NHDDL passes it as -cfg=udpfs-ra0. Neutrino parses the command line,
-# then loads config/udpfs-ra0.toml (this file); default_bsd here replaces
-# the -bsd= value. Neutrino then loads bsd-udpfs-ra0.toml (udpfs_fhi ra=0),
-# whose default_bsdfs = "no" keeps the exfat layer (fhi_bd.irx) out.
-# HDD variant: use "cfg: udpfs-hdd-ra0" (udpfs-hdd-ra0.toml).
+# NHDDL doesn't apply cheats to a title that has a cfg line. For the driver with
+# HDD support, use "cfg: udpfs-hdd-ra0" (udpfs-hdd-ra0.toml).
+#
+# How it works: NHDDL always passes -bsd=<mode> itself, so a title cannot pick
+# another driver with -bsd=. It passes the line above as -cfg=udpfs-ra0.
+# Neutrino loads config/udpfs-ra0.toml (this file) after it reads the command
+# line, so default_bsd here replaces the -bsd= value. Neutrino then loads
+# bsd-udpfs-ra0.toml (udpfs_fhi ra=0), where default_bsdfs = "no" keeps the
+# exfat driver (fhi_bd.irx) out.
 name = "UDPFS without read-ahead"
 default_bsd = "udpfs-ra0"
 default_bsdfs = "no"

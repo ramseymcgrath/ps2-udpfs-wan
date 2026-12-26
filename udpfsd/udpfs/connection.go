@@ -178,9 +178,9 @@ func (c *Connection) Close() {
 	defer c.Unlock()
 
 	for fsHandle := range c.usedHandles {
-		// Only close handles this client still owns: a slot the backend
-		// evicted may belong to someone else by now.
-		c.owners.closeOwned(fsHandle, c.ip, c.fs.Close)
+		// Only close handles this client still owns: a slot closed since
+		// may belong to someone else by now.
+		c.owners.closeOwned(fsHandle, c.ip, c.fs.Discard)
 		delete(c.usedHandles, fsHandle)
 	}
 	c.sess.Close()

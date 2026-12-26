@@ -1,4 +1,4 @@
-/* Host stand-in for the smap driver API (see fake_iop.c). */
+/* Host stand-in for the smap driver API. Each test has its own fakes. */
 #ifndef STUB_SMAP_H
 #define STUB_SMAP_H
 #include <stdint.h>
