@@ -30,7 +30,7 @@ struct SSystemSettings {
     char *sGSM;
     char *sCFGFile;
     char *sIP;      // -ip=: ministack address to use instead of DHCP
-    char *sServer;  // -server=: udpfs server address or host name ([:port])
+    char *sServer;  // -server=: udpfs server, an address or host name with an optional :port
     char *sKey;     // -key=: udpfs key (32 hex digits)
     int bDebug;
     int bLogo;

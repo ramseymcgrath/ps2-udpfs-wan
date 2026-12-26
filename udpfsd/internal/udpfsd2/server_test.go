@@ -2,7 +2,9 @@ package udpfsd2
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math/rand"
 	"net"
 	"os"
@@ -84,7 +86,7 @@ func newEnv(t *testing.T, cfg Config) *env {
 	e := &env{root: root, fs: &countingFS{Backend: be}}
 	cfg.FS = e.fs
 	if cfg.AuthFailLimit == 0 {
-		cfg.AuthFailLimit = -1 // tests that refuse HELLOs on purpose; see TestAuthLockout
+		cfg.AuthFailLimit = -1 // tests that refuse HELLOs on purpose, see TestAuthLockout
 	}
 	cfg.DiscoveryAddr = "127.0.0.1:0"
 	cfg.DataAddr = "127.0.0.1:0"
@@ -260,8 +262,8 @@ func TestLargeReadNoPanic(t *testing.T) {
 	}
 }
 
-// Review Focus 5: a write whose reply is lost is re-issued after a stall,
-// after a rebind and after a resume HELLO; a duplicate HELLO arrives too.
+// A write whose reply is lost is re-issued after a stall,
+// after a rebind and after a resume HELLO, and a duplicate HELLO arrives too.
 // The write must reach the file exactly once.
 func TestWriteExactlyOnce(t *testing.T) {
 	e := newEnv(t, Config{})
@@ -508,8 +510,8 @@ func TestSessionIdleGC(t *testing.T) {
 	}
 }
 
-// MTU probe: a HELLO is answered only if 14+max_payload fits the server's
-// cap and the padding actually arrived.
+// MTU probe: a HELLO is answered only if max_payload fits the server's cap
+// and the 14 + max_payload padded bytes actually arrived.
 func TestHelloProbe(t *testing.T) {
 	e := newEnv(t, Config{MaxPayload: 1280})
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -609,12 +611,11 @@ func TestClientProbeAgrees(t *testing.T) {
 	}
 }
 
-// R20: a duplicate of the HELLO that created or last reset the session
-// echoes that HELLO's resumed flag. After a server restart the client's
-// resume HELLO (epoch E) creates a new session (resumed = 0); its second
-// copy (unicast + broadcast, or the 300 ms repeat) must still say 0, or a
-// client whose first HELLO_ACK was lost re-issues requests with stale
-// handles.
+// R20: a duplicate of the HELLO that created or last reset the session echoes
+// that HELLO's resumed flag. After a server restart the client's resume HELLO
+// (epoch E) creates a new session (resumed = 0). Its second copy (unicast +
+// broadcast, or the 300 ms repeat) must still say 0, or a client whose first
+// HELLO_ACK was lost re-issues requests with stale handles.
 func TestHelloDuplicateEchoesResumed(t *testing.T) {
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -675,10 +676,10 @@ func TestHelloDuplicateEchoesResumed(t *testing.T) {
 	}
 }
 
-// R21: a session that has executed no request since it was created is
-// fresh; every HELLO to it is answered resumed = 0, whatever the epoch delta.
-// Scenario: the server restarts; the client's resume HELLO (epoch E)
-// recreates the session but every answer is lost for a whole 3 s step; the
+// R21: a session that has executed no request since it was created is fresh.
+// Every HELLO to it is answered resumed = 0, whatever the epoch delta.
+// Scenario: the server restarts, and the client's resume HELLO (epoch E)
+// recreates the session, but every answer is lost for a whole 3 s step. The
 // client advances to E+1, which resets the (fresh) session: still 0.
 func TestFreshSessionNeverResumed(t *testing.T) {
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -706,7 +707,7 @@ func TestFreshSessionNeverResumed(t *testing.T) {
 		return &h
 	}
 	b := newEnv(t, Config{}) // the restarted server
-	// Epoch E: recreates the session; ten copies, every answer "lost".
+	// Epoch E: recreates the session. Ten copies, every answer "lost".
 	for i := 0; i < 10; i++ {
 		send(b.srv, 40)
 		recv()
@@ -751,9 +752,9 @@ func TestResumeAfterRequestsStillResumed(t *testing.T) {
 }
 
 // R22 regression: a slow probe settle leaves the server one epoch ahead of
-// the client (probes E and E+1 both reach the server; only E's answer gets
+// the client (probes E and E+1 both reach the server, only E's answer gets
 // through). Requests run, then a stall and a resume at E+1 (a same-epoch
-// HELLO for the server) must be answered resumed = 1 and the handle must
+// HELLO for the server) must be answered resumed = 1, and the handle must
 // still read.
 func TestSlowSettleResumeKeepsHandles(t *testing.T) {
 	e := newEnv(t, Config{})
@@ -802,7 +803,7 @@ func TestSlowSettleResumeKeepsHandles(t *testing.T) {
 // server at E+1. With all, every later HELLO_ACK (the settle confirm and
 // on) is dropped too.
 func settleDrop(acks *atomic.Int32, all bool) func(b []byte) bool {
-	var first atomic.Int32 // first ack epoch + 1; 0 = none yet
+	var first atomic.Int32 // first ack epoch + 1, 0 = none yet
 	return func(b []byte) bool {
 		typ, _, v, err := udprdma2.Parse(b)
 		if err != nil || typ != udprdma2.TypeHelloAck {
@@ -877,5 +878,30 @@ func TestGetstatNow(t *testing.T) {
 	got := time.Date(int(m[6])|int(m[7])<<8, time.Month(m[5]), int(m[4]), int(m[3]), int(m[2]), int(m[1]), 0, time.UTC)
 	if got.Before(before.Truncate(time.Second)) || got.After(after) {
 		t.Fatalf("now = %v, want between %v and %v", got, before, after)
+	}
+}
+
+func TestOpenChecksum(t *testing.T) {
+	e := newEnv(t, Config{})
+	data := randBytes(211, 128<<10)
+	e.file(t, "game.iso", data)
+	c := dial(t, e.srv.DiscoveryAddr().String(), 0x1005, udpfs2client.Options{})
+	const path = "/" + fs.ChecksumPath + "/game.iso"
+	h, err := c.Open(path, oRDONLY)
+	if err != udpfs.Errno(-udpfs.EAGAIN) {
+		t.Fatalf("first open: got %v, want EAGAIN", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for err == udpfs.Errno(-udpfs.EAGAIN) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		h, err = c.Open(path, oRDONLY)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Read(h, 0, 128)
+	want := fmt.Sprintf("%x\n", sha256.Sum256(data))
+	if err != nil || string(got) != want {
+		t.Fatalf("checksum = %q, %v, want %q", got, err, want)
 	}
 }

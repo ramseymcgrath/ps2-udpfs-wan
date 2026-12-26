@@ -25,7 +25,7 @@
 #define MS_XFER_CHECK(type, field) \
     _Static_assert(__builtin_offsetof(type, field) % 4 == 0, #type "." #field " must be 4-byte aligned")
 
-/* Milliseconds since boot (wraps; compare differences only) */
+/* Milliseconds since boot (wraps, so only compare differences) */
 uint32_t ms_now_ms(void);
 
 /* Send the n-byte message msg (n >= 2) from sock to ip:port. */

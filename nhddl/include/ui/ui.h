@@ -18,7 +18,7 @@ typedef enum {
 // Initializes and starts UI splash thread
 int startSplashScreen();
 
-// Logs to splash screen and debug console in a thread-safe way
+// Logs to splash screen and debug console. Waits as long as the level says, then returns
 void uiSplashLogString(UILogLevelType level, const char *str, ...);
 
 // Sets Neutrino version on the splash screen

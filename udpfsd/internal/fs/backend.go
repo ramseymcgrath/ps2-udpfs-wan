@@ -8,22 +8,17 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/pcm720/udpfsd/udpfs"
 )
 
-const (
-	maxHandles        int32 = 64
-	handleMaxLastUsed       = time.Hour
-)
+const maxHandles int32 = 256
 
 // Backend implements udpfs.FS for a root directory and optional block device.
 type Backend struct {
 	// Handles
-	lastUsed [maxHandles]time.Time // Last used timestamp for every handle
-	handles  [maxHandles]handle    // Handle
-	nextSlot int                   // round-robin allocation cursor
+	handles  [maxHandles]handle // Handle
+	nextSlot int                // round-robin allocation cursor
 
 	writeBuffered atomic.Int64 // bytes held by unfinished v1 writes
 	bdHandle      *blockDeviceHandle
@@ -42,15 +37,22 @@ type Backend struct {
 	readOnly          bool
 	enableCompression bool
 	// writable, when not nil, lists the host directories under fsRoot that
-	// may be changed; everything else under fsRoot is read-only.
+	// may be changed. Everything else under fsRoot is read-only.
 	writable []string
+	// writableFiles lists path.Match patterns, relative to fsRoot, of files
+	// that may be written too
+	writableFiles []string
 	// vmcHistory is how many versions of each VMC card to keep (0 = off)
 	vmcHistory int
 	// vmcTemplate is the card in VMC that new per-game cards are copied
 	// from ("" = off)
 	vmcTemplate string
 
-	stats stats
+	checksums map[readSource]*checksumEntry
+	// cards has the hash of each memory card, by its path below fsRoot
+	cards        map[string]*cardEntry
+	hashingCards bool
+	stats        stats
 }
 
 type BackendOptFunc func(s *Backend)
@@ -102,6 +104,10 @@ func WithReadOnly() func(s *Backend) {
 // directories (relative to the FS root, e.g. "VMC", "nhddl") and what is
 // below them: files there may be created, written and removed. An empty
 // list changes nothing. The directories are resolved in NewBackend.
+// An entry with a * is a path.Match pattern instead, e.g.
+// "POPS/*/*.VMC": files it matches may be created and written, and their
+// folders made, but nothing removed. An entry with an extension that isn't
+// an existing directory, e.g. "nhddl/recent.txt", is that one file.
 func WithWritablePaths(dirs []string) func(s *Backend) {
 	return func(s *Backend) {
 		for _, d := range dirs {
@@ -140,6 +146,8 @@ const (
 func NewBackend(opts ...BackendOptFunc) (*Backend, error) {
 	s := &Backend{
 		sectorSize:           512,
+		checksums:            make(map[readSource]*checksumEntry),
+		cards:                make(map[string]*cardEntry),
 		readOnly:             false,
 		enableCompression:    false,
 		compressionCacheSize: 0,

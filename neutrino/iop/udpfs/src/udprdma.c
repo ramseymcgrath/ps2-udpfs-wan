@@ -8,10 +8,10 @@
  *     buffers (copy callback), never transmits, never blocks, no printf.
  *   - network thread (prio 6, R2): conn_poll -> every transmission, all
  *     timers (alarm -> iSetEventFlag), 5 s stats tick.
- *   - callers (cdvdman prio 8, loader, later the prefetch thread prio 7):
+ *   - callers (cdvdman prio 8, the prefetch thread prio 7, loader):
  *     post/send/wait/cancel.
  * Core lock: CpuSuspendIntr/CpuResumeIntr. The core keeps critical
- * sections short and never calls send/copy/wake/now inside them; the lock
+ * sections short and never calls send/copy/wake/now inside them. The lock
  * holder cannot be preempted (no interrupts -> no reschedule), so the RX
  * thread never blocks on it.
  */
@@ -33,7 +33,9 @@
 #include "v2/stats.h"
 #include "v2/rxcopy.h"
 
+#ifndef NET_THREAD_PRIO
 #define NET_THREAD_PRIO  6
+#endif
 #define NET_THREAD_STACK 0x1000
 #define NET_EF_WORK      1
 #define NET_EF_PAUSE     2
@@ -83,8 +85,8 @@ static struct udprdma_socket g_sock;
 static udprdma_stats_hook_t g_stats_hook;
 static void *g_stats_hook_ctx;
 static int g_intr_state;
-/* RX bounce for the last bytes of a copy (smap RX thread only); see
- * v2/rxcopy.h: unaligned destinations need no packet-sized bounce. */
+/* RX bounce for the last bytes of a copy (smap RX thread only). Unaligned
+ * destinations need no packet-sized bounce, see v2/rxcopy.h. */
 static uint8_t g_rx_bounce[RXC_BOUNCE_LEN] __attribute__((aligned(4)));
 
 /* ---- conn_ops_t ---- */
@@ -145,8 +147,8 @@ static void op_copy(void *ctx, void *rx, uint32_t off, void *dst, uint32_t len)
     }
     if (len == 0)
         return;
-    /* 4-aligned for all v2 offsets; DMA (>= 64 B) or PIO straight into the
-     * posted buffer, whatever its alignment. */
+    /* The FIFO offset is 4-aligned for all v2 offsets. DMA (>= 64 B) or PIO
+     * goes straight into the posted buffer, whatever its alignment. */
     rxc_copy(smap_fifo_read, (uint16_t)(ETH_UDP_PAYLOAD + off), d, len, g_rx_bounce);
 }
 
@@ -162,9 +164,9 @@ static int op_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *hdr, ui
         memcpy(&s->tx.pkt, &s->hdr_disc, sizeof(udp_packet_t));
     } else {
         if (!s->have_peer_hdr || ip != s->peer_ip || port != s->peer_port) {
-            /* New peer: resolve its MAC (ARP) once. Thread context. For a
-             * server on another subnet ministack resolves the router. Not
-             * resolved (router not answering yet): send nothing and try
+            /* New peer: resolve its MAC (ARP) once, in thread context. For a
+             * server on another subnet ministack resolves the router. If
+             * that fails (router not answering yet), send nothing and try
              * again with the next packet, rather than cache a dead header. */
             const uint8_t *m = s->hdr_peer.eth.addr_dst;
             s->have_peer_hdr = 0;
@@ -209,7 +211,7 @@ static int _ist(udp_socket_t *udp_socket, void *arg, const uint8_t *hdr, uint16_
     if (ulen < 8 + W2_BASE_LEN)
         return -1;
     ulen -= 8;
-    /* Base header (2 B) is in the pre-read; fetch the rest of the largest
+    /* The base header (2 B) is in the pre-read. Fetch the rest of the largest
      * fixed header (HELLO_ACK, 22 B) without reading past short frames. */
     memcpy(h, &pkt->align, 2);
     avail = ulen < W2_HELLO_LEN ? ulen : W2_HELLO_LEN;
@@ -321,12 +323,12 @@ void udprdma_destroy(udprdma_socket_t *s)
     if (s == NULL || s->c.ops.now_us == NULL)
         return;
     conn_stop(&s->c);
-    /* Inert, not freed: ministack cannot unbind (the _ist hook stays
-     * registered with s as its argument) and the network thread and its
-     * alarm stay. So s must outlive the module's code: every udpfs variant
-     * returns MODULE_RESIDENT_END even when the connect failed (main.c),
-     * and a stopped conn ignores packets and sleeps CONN_MAX_WAIT_US per
-     * poll. Never unload a module that called udprdma_create. */
+    /* s is left inert. ministack cannot unbind (the _ist hook stays
+     * registered with s as its argument), and the network thread and its
+     * alarm stay too. So never unload a module that called udprdma_create:
+     * every udpfs variant returns MODULE_RESIDENT_END even when the connect
+     * failed (main.c). A stopped conn ignores packets and sleeps
+     * CONN_MAX_WAIT_US per poll. */
 }
 
 int udprdma_connect(udprdma_socket_t *s, uint16_t hint, uint32_t timeout_ms)
@@ -414,9 +416,9 @@ int udprdma_connect(udprdma_socket_t *s, uint16_t hint, uint32_t timeout_ms)
     conn_start(&s->c, hint);
     t0 = op_now(s);
     {
-        /* timeout_ms 0: wait without limit (udpfs_fhi, I1). Elapsed time
-         * is counted in 20 ms steps, not from the 32-bit us clock, so a
-         * wait past 71 minutes does not wrap. */
+        /* timeout_ms 0: wait without limit (udpfs_fhi). The logged time is
+         * counted in 20 ms steps, not from the 32-bit us clock, so it does
+         * not wrap after 71 minutes. */
         uint32_t waited_ms = 0, logged_ms = 0;
         while (conn_state(&s->c) != CONN_S_UP) {
             if (timeout_ms != 0 && op_now(s) - t0 >= timeout_ms * 1000u) {
@@ -600,7 +602,7 @@ int udprdma_cancel_recv(udprdma_socket_t *s, uint32_t request_id)
     int r;
     if (s == NULL)
         return UDPRDMA_ERR_INVAL;
-    /* EBUSY: the RX thread is copying into the buffer; let it finish. */
+    /* EBUSY: the RX thread is copying into the buffer, let it finish. */
     while ((r = conn_cancel(&s->c, request_id)) == CONN_EBUSY)
         DelayThread(100);
     return r < 0 ? map_err(r) : UDPRDMA_OK;
@@ -658,19 +660,17 @@ void udprdma_set_stats_hook(udprdma_stats_hook_t fn, void *ctx)
 
 /*
  * 5 s tick (network thread). One datagram: [event lines] + the NSTAT line,
- * each terminated by '\n' (R15: a datagram may hold several lines; the
- * server takes one datagram per 100 ms, so events ride with the NSTAT line
- * instead of costing it). Event lines are edge-triggered per tick, so they
- * are rate-limited to one per kind per 5 s.
+ * each terminated by '\n'. A datagram may hold several lines (R15), so events
+ * ride with the NSTAT line and need no datagram of their own. Event lines are
+ * edge-triggered per tick, so there is at most one per kind per 5 s.
  *
- * Emit path: the packet is built here, not through printf. udptty's ttyWrite
- * sends one datagram per write, but whether printf makes one write per line
- * is decided in sysclib, so the line bypasses printf. It goes unicast to the
- * session's server IP, port 18194, using hdr_peer (the MAC the transport
- * already resolved) with the UDP port swapped: no ARP and no stale MAC. The
- * peer is read once under the core lock (conn_get_stats); if hdr_peer was
- * built for a different IP the tick sends nothing. Nothing here prints or
- * runs from _ist.
+ * The packet is not sent through printf. udptty's ttyWrite sends one datagram
+ * per write, and whether printf makes one write per line is up to
+ * sysclib. The packet goes unicast to the session's server IP, port 18194,
+ * using hdr_peer (the MAC the transport already resolved) with the UDP port
+ * swapped: no ARP and no stale MAC. The peer is read once under the core
+ * lock (conn_get_stats). If hdr_peer was built for a different IP the tick
+ * sends nothing. Nothing here prints or runs from _ist.
  */
 void udprdma_stats_tick(udprdma_socket_t *s)
 {

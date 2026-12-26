@@ -7,8 +7,8 @@
 
 // Name of the title option that picks the memory card. It is never passed to
 // Neutrino: NHDDL turns it into (or removes) the mc0 argument at launch.
-//   absent or "game": the title's own card, VMC/<title ID>_0.bin next to the
-//                     shared card from global.yaml's mc0
+//   absent or "game": the title's own card, <title ID>_0.bin in the folder of
+//                     global.yaml's mc0 (VMC on a local drive without one)
 //   "shared":         mc0 as configured
 //   "off":            no memory card emulation
 #define VMC_ARGUMENT "vmc"
@@ -26,11 +26,15 @@ const char *vmcModeValue(VMCMode mode);
 // "<titleID>_0.bin". Returns -1 if it doesn't fit or sharedPath has no folder.
 int vmcGamePath(const char *sharedPath, const char *titleID, char *out, size_t outLen);
 
+// Local cards default to the drive's VMC directory without a configured mc0.
+int vmcLocalPath(const char *mountpoint, const char *sharedPath, const char *id, char *out, size_t len);
+// Returns 1 if the server has no mc0, or -1 on a configuration or path error.
+int vmcDevicePath(struct DeviceMapEntry *device, const char *id, char *out, size_t len);
+
 // Applies the title's memory card choice to the launch arguments. With the
 // per-game card, opens it once so the server makes it from the shared card
 // on first launch (udpfsd -vmc-template), so existing saves carry over.
-// Falls back to the shared card when there is no title ID, the title isn't
-// on the network share, or the card can't be opened.
+// On local drives only an existing per-game card is used.
 void prepareVMCArguments(Target *target, ArgumentList *arguments);
 
 // One line on what the last prepareVMCArguments call decided and why, for

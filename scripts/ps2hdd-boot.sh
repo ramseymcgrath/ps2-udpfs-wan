@@ -14,12 +14,12 @@
 #           boot_<button>_arg1 = -boot
 #           boot_<button>_argN = next=<path>  (each --next, in order)
 #           then "--" and each --next-arg (passed on to the next program)
-#       --next paths must be on the exFAT drive (mass0:/...): that is all
-#       ps2sync can open. The default button is r2, so it can be tried before it becomes the
-#       automatic boot (--button auto). Without --yes it only shows the
-#       change. Other boot_* entries are kept as they are.
+#       --next paths must be on the exFAT drive (mass0:/...), the only one
+#       ps2sync can open. The default button is r2, so you can try it before
+#       you make it the automatic boot (--button auto). Without --yes it only
+#       shows the change. Other boot_* entries are kept as they are.
 #
-# <disk> is the whole PS2 disk (e.g. /dev/sdX); it must carry an APA
+# <disk> is the whole PS2 disk (e.g. /dev/sdX) and must have an APA
 # partition table. Uses "PFS Fuse.elf" from PSBBN-Definitive-Project
 # (PSBBN_DIR, default ~/PSBBN-Definitive-Project of the user running sudo).
 set -euo pipefail
@@ -49,7 +49,7 @@ while [ $# -gt 0 ]; do
 done
 [ ${#NEXT[@]} -gt 0 ] || NEXT=("mass0:/neutrino/nhddl-v2.elf")
 for n in "${NEXT[@]}"; do
-  # ps2sync only has the exFAT (bdm) drivers: hdd0:/pfs: paths can't be opened
+  # ps2sync only has the exFAT (bdm) drivers, so it can't open hdd0: or pfs: paths
   case "$n" in
     *[[:space:]]*) echo "--next $n: no spaces or newlines" >&2; exit 2 ;;
     mass[0-9]:/*) ;;
@@ -78,7 +78,7 @@ case "$BUTTON" in
   *) echo "unknown button: $BUTTON" >&2; exit 2 ;;
 esac
 
-# one run at a time: two PFS Fuse writers on one disk would corrupt it
+# one run at a time, as two PFS Fuse writers on one disk would corrupt it
 exec 9>/run/lock/ps2hdd-boot.lock
 flock -n 9 || { echo "another ps2hdd-boot.sh is running" >&2; exit 1; }
 # a mount left by an earlier run of this script, or by the PSBBN scripts
@@ -170,13 +170,13 @@ if [ "$YES" != 1 ]; then
   echo "Nothing written (add --yes to apply)."
   exit 0
 fi
-# new files under a temp name, then renamed: a failed copy leaves the old ones
+# copy to temp names and then rename, so a failed copy leaves the old files
 cp "$ELF" "$LAUNCHER/PS2SYNC.ELF.new"
 cp "$NEWCNF" "$CNF.new"
 mv -f "$LAUNCHER/PS2SYNC.ELF.new" "$LAUNCHER/PS2SYNC.ELF"
 mv -f "$CNF.new" "$CNF"
 sync
-# read back from the disk, not the FUSE cache: unmount and mount again
+# unmount and mount again, to read back from the disk and not the FUSE cache
 cleanup
 mounted=()
 MNT="$(mktemp -d /tmp/ps2hdd.XXXXXX)"

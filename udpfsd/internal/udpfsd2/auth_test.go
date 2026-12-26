@@ -217,10 +217,11 @@ func TestAnyDeviceKey(t *testing.T) {
 	}
 }
 
-// After AuthFailLimit refused HELLOs an address is ignored, right key or
-// not, until AuthLockout has passed.
+// AuthFailLimit: HELLOs from an address that keeps sending bad ones are
+// ignored, but never one with the right key: the bad ones may have a forged
+// source address.
 func TestAuthLockout(t *testing.T) {
-	e := newEnv(t, Config{Keys: udprdma2.KeySet{devA: keyA}, AuthFailLimit: 5, AuthLockout: 1500 * time.Millisecond})
+	e := newEnv(t, Config{Keys: udprdma2.KeySet{devA: keyA}, AuthFailLimit: 5, AuthLockout: time.Minute})
 	if c, err := tryDial(e, 0x700, udpfs2client.Options{Key: keyB, Device: devA}); err == nil {
 		c.Close()
 		t.Fatal("wrong key connected")
@@ -230,47 +231,26 @@ func TestAuthLockout(t *testing.T) {
 		t.Fatalf("lockouts %d, dropped %d after a burst of bad HELLOs", st.AuthLockouts, st.AuthLockedDrops)
 	}
 	if st.AuthRejected != 5 {
-		t.Fatalf("AuthRejected = %d: HELLOs past the limit must not be checked", st.AuthRejected)
+		t.Fatalf("AuthRejected = %d: HELLOs past the limit are only counted as dropped", st.AuthRejected)
 	}
-	opts := udpfs2client.Options{Key: keyA, Device: devA, LocalAddr: "127.0.0.1:0",
-		DialTimeout: 300 * time.Millisecond, HelloInterval: 50 * time.Millisecond}
-	if c, err := udpfs2client.Dial(e.srv.DataAddr().String(), 0x701, opts); err == nil {
-		c.Close()
-		t.Fatal("right key connected from a locked-out address")
-	}
-	time.Sleep(1300 * time.Millisecond)
-	c, err := tryDial(e, 0x702, udpfs2client.Options{Key: keyA, Device: devA})
+	c, err := tryDial(e, 0x701, udpfs2client.Options{Key: keyA, Device: devA})
 	if err != nil {
-		t.Fatalf("after the lockout ran out: %v", err)
+		t.Fatalf("right key from a locked-out address: %v", err)
 	}
 	c.Close()
 }
 
-// An address with a live session is never locked out: forged bad HELLOs
-// "from" a console must not keep it from resuming or opening a session.
-func TestAuthLockoutSparesLiveSession(t *testing.T) {
-	e := newEnv(t, Config{Keys: udprdma2.KeySet{devA: keyA}, AuthFailLimit: 5, AuthLockout: time.Minute})
-	live, err := tryDial(e, 0x710, udpfs2client.Options{Key: keyA, Device: devA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer live.Close()
-	if c, err := tryDial(e, 0x711, udpfs2client.Options{}); err == nil { // unsigned burst
+// The ID that stands for any device in a key file is no device's own.
+func TestAnyDeviceIDRefused(t *testing.T) {
+	e := newEnv(t, Config{Keys: udprdma2.KeySet{udprdma2.AnyDevice: keyA}, MaxDevices: 1})
+	if c, err := tryDial(e, 0x710, udpfs2client.Options{Key: keyA, Device: udprdma2.AnyDevice}); err == nil {
 		c.Close()
-		t.Fatal("unsigned connected")
+		t.Fatal("connected past MaxDevices")
 	}
-	if e.srv.Stats().AuthLockouts != 1 {
-		t.Fatal("address not locked out")
-	}
-	c, err := tryDial(e, 0x712, udpfs2client.Options{Key: keyA, Device: devA})
-	if err != nil {
-		t.Fatalf("second session from an address with a live one: %v", err)
-	}
-	c.Close()
 }
 
-// MaxDevices: the shared key works for the first devices that use it, and
-// for no other afterwards; the list survives a restart.
+// MaxDevices: the shared key works for the first devices that use it, and for
+// no other afterwards. The list survives a restart.
 func TestSharedKeyDeviceLimit(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "devices")
 	keys := udprdma2.KeySet{udprdma2.AnyDevice: keyA, devB: keyB}

@@ -3,16 +3,16 @@
 // It is a test tool: the PS2 client core is integration-tested through it
 // (neutrino iop/udpfs/tests/integration).
 //
-// The client talks to two proxy ports that stand for the server's
-// discovery and data sockets; the proxy forwards to the server from one
-// upstream socket, so the server sees a single client address, and sends
-// server replies back from the matching proxy port (HELLO_ACK and DATA from
-// the data port, as the client expects).
+// The client talks to two proxy ports that stand for the server's discovery
+// and data sockets. The proxy forwards to the server from one upstream
+// socket, so the server sees a single client address. Replies go back from
+// the matching proxy port (HELLO_ACK and DATA from the data port, as the
+// client expects).
 //
 // A control port accepts text datagrams:
 //
 //	blackhole <ms> [both|up|down]
-//	                   drop everything for <ms> (default both directions;
+//	                   drop everything for <ms> (default both directions,
 //	                   down = server -> client only)
 //	drophelloack <n>   drop the next n HELLO_ACKs (server -> client)
 //	drophelloackfor <ms>
@@ -68,7 +68,7 @@ func main() {
 	var holeUp, holeDown atomic.Int64 // blackhole deadlines (UnixNano) per direction
 	var oversize, holed, ackDropped atomic.Uint64
 	var dropAcks atomic.Int64             // HELLO_ACKs still to drop
-	var dropForMs, dropUntil atomic.Int64 // armed window length; window end (UnixNano)
+	var dropForMs, dropUntil atomic.Int64 // armed window length (ms), then the window end (UnixNano)
 	blocked := func(n int, hole *atomic.Int64) bool {
 		if time.Now().UnixNano() < hole.Load() {
 			holed.Add(1)

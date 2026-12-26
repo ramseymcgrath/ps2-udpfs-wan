@@ -1,9 +1,9 @@
 /*
- * UDPRDMA v2 wire format (docs/specs/udprdma-v2-wire.md).
+ * UDPRDMA v2 wire format, the same as udpfsd/udprdma2/wire.go.
  *
  * The structs below are decoded, host-order views of the packets, not
  * overlays: every field is packed and unpacked byte by byte, so buffers
- * may be unaligned. No IOP headers; host-testable.
+ * may be unaligned. No IOP headers, so the host tests build it too.
  */
 #ifndef UDPFS_V2_WIRE2_H
 #define UDPFS_V2_WIRE2_H
@@ -21,7 +21,7 @@
 #define W2_T_ACK       3
 
 #define W2_FLAG_FIN   1 /* DATA: last packet of the message */
-#define W2_FLAG_FIRST 2 /* DATA: first packet; carries the app header */
+#define W2_FLAG_FIRST 2 /* DATA: first packet, carries the app header */
 
 #define W2_HELLO_FLAG_RESUMED 1 /* HELLO_ACK flags bit0 */
 #define W2_HELLO_FLAG_AUTH    2 /* HELLO flags bit1: the padding starts with an auth block */
@@ -36,8 +36,8 @@
 #define W2_AUTH_LEN     (W2_AUTH_ID_LEN + W2_AUTH_TAG_LEN)
 
 #define W2_BASE_LEN      2
-#define W2_HELLO_LEN     22 /* incl. base, excl. pad_len zero bytes */
-#define W2_DATA_HDR_LEN  14 /* incl. base; payload starts here */
+#define W2_HELLO_LEN     22 /* incl. base, excl. the pad_len bytes of padding */
+#define W2_DATA_HDR_LEN  14 /* incl. base, payload starts here */
 #define W2_ACK_LEN       16 /* incl. base */
 #define W2_MAX_HDR_WORDS 15 /* app header <= 60 bytes */
 
@@ -59,10 +59,10 @@ typedef struct {
     uint16_t version;
     uint32_t session_id;
     uint16_t max_payload;
-    uint16_t flags;         /* HELLO_ACK: W2_HELLO_FLAG_RESUMED */
+    uint16_t flags;         /* W2_HELLO_FLAG_* */
     uint16_t server_window; /* HELLO: 0 */
-    uint8_t  epoch;         /* byte 16; byte 17 reserved (0) */
-    uint32_t pad_len;       /* zero bytes that follow the 22-byte header */
+    uint8_t  epoch;         /* byte 16 (byte 17 is reserved, 0) */
+    uint32_t pad_len;       /* padding after the 22-byte header (auth block if any, zeros) */
 } w2_hello_t;
 
 typedef struct {
@@ -76,16 +76,16 @@ typedef struct {
 } w2_data_t;
 
 typedef struct {
-    uint16_t seq;     /* trigger seq (R9), base header; senders ignore 0
+    uint16_t seq;     /* trigger seq (R9), base header. Senders ignore 0
                          (no DATA yet, or a wrapped seq 0 still pending) */
     uint16_t cum;
     uint16_t rwnd;
     uint32_t sack_lo; /* bit i = seq cum+1+i received, i 0..31 */
     uint32_t sack_hi; /* bit i = seq cum+33+i received */
-    uint8_t  epoch;   /* byte 14; byte 15 reserved (0) */
+    uint8_t  epoch;   /* byte 14 (byte 15 is reserved, 0) */
 } w2_ack_t;
 
-/* Little-endian byte packing; safe on unaligned buffers. */
+/* Little-endian byte packing, safe on unaligned buffers. */
 static inline uint16_t w2_get16(const uint8_t *p)
 {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
@@ -126,8 +126,8 @@ static inline int w2_seq_less(uint16_t a, uint16_t b)
 /*
  * Encoders write the fixed header only and return its length
  * (W2_HELLO_LEN, W2_DATA_HDR_LEN, W2_ACK_LEN). The HELLO caller appends
- * pad_len zero bytes; the DATA caller appends hdr_words*4 bytes of app
- * header and data_len bytes of data. w2_data_encode returns W2_EINVAL for
+ * the pad_len bytes of padding. The DATA caller appends hdr_words*4 bytes of
+ * app header and data_len bytes of data. w2_data_encode returns W2_EINVAL for
  * request_id > 24 bits, hdr_words > 15, or hdr_words without FIRST.
  */
 int w2_hello_encode(uint8_t *b, const w2_hello_t *h);
@@ -141,7 +141,7 @@ int w2_peek(const uint8_t *b, uint32_t len, uint8_t *type, uint16_t *seq);
  * Decoders take the whole UDP payload. They do not check the type nibble
  * (use w2_peek first). w2_hello_decode does not check the padding.
  * w2_data_decode rejects hdr_words != 0 without FIRST, hdr_words > 15 and
- * a packet shorter than 14 + hdr_words*4 + data_len (W2_EDATA); the app
+ * a packet shorter than 14 + hdr_words*4 + data_len (W2_EDATA). The app
  * header is at b + W2_DATA_HDR_LEN, the data right after it.
  */
 int w2_hello_decode(const uint8_t *b, uint32_t len, w2_hello_t *h);

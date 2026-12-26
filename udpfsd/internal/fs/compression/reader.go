@@ -44,7 +44,7 @@ func (c *CachedReader) Read(p []byte) (n int, err error) {
 // ReadAt reads len(p) bytes of uncompressed data starting at off, without
 // using or moving the Read position. It returns io.EOF when off is at or past
 // the end, or when fewer than len(p) bytes remain. Not safe for concurrent
-// use (the block cache is unsynchronized); callers serialize per reader.
+// use (the block cache is unsynchronized), so callers serialize per reader.
 func (c *CachedReader) ReadAt(p []byte, off int64) (n int, err error) {
 	if off < 0 {
 		return 0, fmt.Errorf("negative offset %d", off)

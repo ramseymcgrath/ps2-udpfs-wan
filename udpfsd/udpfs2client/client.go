@@ -1,13 +1,15 @@
-// Package udpfs2client is a reference UDPFS client over UDPRDMA v2. It is
-// how the v2 server is tested before the PS2 client exists, and it follows
-// the client rules of the wire spec: a random first epoch and previous+1
-// on every HELLO, the reply buffer posted before the request is sent,
-// 24-bit request_ids unique among in-flight requests, at most one mutating
-// request outstanding (R13; reads pipeline freely), and after a resume
-// (stall, Rebind) every outstanding request is re-issued byte-identical
-// with its original request_id, in request order. If the server answers a
-// resume with resumed=0 the session is lost: outstanding requests fail
-// with ErrSessionLost and are never re-issued (R14).
+// Package udpfs2client is a reference UDPFS client over UDPRDMA v2. The v2
+// server's tests and cmd/udpfs2-client use it. It follows the client rules of
+// the wire spec:
+//   - The first epoch is random, and every new HELLO uses previous+1.
+//   - The reply buffer is posted before the request is sent.
+//   - request_ids are 24 bits and unique among in-flight requests.
+//   - At most one mutating request is outstanding (R13). Reads pipeline freely.
+//   - After a resume (stall, Rebind) every outstanding request is re-issued
+//     byte-identical with its original request_id, in request order.
+//   - If the server answers a resume with resumed=0 the session is lost.
+//     Outstanding requests fail with ErrSessionLost and are never re-issued
+//     (R14).
 package udpfs2client
 
 import (
@@ -29,23 +31,22 @@ import (
 
 // Options tune a Client. Zero values take the defaults noted.
 type Options struct {
-	LocalAddr string // local UDP address; default "0.0.0.0:0"
-	// MaxPayload fixes the payload; 0 probes 1408, 1280, then 1152 and
-	// uses the largest the server answers.
+	LocalAddr string // local UDP address, default "0.0.0.0:0"
+	// MaxPayload fixes the payload. 0 probes 1408, 1280, then 1152 and uses
+	// the largest the server answers.
 	MaxPayload int
-	// StallTimeout: with requests outstanding and nothing received from
-	// the server for this long, the client re-HELLOs (resume) and
-	// re-issues them. Default (the wire spec rule) min(4 × RTO, 3 s),
-	// using the transport's current RTO.
+	// StallTimeout: with requests outstanding and nothing received from the
+	// server for this long, the client re-HELLOs (resume) and re-issues them.
+	// Default max(2 s, min(4 × RTO, 3 s)), using the transport's current RTO.
 	StallTimeout time.Duration
 	// UnsafePipelineMutating lets mutating requests overlap, breaking R13.
 	// Tests only (to check the server notices a non-conforming client).
 	UnsafePipelineMutating bool
-	// HelloInterval between HELLO retransmissions; default 300 ms.
+	// HelloInterval between HELLO retransmissions, default 300 ms.
 	HelloInterval time.Duration
-	// DialTimeout bounds Dial; default 10 s.
+	// DialTimeout bounds Dial, default 10 s.
 	DialTimeout time.Duration
-	// DeadPeer for the client's transport; default 60 s. Requests are
+	// DeadPeer is for the client's transport, default 60 s. Requests are
 	// re-issued after a resume either way.
 	DeadPeer time.Duration
 	// Key, when set (udprdma2.AuthKeyLen bytes), signs every HELLO as
@@ -79,9 +80,9 @@ var ErrClosed = errors.New("udpfs2client: closed")
 // handles opened in the lost session.
 var ErrSessionLost = errors.New("udpfs2client: server lost the session")
 
-// NewSessionID returns a random 32-bit session id. The wire spec requires
-// a fresh random id per boot: two clients with the same id would take over
-// each other's session, handles and dedupe ring.
+// NewSessionID returns a random 32-bit session id. The wire spec requires a
+// fresh random id per boot, because two clients with the same id would take
+// over each other's session, handles and dedupe ring.
 func NewSessionID() uint32 {
 	var b [4]byte
 	if _, err := crand.Read(b[:]); err != nil {
@@ -141,7 +142,7 @@ type helloAck struct {
 }
 
 // Dial opens a session with the server whose discovery socket is at
-// serverAddr. sessionID identifies the session across rebinds; use
+// serverAddr. sessionID identifies the session across rebinds. Use
 // NewSessionID (random per boot) outside tests.
 func Dial(serverAddr string, sessionID uint32, opts Options) (*Client, error) {
 	if opts.LocalAddr == "" {
@@ -274,7 +275,7 @@ func (c *Client) readLoop(conn *net.UDPConn) {
 func (c *Client) hello(payload int, epoch uint8) []byte {
 	b := c.helloUnsigned(payload, epoch)
 	if c.opts.Key != nil {
-		// Dial checked the key length; the padding always has room.
+		// Dial checked the key length, and the padding always has room.
 		udprdma2.SignHello(b, c.opts.Key, c.opts.Device)
 	}
 	return b
@@ -307,7 +308,7 @@ func (c *Client) sendHello(b []byte) {
 	c.mu.Unlock()
 	conn := c.conn.Load()
 	if a := c.dataAddr.Load(); a != nil {
-		// Resume: unicast to the data socket; the discovery socket also
+		// Resume: unicast to the data socket. The discovery socket also
 		// answers in case the server restarted on a different data port.
 		conn.WriteToUDP(b, a)
 	}
@@ -320,14 +321,14 @@ func validAck(a helloAck, p int) bool {
 	return int(a.h.MaxPayload) == p && a.pktLen >= udprdma2.DataHdrLen+p
 }
 
-// probe finds the payload (wire spec, "UDPFS over v2"): probes go out one
-// at a time in descending size order, each a fresh HELLO with the next
-// epoch, until one is answered; after the first answer the client stops
-// probing and, unless the answer is for the newest probe sent, waits one
-// HelloInterval for its answer too; it adopts the
-// answered probe with the newest epoch, which is also the HELLO the server
-// answered last (the server keeps the payload of the most recent HELLO it
-// answered).
+// probe finds the payload (wire spec, "UDPFS over v2"). Probes go out one at
+// a time in descending size order, each a fresh HELLO with the next epoch,
+// until one is answered. The client then stops probing. If the answer is not
+// for the newest probe sent, it waits one HelloInterval for that answer too.
+//
+// It adopts the answered probe with the newest epoch. That is also the HELLO
+// the server answered last, and the server keeps the payload of the most
+// recent HELLO it answered.
 func (c *Client) probe(sizes []int, timeout time.Duration) (int, udprdma2.Hello, error) {
 	c.helloMu.Lock()
 	defer c.helloMu.Unlock()
@@ -367,12 +368,11 @@ func (c *Client) probe(sizes []int, timeout time.Duration) (int, udprdma2.Hello,
 					settle = time.After(c.opts.HelloInterval)
 				}
 			case <-settle:
-				// A later probe may have reached the server (only its
-				// answer was lost), leaving the server ahead of best: a
-				// request sent in best's epoch would be dropped. Confirm
-				// with one more HELLO past every probe (payload best's);
-				// the session is still fresh, so this is no resume.
-				// Bounded by the remaining dial deadline.
+				// A later probe may have reached the server (only its answer was
+				// lost), leaving the server ahead of best, and a request sent in
+				// best's epoch would be dropped. Confirm with one more HELLO
+				// past every probe, with best's payload. The session is still
+				// fresh, so this is no resume. Bounded by the dial deadline.
 				ack, _, err := c.exchangeLocked(int(best.MaxPayload), epoch, false, deadline)
 				if err != nil {
 					return 0, udprdma2.Hello{}, err
@@ -389,13 +389,11 @@ func (c *Client) probe(sizes []int, timeout time.Duration) (int, udprdma2.Hello,
 	}
 }
 
-// handshake repeats one HELLO (payload p, epoch) every HelloInterval until
-// it is answered.
 // resumeStep and resumeMaxAdvance bound an unanswered resume (wire spec,
-// "UDPFS over v2"): the first resume HELLO uses adopted + 1; every
-// resumeStep without an answer the epoch advances by one, never past
-// adopted + resumeMaxAdvance, so a server ahead of the client is overtaken
-// without walking past the 127-epoch half window.
+// "UDPFS over v2"). The first resume HELLO uses adopted + 1. Every resumeStep
+// without an answer the epoch advances by one, never past adopted +
+// resumeMaxAdvance, so a server ahead of the client is overtaken without
+// walking past the 127-epoch half window.
 const (
 	resumeStep       = 3 * time.Second
 	resumeMaxAdvance = 8
@@ -420,10 +418,9 @@ func (c *Client) handshake(p int, adopted uint8) (udprdma2.Hello, uint8, error) 
 	return c.exchangeLocked(p, adopted, true, nil)
 }
 
-// exchangeLocked repeats HELLO(p, adopted + 1) every HelloInterval until
-// that epoch is answered; with advance, the epoch follows resumeEpoch. A
-// non-nil expire bounds it (nil: until answered or closed).
-// c.helloMu held.
+// exchangeLocked repeats HELLO(p, adopted + 1) every HelloInterval until that
+// epoch is answered. With advance, the epoch follows resumeEpoch. A non-nil
+// expire bounds it (nil: until answered or closed). c.helloMu held.
 func (c *Client) exchangeLocked(p int, adopted uint8, advance bool, expire <-chan time.Time) (udprdma2.Hello, uint8, error) {
 	c.drainAcks()
 	start := time.Now()
@@ -494,7 +491,7 @@ func (c *Client) Resume() error {
 	}
 	sort.Slice(ids, func(i, j int) bool { return idBefore(ids[i], ids[j]) })
 	for _, id := range ids {
-		c.startSend(c.calls[id]) // posts survive Reset; only re-send
+		c.startSend(c.calls[id]) // posts survive Reset, only re-send
 	}
 	return nil
 }
@@ -694,9 +691,8 @@ func (c *Client) checkHandle(h Handle) error {
 	return nil
 }
 
-// Raw sends one request (app header + data) and returns the raw reply.
-// For tools and tests; it follows the same R13 serialization as the typed
-// calls.
+// Raw sends one request (app header + data) and returns the raw reply. For
+// tools and tests. It follows the same R13 serialization as the typed calls.
 func (c *Client) Raw(hdr, data []byte, replyCap int) (rhdr, rdata []byte, err error) {
 	return c.do(hdr, data, replyCap)
 }
@@ -770,7 +766,7 @@ func readHdr(h Handle, off int64, n int) []byte {
 	return hdr
 }
 
-// ReadAsync starts a read of up to n bytes at off; many may be outstanding
+// ReadAsync starts a read of up to n bytes at off. Many may be outstanding
 // (pipelining). The result is short at end of file.
 func (c *Client) ReadAsync(h Handle, off int64, n int) <-chan ReadResult {
 	out := make(chan ReadResult, 1)
@@ -806,11 +802,10 @@ func (c *Client) Read(h Handle, off int64, n int) ([]byte, error) {
 	return r.Data, r.Err
 }
 
-// Write writes b at off. It returns once the server has applied and
-// fsynced it; across resumes it is re-issued with the same request_id and
-// applied exactly once.
-// The data is kept until the reply arrives so a re-issue is byte-identical;
-// writes of at most 64 KiB are recommended (wire spec).
+// Write writes b at off. It returns once the server has applied and fsynced
+// it. Across resumes it is re-issued with the same request_id and applied
+// exactly once. The data is kept until the reply arrives so a re-issue is
+// byte-identical. Writes of at most 64 KiB are recommended (wire spec).
 func (c *Client) Write(h Handle, off int64, b []byte) error {
 	if err := c.checkHandle(h); err != nil {
 		return err

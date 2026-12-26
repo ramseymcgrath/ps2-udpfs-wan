@@ -1,5 +1,5 @@
 /*
- * fhi read path (Task 11): demand reads through the read-ahead ring with
+ * fhi read path: demand reads through the read-ahead ring with
  * pipelined prefetches. Pure C, no IOP headers: the IOP glue
  * (udpfs_fhi.c) and the host harness (tests/integration) inject the
  * transport, the lock and the prefetch-thread wake-ups through rp_ops_t,
@@ -30,7 +30,7 @@
 #include "ra.h"
 
 /* ops.wait results besides a reply length >= 0. */
-#define RP_ETIMEDOUT (-1001) /* timeout_ms elapsed; request still posted */
+#define RP_ETIMEDOUT (-1001) /* timeout_ms elapsed, request still posted */
 #define RP_EGONE     (-1002) /* id unknown to the transport (nothing writes its buffers) */
 /* rp_read results. */
 #define RP_ERLIM     (-1003) /* read gave up after rlim */
@@ -42,15 +42,16 @@
 typedef struct
 {
     void *ctx;
-    /* Transport (non-mutating requests). post: reply data into buf (cap
-     * bytes), reply app header into rhdr; 0 + *id, RP_ENOBUF when every
-     * request slot stayed busy for wait_ms (0 = do not wait), or < 0. send: request
-     * header only (no data); 0 or < 0. wait: blocks for the reply of id up
-     * to timeout_ms (0 = forever): reply length >= 0 (*rhl = header bytes),
-     * RP_ETIMEDOUT, RP_EGONE, or another error < 0 (request finished with
-     * an error, e.g. session lost). A result other than RP_ETIMEDOUT
-     * releases the buffers. cancel: abandon id; on return nothing writes
-     * into its buffers any more. */
+    /* Transport (non-mutating requests).
+     * post: reply data into buf (cap bytes), reply app header into rhdr.
+     *   Returns 0 and *id, RP_ENOBUF when every request slot stayed busy
+     *   for wait_ms (0 = do not wait), or < 0.
+     * send: request header only (no data). Returns 0 or < 0.
+     * wait: blocks for the reply of id up to timeout_ms (0 = forever).
+     *   Returns the reply length >= 0 (*rhl = header bytes), RP_ETIMEDOUT,
+     *   RP_EGONE, or another error < 0 (request finished with an error,
+     *   e.g. session lost). Any result but RP_ETIMEDOUT releases the buffers.
+     * cancel: abandon id. On return nothing writes into its buffers any more. */
     int (*post)(void *ctx, void *buf, uint32_t cap, void *rhdr, uint32_t rhcap, uint32_t *id,
                 uint32_t wait_ms);
     int (*send)(void *ctx, uint32_t id, const void *hdr, uint32_t hlen);
@@ -61,7 +62,7 @@ typedef struct
     int (*bwrite)(void *ctx, int32_t handle, uint32_t sector, const void *buf, uint32_t count);
     /* Fill-completed signal. fill_signal: called with the lock held right
      * after *gen was incremented. fill_wait: returns 0 once *gen != seen,
-     * RP_ETIMEDOUT after timeout_ms (> 0, at most RP_FILL_SLICE_MS); must
+     * RP_ETIMEDOUT after timeout_ms (> 0, at most RP_FILL_SLICE_MS). It must
      * check *gen after arming its wake-up. A wake missed with several
      * waiters costs at most one slice (the caller re-checks). */
     void (*fill_signal)(void *ctx);
@@ -87,7 +88,7 @@ typedef struct
 
 typedef struct
 {
-    uint32_t reads, ring_reads;   /* demand reads; whole-2048 ones */
+    uint32_t reads, ring_reads;   /* demand reads, and the whole-2048 ones */
     uint32_t hits;                /* served from the ring at once */
     uint32_t pending_hits;        /* served from the ring after waiting for a fill */
     uint32_t pending_waits;       /* wait slices on in-flight fills */
@@ -106,7 +107,7 @@ typedef struct
     uint32_t pf_badsum;           /* of those, fills dropped for a wrong checksum */
 } rp_stats_t;
 
-/* In flight for ra slot i (rp_t.fill[i]); its range is that slot's
+/* In flight for ra slot i (rp_t.fill[i]). Its range is that slot's
  * fid/lsn/nsect, fixed while the slot is FILLING. */
 typedef struct
 {
@@ -137,8 +138,8 @@ typedef struct
 #define RP_BREAD_WANT_SUM 0x01
 #define RP_BADSUM_MIN     4u
 #define RP_BADSUM_RATIO   16u
-/* len bytes at buf (4-aligned; a tail of len % 4 bytes counts as a
- * zero-padded word). Word-wise Fletcher folded to 24 bits, never 0. */
+/* Sum of len bytes at buf (4-aligned). A tail of len % 4 bytes counts as a
+ * zero-padded word. Word-wise Fletcher folded to 24 bits, never 0. */
 uint32_t rp_sum24(const void *buf, uint32_t len);
 
 typedef struct
@@ -155,7 +156,7 @@ typedef struct
     uint32_t dres;    /* slots reserved by direct reads in progress */
     uint32_t win_ovr, depth_ovr; /* overrides, 0 = from RTT */
     uint32_t srtt_us; /* last RTT applied */
-    uint8_t pf_off;   /* too many bad checksums: stop prefetch and read-through */
+    uint8_t pf_off;   /* too many bad checksums, or no prefetch thread: stop prefetch and read-through */
     uint32_t rlim_ms; /* read limit, 0 = none */
     rp_stats_t st;
 } rp_t;
@@ -179,18 +180,19 @@ void rp_set_overrides(rp_t *rp, uint32_t win, uint32_t depth);
  * count, a short count at end of file, or < 0. */
 int rp_read(rp_t *rp, int32_t handle, uint32_t sector, void *buf, uint32_t count);
 
-/* Write through ops.bwrite; invalidates the range at issue and at reply. */
+/* Write through ops.bwrite. Invalidates the range at issue and at reply. */
 int rp_write(rp_t *rp, int32_t handle, uint32_t sector, const void *buf, uint32_t count);
 
 /* Forget everything cached for handle (open/close/reopen). */
 void rp_invalidate_file(rp_t *rp, int32_t handle);
 
 /* One iteration of the prefetch thread: collect the oldest fill (waiting
- * at most wait_ms) and top up the windows; idles (ops.idle) when nothing
- * is in flight. Never returns without having blocked or completed a fill. */
+ * at most wait_ms) and top up the newest stream's window. With nothing in
+ * flight and nothing to issue it idles (ops.idle). Every call blocks, or
+ * issues or completes a fill. */
 void rp_worker_step(rp_t *rp, uint32_t wait_ms);
 
-/* Prefetch fills in flight (tests; not in IOP builds). */
+/* Prefetch fills in flight (tests only, not in IOP builds). */
 uint32_t rp_inflight(rp_t *rp);
 
 #endif

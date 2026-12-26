@@ -15,7 +15,19 @@ import (
 )
 
 func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat udpfs.StatInfo, err error) {
-	// Get full path
+	name, target, _ := strings.Cut(strings.TrimLeft(strings.ReplaceAll(path, "\\", "/"), "/"), "/")
+	if name == CardsPath {
+		return s.openCards(target, flag, isDir)
+	}
+	checksum := name == ChecksumPath
+	if checksum {
+		if flag != os.O_RDONLY || isDir {
+			s.stats.openRefused.Add(1)
+			return 0, stat, os.ErrPermission
+		}
+		path = target
+	}
+
 	fullPath, ok := s.resolvePath(path)
 	if !ok {
 		return 0, udpfs.StatInfo{}, os.ErrNotExist
@@ -31,7 +43,7 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		return 0, udpfs.StatInfo{}, os.ErrPermission
 	}
 	// Creating or truncating changes the share too, whatever the access mode
-	if (wantWrite || flag&(os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0) && !isDir && !s.canModify(fullPath) {
+	if (wantWrite || flag&(os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0) && !isDir && !s.canWrite(fullPath) {
 		logger().Warn("refusing to open for writing: not in a writable folder", "path", s.rel(fullPath))
 		s.stats.openRefused.Add(1)
 		return 0, udpfs.StatInfo{}, os.ErrPermission
@@ -63,38 +75,42 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	// Handle files
 	//
 
-	// Check if file exists
-	exists := fullPath != "" && s.pathExists(fullPath)
+	info, statErr := s.root.Stat(s.rel(fullPath))
+	exists := statErr == nil
 	created := false
-	if !exists && fullPath != "" && s.createGameCard(fullPath) {
-		exists, created = true, true
+	if errors.Is(statErr, os.ErrNotExist) && s.createGameCard(fullPath) {
+		info, statErr = s.root.Stat(s.rel(fullPath))
+		exists, created = statErr == nil, true
 	}
 
-	if s.enableCompression {
-		if !exists {
-			// If requested file doesn't exist and decompression is enabled,
-			// check if any of supported compressed ISO types are present
-			if strings.ToLower(filepath.Ext(fullPath)) == ".iso" {
-				// If path has .iso extension, trim it and probe every supported extension
-				compressedPath := strings.TrimSuffix(fullPath, filepath.Ext(fullPath))
-				if s.pathExists(compressedPath) {
-					// Handle compressed image
-					logger().Info("decompressing", "path", s.rel(compressedPath))
-					var wrapper interfaces.FileObject
-					if cf, err := s.root.OpenFile(s.rel(compressedPath), os.O_RDONLY, 0); err == nil {
-						wrapper = compression.OpenFile(cf, compressedPath, s.compressionCacheSize)
-					}
-					if wrapper != nil {
-						st, _ := wrapper.Stat()
-						handle := s.allocHandle(s.newFileHandle(wrapper, true))
-						if handle < 0 {
-							wrapper.Close()
-							return handle, udpfs.StatInfo{}, nil
-						}
-						return handle, udpfs.StatInfoFromFile(st), nil
-					}
-				}
-			}
+	src := readSource{path: fullPath}
+	if !exists && s.enableCompression && strings.EqualFold(filepath.Ext(fullPath), ".iso") {
+		image := strings.TrimSuffix(fullPath, filepath.Ext(fullPath))
+		if slices.Contains(compression.GetSupportedExtensions(), strings.ToLower(filepath.Ext(image))) {
+			info, statErr = s.root.Stat(s.rel(image))
+			src = readSource{path: image, compressed: statErr == nil}
+		}
+	}
+	if checksum {
+		if statErr != nil {
+			return 0, stat, os.ErrNotExist
+		}
+		if !info.Mode().IsRegular() {
+			return 0, stat, os.ErrInvalid
+		}
+		f, err := s.openChecksum(src, info, fullPath)
+		if err != nil {
+			return 0, stat, err
+		}
+		return s.registerFile(f, true)
+	}
+	if src.compressed || (exists && flag == os.O_RDONLY) {
+		f, err := s.openReadOnly(src)
+		if err == nil {
+			return s.registerFile(f, true)
+		}
+		if !src.compressed || flag&os.O_CREATE == 0 {
+			return 0, stat, err
 		}
 	}
 
@@ -105,7 +121,7 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		// If file doesn't exist and O_CREATE is not set, fail
 		return 0, udpfs.StatInfo{}, os.ErrNotExist
 	}
-	if (flag & os.O_CREATE) != 0 {
+	if (flag&os.O_CREATE) != 0 && s.canModify(fullPath) {
 		// Ensure directory structure exists
 		dir := filepath.Dir(fullPath)
 		s.root.MkdirAll(s.rel(dir), 0755)
@@ -121,7 +137,32 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 		return 0, udpfs.StatInfo{}, err
 	}
 
-	handle = s.allocHandle(s.newFileHandle(f, (flag&(os.O_RDWR|os.O_WRONLY) == 0)))
+	return s.registerFile(f, !wantWrite)
+}
+
+type readSource struct {
+	path       string
+	compressed bool
+}
+
+func (s *Backend) openReadOnly(src readSource) (interfaces.FileObject, error) {
+	f, err := s.root.OpenFile(s.rel(src.path), os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !src.compressed {
+		return f, nil
+	}
+	logger().Info("decompressing", "path", s.rel(src.path))
+	wrapper := compression.OpenFile(f, src.path, s.compressionCacheSize)
+	if wrapper == nil {
+		return nil, os.ErrNotExist
+	}
+	return wrapper, nil
+}
+
+func (s *Backend) registerFile(f interfaces.FileObject, readOnly bool) (int32, udpfs.StatInfo, error) {
+	handle := s.allocHandle(s.newFileHandle(f, readOnly))
 	if handle < 0 {
 		f.Close()
 		return handle, udpfs.StatInfo{}, nil
@@ -132,6 +173,19 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 }
 
 func (s *Backend) Close(handle int32) error {
+	if f := s.getFile(handle); f != nil {
+		if u, ok := f.obj.(*cardUpload); ok {
+			err := s.commitCard(u)
+			s.freeHandle(handle)
+			return err
+		}
+	}
+	return s.Discard(handle)
+}
+
+// Discard closes a handle its client didn't close. An uploaded card is dropped:
+// the one it would replace may have newer saves by now.
+func (s *Backend) Discard(handle int32) error {
 	if ok := s.freeHandle(handle); !ok {
 		return os.ErrInvalid
 	}
@@ -165,7 +219,7 @@ func (s *Backend) WriteStart(handle int32) error {
 	f.Lock()
 	defer f.Unlock()
 
-	if f.readOnly {
+	if !f.canWrite() {
 		return os.ErrPermission
 	}
 	f.wr.reset()
@@ -315,7 +369,11 @@ func (s *Backend) Getstat(path string) (stat udpfs.StatInfo, err error) {
 
 	f := s.getFileByPath(resolved)
 	if f == nil {
-		return stat, os.ErrInvalid
+		st, err := s.root.Stat(s.rel(resolved))
+		if err != nil {
+			return stat, err
+		}
+		return udpfs.StatInfoFromFile(st), nil
 	}
 	f.Lock()
 	defer f.Unlock()
@@ -329,7 +387,7 @@ func (s *Backend) Getstat(path string) (stat udpfs.StatInfo, err error) {
 
 func (s *Backend) Mkdir(path string) error {
 	resolved, ok := s.resolvePath(path)
-	if !ok || !s.canModify(resolved) {
+	if !ok || !s.canMakeFolder(resolved) {
 		return os.ErrPermission
 	}
 	if err := s.root.Mkdir(s.rel(resolved), 0755); err != nil && !errors.Is(err, os.ErrExist) {
@@ -396,7 +454,7 @@ func (s *Backend) BwriteStart(handle int32, sectorNr int64, sectorCount uint16) 
 	f.Lock()
 	defer f.Unlock()
 
-	if f.readOnly {
+	if !f.canWrite() {
 		return os.ErrPermission
 	}
 	if err := s.CheckSectors(handle, sectorNr, int(sectorCount), true); err != nil {

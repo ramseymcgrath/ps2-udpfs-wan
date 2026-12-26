@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "../src/clock.h"
+#include "../src/coverpack.h"
+#include "../src/loglines.h"
 #include "../src/hmac.h"
 #include "../src/manifest.h"
 #include "../src/sha256.h"
@@ -318,55 +320,213 @@ static void test_sync_progress(void)
     g_cfg.progress = NULL;
 }
 
-static void cover_line(char *idx, const char *data, const char *name)
+#define PACK_ID "00112233445566778899aabbccddeeff"
+#define PACK_IDX "mass0:/neutrino/coverpack.idx"
+#define PACK_SRC "udpfs:/ART/covers.pak"
+#define PACK_DST "mass0:/neutrino/covers.pak"
+
+/* The server's cover file: cover i is len bytes of its own letter */
+static uint8_t g_pack[8 * 1024 * 1024];
+static uint32_t g_pack_len;
+static char g_pack_idx[4096];
+static uint32_t g_pack_at[16][2]; /* offset and length */
+static int g_pack_count;
+
+static void pack_start(const char *id)
+{
+    memset(g_pack, 0, sizeof(g_pack));
+    snprintf((char *)g_pack, COVERPACK_HEADER, "nhddl covers %s\n", id);
+    g_pack_len = COVERPACK_HEADER;
+    snprintf(g_pack_idx, sizeof(g_pack_idx), "# covers %s\n", id);
+    g_pack_count = 0;
+}
+
+static void pack_add(const char *name, char letter, uint32_t len)
 {
     uint8_t h[32];
-    char hx[65], line[160];
-    sha256(data, strlen(data), h);
+    char hx[65];
+    uint32_t at = (g_pack_len + COVERPACK_ALIGN - 1) / COVERPACK_ALIGN * COVERPACK_ALIGN;
+    size_t n = strlen(g_pack_idx);
+    memset(g_pack + at, letter, len);
+    sha256(g_pack + at, len, h);
     sha256_hex(h, hx);
-    snprintf(line, sizeof(line), "%s %s\n", hx, name);
-    strcat(idx, line);
+    snprintf(g_pack_idx + n, sizeof(g_pack_idx) - n, "%s %u %u %s\n", hx, (unsigned)at, (unsigned)len, name);
+    g_pack_len = at + len;
+    g_pack_at[g_pack_count][0] = at;
+    g_pack_at[g_pack_count++][1] = len;
+}
+
+static void pack_publish(void)
+{
+    fakefs_put(&g_fs, PACK_SRC, g_pack, g_pack_len);
+    fakefs_put(&g_fs, PACK_IDX, g_pack_idx, (uint32_t)strlen(g_pack_idx));
+}
+
+/* Only the space between covers may differ */
+static int pack_same(void)
+{
+    ff_node_t *n = fakefs_get(&g_fs, PACK_DST);
+    int i;
+    if (!n || n->len != g_pack_len || memcmp(n->data, g_pack, COVERPACK_HEADER) != 0)
+        return 0;
+    for (i = 0; i < g_pack_count; i++)
+        if (memcmp(n->data + g_pack_at[i][0], g_pack + g_pack_at[i][0], g_pack_at[i][1]) != 0)
+            return 0;
+    return 1;
+}
+
+static int g_cover_calls, g_cover_last, g_cover_total;
+static int covers(sync_result_t *r)
+{
+    g_cover_last = 0;
+    return sync_covers(&g_cfg, PACK_IDX, PACK_SRC, PACK_DST, r);
+}
+
+static int pack_count(const char *text)
+{
+    coverpack_t p;
+    char copy[1024];
+    int r;
+    snprintf(copy, sizeof(copy), "%s", text);
+    r = coverpack_parse(copy, &p);
+    if (r == 0) {
+        r = p.count;
+        coverpack_free(&p);
+    }
+    return r;
+}
+
+static void test_coverpack(void)
+{
+#define H64 "98cc5516f378362dba42fbcb4cb88ef6c18dc45f48db60c4ede7a62d9d9ead5c"
+#define TOP "# covers " PACK_ID "\n"
+    coverpack_t p;
+    char text[] = TOP H64 " 512 1000 A_COV.png\r\n" H64 " 2048 5 B_COV.png\n";
+    CHECK(coverpack_parse(text, &p) == 0 && p.count == 2 && !strcmp(p.id, PACK_ID));
+    CHECK(!strcmp(p.covers[0].name, "A_COV.png") && p.covers[0].offset == 512 && p.covers[0].length == 1000);
+    CHECK(!strcmp(p.covers[1].name, "B_COV.png") && p.covers[1].offset == 2048 && p.covers[1].sha[0] == 0x98);
+    coverpack_free(&p);
+    CHECK(pack_count(TOP) == 0);
+    /* PS1 games are named after their file */
+    char ps1[] = TOP H64 " 512 9 Crash Bandicoot 2 - N. Sane & Co! (USA)_COV.png\n";
+    CHECK(coverpack_parse(ps1, &p) == 0 && !strcmp(p.covers[0].name, "Crash Bandicoot 2 - N. Sane & Co! (USA)_COV.png"));
+    coverpack_free(&p);
+    char longest[] = TOP H64 " 512 9 " H64 H64;
+    longest[strlen(longest) - 1] = '\0'; /* 127 characters */
+    CHECK(pack_count(longest) == 1 && pack_count(TOP H64 " 512 9 " H64 H64) < 0);
+    CHECK(pack_count(TOP H64 " 512 9 a\tb.png\n") < 0 && pack_count(TOP H64 " 512 9 a\\b.png\n") < 0);
+    CHECK(pack_count("") < 0 && pack_count("# covers 1234\n") < 0 && pack_count(H64 " A_COV.png\n") < 0);
+    CHECK(pack_count(TOP H64 " 0 5 A.png\n") < 0);                          /* over the header */
+    CHECK(pack_count(TOP H64 " 513 5 A.png\n") < 0);                        /* not aligned */
+    CHECK(pack_count(TOP H64 " 512 0 A.png\n") < 0);                        /* empty */
+    CHECK(pack_count(TOP H64 " 512 1048577 A.png\n") < 0);                  /* too big */
+    CHECK(pack_count(TOP H64 " 512 600 A.png\n" H64 " 1024 5 B.png\n") < 0); /* overlap */
+    CHECK(pack_count(TOP H64 " 4294966784 5 A.png\n") < 0);                 /* past 2 GB */
+    CHECK(pack_count(TOP H64 " 512 5 ../A.png\n") < 0 && pack_count(TOP H64 " 512 5 \n") < 0 && pack_count(TOP H64 " 512 5\n") < 0);
+    CHECK(pack_count(TOP "z" H64 " 512 5 A.png\n") < 0 && pack_count(TOP H64 " 512 -5 A.png\n") < 0);
+}
+
+static void cover_progress(int phase, int done, int total)
+{
+    CHECK(phase == 2 && done >= g_cover_last && done <= total);
+    g_cover_calls++;
+    g_cover_last = done;
+    g_cover_total = total;
 }
 
 static void test_sync_covers(void)
 {
-    char idx[1024] = "# covers\n";
+    enum { BIG = 900 * 1024 };
     sync_result_t r;
     ff_node_t *n;
+    int i;
 
     setup(0);
+    g_cfg.progress = cover_progress;
+    g_cover_calls = 0;
     /* no index published: nothing to do */
-    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == 0 && r.ok == 0);
-
-    fakefs_put(&g_fs, "udpfs:/ART/SLUS_202.65_COV.png", "AAA", 3);
-    fakefs_put(&g_fs, "udpfs:/ART/SLUS_207.51_COV.png", "BBB", 3);
-    fakefs_put(&g_fs, "udpfs:/ART/SLUS_212.82_COV.png", "CCC", 3);
-    fakefs_put(&g_fs, "mass0:/ART/SLUS_207.51_COV.png", "old", 3); /* already cached */
-    cover_line(idx, "AAA", "SLUS_202.65_COV.png");
-    cover_line(idx, "BBB", "SLUS_207.51_COV.png");
-    cover_line(idx, "XXX", "SLUS_212.82_COV.png"); /* server copy does not match */
-    cover_line(idx, "AAA", "../neutrino/nhddl-v2.elf"); /* must never be written */
-    fakefs_put(&g_fs, "mass0:/neutrino/covers.idx", idx, (uint32_t)strlen(idx));
+    CHECK(covers(&r) == 0 && r.ok == 0 && g_cover_calls == 0);
 
     /* dry run: counts only */
+    pack_start(PACK_ID);
+    pack_add("SLUS_202.65_COV.png", 'a', 3);
+    for (i = 0; i < 5; i++) /* more than one chunk */
+        pack_add("BIG_COV.png", (char)('b' + i), BIG + i);
+    pack_publish();
     g_cfg.dry_run = 1;
-    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
-    CHECK(r.would == 2 && r.skip == 1 && r.fail == 1 && !exists("mass0:/ART/SLUS_202.65_COV.png"));
+    CHECK(covers(&r) == 0 && r.would == 6 && !exists(PACK_DST));
     g_cfg.dry_run = 0;
 
-    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
-    CHECK(r.ok == 1 && r.skip == 1 && r.fail == 2);
-    n = fakefs_get(&g_fs, "mass0:/ART/SLUS_202.65_COV.png");
-    CHECK(n && n->len == 3 && memcmp(n->data, "AAA", 3) == 0);
-    CHECK(!exists("mass0:/ART/SLUS_212.82_COV.png") && count_tmp() == 0);
-    CHECK(dst_is("nhddl-v2.elf", "") == 0 && !exists("mass0:/neutrino/nhddl-v2.elf"));
-    n = fakefs_get(&g_fs, "mass0:/ART/SLUS_207.51_COV.png");
-    CHECK(n && memcmp(n->data, "old", 3) == 0); /* trusted by name, left alone */
+    /* all of them, counted one by one */
+    g_cover_calls = 0;
+    CHECK(covers(&r) == 0 && r.ok == 6 && r.skip == 0 && r.fail == 0 && pack_same());
+    CHECK(g_cover_calls == 7 && g_cover_last == 6 && g_cover_total == 6);
 
-    /* next run: the copied one is skipped without a fetch */
-    fakefs_put(&g_fs, "udpfs:/ART/SLUS_202.65_COV.png", "ZZZ", 3);
-    CHECK(sync_covers(&g_cfg, "mass0:/neutrino/covers.idx", "udpfs:/ART", "mass0:/ART", &r) == -1);
-    CHECK(r.ok == 0 && r.skip == 2 && r.fail == 2);
+    /* complete: no reads of the pack, no writes, nothing on the screen */
+    g_cover_calls = 0;
+    g_fs.writes = 0;
+    g_fs.fail_read = PACK_SRC;
+    CHECK(covers(&r) == 0 && r.ok == 0 && r.skip == 6 && g_fs.writes == 0 && g_cover_calls == 0);
+    g_fs.fail_read = NULL;
+
+    /* new covers at the end: the old ones aren't fetched again, except the last chunk */
+    pack_add("NEW_COV.png", 'x', 5000);
+    pack_publish();
+    n = fakefs_get(&g_fs, PACK_DST);
+    n->data[COVERPACK_HEADER] = '!'; /* shows whether the start is written */
+    CHECK(covers(&r) == 0 && r.ok >= 1 && r.ok <= 3 && r.ok + r.skip == 7);
+    n = fakefs_get(&g_fs, PACK_DST);
+    CHECK(n->len == g_pack_len && n->data[COVERPACK_HEADER] == '!');
+    n->data[COVERPACK_HEADER] = 'a';
+    CHECK(pack_same());
+
+    /* cut off in the middle: goes on from there */
+    n->len = COVERPACK_HEADER + 3 * BIG;
+    CHECK(covers(&r) == 0 && r.skip > 0 && pack_same());
+
+    /* the server's file was built again: start over */
+    pack_start("ffeeddccbbaa99887766554433221100");
+    pack_add("SLUS_202.65_COV.png", 'z', 700);
+    pack_add("SLUS_207.51_COV.png", 'y', 700);
+    pack_publish();
+    CHECK(covers(&r) == 0 && r.ok == 2 && r.skip == 0 && pack_same());
+
+    /* space of replaced covers is skipped, even when it is bigger than a chunk */
+    g_pack_len += 3 * 1024 * 1024;
+    pack_add("SLUS_202.65_COV.png", 'w', 700);
+    pack_publish();
+    CHECK(covers(&r) == 0 && r.fail == 0);
+    n = fakefs_get(&g_fs, PACK_DST);
+    CHECK(n->len == g_pack_len && n->data[g_pack_len - 1] == 'w');
+
+    /* a cover that doesn't match the signed index is never written */
+    fakefs_put(&g_fs, PACK_DST, "", 0);
+    fakefs_get(&g_fs, PACK_SRC)->data[COVERPACK_HEADER + 5]++;
+    CHECK(covers(&r) == -1 && r.fail == 1 && fakefs_get(&g_fs, PACK_DST)->len == COVERPACK_HEADER);
+    /* nor is another file's header, or one that is cut off */
+    pack_publish();
+    fakefs_put(&g_fs, PACK_DST, "", 0);
+    fakefs_get(&g_fs, PACK_SRC)->data[20]++;
+    CHECK(covers(&r) == -1 && fakefs_get(&g_fs, PACK_DST)->len == 0);
+    pack_publish();
+    fakefs_get(&g_fs, PACK_SRC)->len = COVERPACK_HEADER + 100;
+    CHECK(covers(&r) == -1 && fakefs_get(&g_fs, PACK_DST)->len == COVERPACK_HEADER);
+    pack_publish();
+
+    /* a drive that stores something else: thrown away, so it isn't trusted later */
+    g_fs.corrupt_write = PACK_DST;
+    CHECK(covers(&r) == -1 && r.fail == 1 && !exists(PACK_DST));
+    g_fs.corrupt_write = NULL;
+    /* a full drive keeps what it has */
+    g_fs.fail_write = PACK_DST;
+    CHECK(covers(&r) == -1 && r.fail == 1);
+    g_fs.fail_write = NULL;
+    CHECK(covers(&r) == 0 && fakefs_get(&g_fs, PACK_DST)->len == g_pack_len);
+
+    /* a damaged index */
+    fakefs_put(&g_fs, PACK_IDX, "hello\n", 6);
+    CHECK(covers(&r) == -1 && r.fail == 1);
+    g_cfg.progress = NULL;
 }
 
 static void test_sync_fresh_drive(void)
@@ -496,8 +656,8 @@ static void test_sync_failures(void)
     CHECK(dst_is(F1, "IRX module bytes v1"));
     CHECK(dst_is(F2, "name = \"UDPFS driver\"\nargs = [\"ip=192.168.3.5\"]\x13\x37"));
     CHECK(!exists("mass0:/neutrino/config/new-file.toml"));
-    /* the tmp remove also matched fail_remove; a stale tmp may remain and is
-     * replaced on the next run */
+    /* fail_remove matches the tmp file too, so a stale tmp may remain. The
+     * next run replaces it */
     CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.ok == 3 && r.skip == 0);
     CHECK(count_tmp() == 0 && dst_is(F1, C1));
 
@@ -710,7 +870,7 @@ static void test_sync_serial(void)
     CHECK(sync_run(&g_cfg, &g_m, &r) == 0);
     CHECK(sync_stored_serial(&g_cfg) == 7);
 
-    /* an older signed manifest (replay) is refused; equal is fine */
+    /* an older signed manifest (replay) is refused, an equal one is fine */
     g_serial = 6;
     make_manifest();
     put_sig(key);
@@ -876,7 +1036,7 @@ static void test_yamlcfg(void)
     CHECK(yget(y, "udpfs_server", v, sizeof(v)) == 1 && !strcmp(v, "203.0.113.7:62977"));
     CHECK(yget(y, "mode", v, sizeof(v)) == 1 && !strcmp(v, "udpfs"));
     CHECK(yget(y, "udpfs_ip", v, sizeof(v)) == 1 && !strcmp(v, "dhcp")); /* not udpfs_ipx */
-    /* last line, no newline; the disabled ($) one above does not count */
+    /* last line, no newline. The disabled ($) one above does not count */
     CHECK(yget(y, "udpfs_key", v, sizeof(v)) == 1 && !strcmp(v, "000102030405060708090a0b0c0d0e0f"));
     CHECK(yget(y, "title", v, sizeof(v)) == 1 && !strcmp(v, "a#1 game"));
     CHECK(yget(y, "udpfs_gw", v, sizeof(v)) == 0);   /* empty */
@@ -917,6 +1077,50 @@ static void test_clock(void)
     }
 }
 
+static void test_loglines(void)
+{
+    static loglines_t l;
+    int i;
+    char text[2 * LOGLINES_LEN];
+
+    loglines_add(&l, "Fetch udpfs:/NEUTRINO-V2/MANIFEST.txt\n");
+    CHECK(!strcmp(l.last, "Fetch udpfs:/NEUTRINO-V2/MANIFEST.txt") && l.problems == 0);
+
+    /* lines can come in pieces, or with blank lines and indents around them */
+    loglines_add(&l, "\n3 ok / 1 skip");
+    CHECK(!strcmp(l.last, "Fetch udpfs:/NEUTRINO-V2/MANIFEST.txt"));
+    loglines_add(&l, " / 0 fail");
+    loglines_add(&l, "\n");
+    CHECK(!strcmp(l.last, "3 ok / 1 skip / 0 fail"));
+    loglines_add(&l, "  smap.irx  4096 B  LOAD FAILED id=-1\n");
+    CHECK(!strcmp(l.last, "smap.irx  4096 B  LOAD FAILED id=-1"));
+    CHECK(l.problems == 1 && l.problem[0].is_error && !strcmp(l.problem[0].text, l.last));
+
+    /* what went wrong, and what is normal */
+    loglines_add(&l, "UDPFS: 192.168.1.5: no answer\nUDPFS: using example.org\n");
+    CHECK(l.problems == 1);
+    loglines_add(&l, "UDPFS: no server answered\n");
+    CHECK(l.problems == 2 && !l.problem[1].is_error);
+    loglines_add(&l, "WARNING: could not store serial 5\nERROR: cannot read x (-5)\n");
+    CHECK(l.problems == 4 && !l.problem[2].is_error && l.problem[3].is_error);
+
+    /* the newest ones are kept */
+    for (i = 0; i < 3; i++) {
+        snprintf(text, sizeof(text), "FAIL file%d: rename\n", i);
+        loglines_add(&l, text);
+    }
+    CHECK(l.problems == LOGLINES_PROBLEMS && !strcmp(l.problem[0].text, "ERROR: cannot read x (-5)"));
+    CHECK(!strcmp(l.problem[3].text, "FAIL file2: rename"));
+
+    /* long lines are cut */
+    memset(text, 'x', sizeof(text));
+    strcpy(&text[sizeof(text) - 2], "\n");
+    loglines_add(&l, text);
+    CHECK(strlen(l.last) == LOGLINES_LEN - 1);
+    loglines_add(&l, "next\n");
+    CHECK(!strcmp(l.last, "next"));
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && strcmp(argv[1], "-m") == 0)
@@ -932,6 +1136,7 @@ int main(int argc, char **argv)
     test_sync_full();
     test_sync_fresh_drive();
     test_sync_progress();
+    test_coverpack();
     test_sync_covers();
     test_sync_dry();
     test_sync_failures();
@@ -940,6 +1145,7 @@ int main(int argc, char **argv)
     test_sync_recover();
     test_sync_serial();
     test_clock();
+    test_loglines();
     fakefs_free(&g_fs);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -10,10 +10,10 @@ import (
 )
 
 // Positional I/O for the v2 server: reads and writes carry their own offset
-// (pread/pwrite), so pipelined requests and different sessions never share
-// a file position. The per-handle lock still serializes access to one
-// handle (a CachedReader's block cache is not thread-safe); different
-// handles proceed in parallel.
+// (pread/pwrite), so pipelined requests and different sessions never share a
+// file position. The per-handle lock still serializes access to one handle (a
+// CachedReader's block cache is not thread-safe). Different handles proceed
+// in parallel.
 
 var _ udpfs.PositionalFS = (*Backend)(nil)
 
@@ -54,7 +54,7 @@ func (s *Backend) WriteAt(handle int32, off int64, b []byte) (int, error) {
 	if off < 0 {
 		return 0, os.ErrInvalid
 	}
-	if f.readOnly {
+	if !f.canWrite() {
 		return 0, os.ErrPermission
 	}
 	wa, ok := f.obj.(io.WriterAt)
@@ -75,14 +75,14 @@ func (s *Backend) WriteAt(handle int32, off int64, b []byte) (int, error) {
 	return n, nil
 }
 
-// Write writes b at the handle's current position (legacy positional
-// WRITE without an explicit offset) and fsyncs.
+// WriteCur writes b at the handle's current position (legacy WRITE without an
+// explicit offset) and fsyncs.
 func (s *Backend) WriteCur(handle int32, b []byte) (int, error) {
 	f := s.getFile(handle)
 	if f == nil {
 		return 0, os.ErrInvalid
 	}
-	if f.readOnly {
+	if !f.canWrite() {
 		return 0, os.ErrPermission
 	}
 	f.Lock()
@@ -101,11 +101,9 @@ func syncObj(f *fileHandle) error {
 	return nil
 }
 
-// SectorSize is the BREAD/BWRITE sector size for handle: the configured
-// size for the block device (handle 0), 512 for files.
 // CheckSectors validates a BREAD (write false) or BWRITE (write true) range.
-// The start can't be negative or overflow a byte offset, and a write has
-// to fit inside the image as it is: block writes never grow or wrap a file.
+// The start can't be negative or overflow a byte offset, and a write has to
+// fit inside the image as it is: block writes never grow or wrap a file.
 func (s *Backend) CheckSectors(handle int32, sector int64, count int, write bool) error {
 	f := s.getFile(handle)
 	if f == nil {
@@ -134,6 +132,8 @@ func (s *Backend) CheckSectors(handle int32, sector int64, count int, write bool
 	return nil
 }
 
+// SectorSize is the BREAD/BWRITE sector size for handle: the configured size
+// for the block device (handle 0), 512 for files.
 func (s *Backend) SectorSize(handle int32) int {
 	if handle == udpfs.BlockDeviceHandle {
 		return s.sectorSize

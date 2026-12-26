@@ -284,6 +284,6 @@ int dns_parse(const uint8_t *buf, size_t len, uint16_t id, const char *name, uin
         if (!progress)
             break;
     }
-    /* A truncated reply may have lost the address; a full one has none */
+    /* A truncated reply may have lost the address, a full one has none */
     return (flags & FLAG_TC) ? DNS_FAILED : DNS_NO_ADDR;
 }

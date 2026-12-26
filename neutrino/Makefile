@@ -20,6 +20,7 @@ clean:
 	$(MAKE) -C iop/patch_freemem clean
 	$(MAKE) -C iop/patch_membo   clean
 	$(MAKE) -C iop/patch_rc_uya  clean
+	$(MAKE) -C iop/pops          clean
 	$(MAKE) -C iop/smap          clean
 	$(MAKE) -C iop/ministack     clean
 	$(MAKE) -C iop/ministack     clean MINISTACK_LITE=1
@@ -50,6 +51,7 @@ all:
 	$(MAKE) -C iop/patch_freemem all DEBUG=$(IOPCORE_DEBUG)
 	$(MAKE) -C iop/patch_membo   all DEBUG=$(IOPCORE_DEBUG)
 	$(MAKE) -C iop/patch_rc_uya  all DEBUG=$(IOPCORE_DEBUG)
+	$(MAKE) -C iop/pops          all DEBUG=$(IOPCORE_DEBUG)
 	$(MAKE) -C iop/smap          all DEBUG=$(IOPCORE_DEBUG)
 	$(MAKE) -C iop/ministack     all DEBUG=$(IOPCORE_DEBUG)
 	$(MAKE) -C iop/ministack     all DEBUG=$(IOPCORE_DEBUG) MINISTACK_LITE=1

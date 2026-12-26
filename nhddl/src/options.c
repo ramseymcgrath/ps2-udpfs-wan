@@ -12,6 +12,7 @@
 #include <string.h>
 
 int loadArgumentList(ArgumentList *options, struct DeviceMapEntry *device, char *filePath);
+static void clearArgumentList(ArgumentList *result);
 int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *device);
 void appendArgument(ArgumentList *target, Argument *arg);
 uint32_t getTimestamp();
@@ -38,7 +39,7 @@ void buildConfigFilePath(char *targetPath, const char *targetMountpoint, const c
 
 // Gets last launched title path into titlePath
 // Searches for the latest file across all mounted BDM devices
-int getLastLaunchedTitle(char *titlePath) {
+int getLastLaunchedTitle(char *titlePath, struct DeviceMapEntry **device) {
   DPRINTF("Reading last launched title\n");
   char targetPath[PATH_MAX];
   targetPath[0] = '\0';
@@ -86,6 +87,7 @@ int getLastLaunchedTitle(char *titlePath) {
       continue;
     }
     close(fd);
+    *device = deviceModeMap[i].metadev ? deviceModeMap[i].metadev : &deviceModeMap[i];
   }
   if (targetPath[0] == '\0')
     return -ENOENT;
@@ -276,7 +278,7 @@ int loadArgumentList(ArgumentList *options, struct DeviceMapEntry *device, char 
   // Parse options file
   if (parseOptionsFile(options, file, device)) {
     fclose(file);
-    freeArgumentList(options);
+    clearArgumentList(options);
     return -EIO;
   }
 
@@ -375,8 +377,7 @@ Argument *freeArgument(Argument *arg) {
   return prev;
 }
 
-// Completely frees ArgumentList. Passed pointer will not be valid after this function executes
-void freeArgumentList(ArgumentList *result) {
+static void clearArgumentList(ArgumentList *result) {
   Argument *tArg = result->last;
   while (tArg != NULL) {
     tArg = freeArgument(tArg);
@@ -384,6 +385,10 @@ void freeArgumentList(ArgumentList *result) {
   result->first = NULL;
   result->last = NULL;
   result->total = 0;
+}
+
+void freeArgumentList(ArgumentList *result) {
+  clearArgumentList(result);
   free(result);
 }
 

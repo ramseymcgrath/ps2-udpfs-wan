@@ -12,6 +12,7 @@
 // Neutrino
 #include "ee_debug.h"
 #include "iopmgr.h"
+#include "reset.h"
 #include "asm.h"
 #include "util.h"
 #include "eecore_config.h"
@@ -24,13 +25,7 @@ static int set_reg_hook = 0;
 static int get_reg_hook = 0;
 static int imgdrv_offset = 0;
 static void (*Direct_SetSyscall)(s32 syscall_num, void *handler);
-static int (*Old_SifSetReg)(u32 register_num, int register_value);
 static int (*Old_SifGetReg)(u32 register_num);
-
-// Used by Hook_SifSetDma in asm.S
-u32 (*Old_SifSetDma)(SifDmaTransfer_t *sdd, s32 len);
-u32 g_poff_armed = 0;
-u32 g_poff_ksp = 0;
 
 int _SifExecModuleBuffer(const void *ptr, u32 size, u32 arg_len, const char *args, int *mod_res, int dontwait);
 
@@ -108,56 +103,6 @@ static void print_iop_args(int arg_len, const char *args)
     }
 }
 #endif
-
-//---------------------------------------------------------------------------
-// Reset IOP. This function replaces SifIopReset from the PS2SDK
-static int Reset_Iop(const char *arg, int mode, int stop_sif0)
-{
-    static SifCmdResetData_t reset_pkt __attribute__((aligned(64)));
-    struct t_SifDmaTransfer dmat;
-    int arglen;
-
-    _iop_reboot_count++; // increment reboot counter to allow RPC clients to detect unbinding!
-
-    // Stopping SIF0 while a game still has IOP->EE transfers in flight leaves
-    // SIF0 unusable after the reboot (OPL ee_core/src/iopmgr.c Reset_Iop), so
-    // the RESET restart leaves it running
-    if (stop_sif0)
-        SifStopDma();
-
-    for (arglen = 0; arg[arglen] != '\0'; arglen++)
-        reset_pkt.arg[arglen] = arg[arglen];
-
-    reset_pkt.header.psize = sizeof reset_pkt; // dsize is not initialized (and not processed, even on the IOP).
-    reset_pkt.header.cid = SIF_CMD_RESET_CMD;
-    reset_pkt.arglen = arglen;
-    reset_pkt.mode = mode;
-
-    dmat.src = &reset_pkt;
-    dmat.dest = (void *)SifGetReg(SIF_SYSREG_SUBADDR);
-    dmat.size = sizeof(reset_pkt);
-    dmat.attr = SIF_DMA_ERT | SIF_DMA_INT_O;
-    SifWriteBackDCache(&reset_pkt, sizeof(reset_pkt));
-
-    DIntr();
-    ee_kmode_enter();
-    Old_SifSetReg(SIF_REG_SMFLAG, SIF_STAT_BOOTEND);
-
-    if (!Old_SifSetDma(&dmat, 1)) {
-        ee_kmode_exit();
-        EIntr();
-        return 0;
-    }
-
-    Old_SifSetReg(SIF_REG_SMFLAG, SIF_STAT_SIFINIT);
-    Old_SifSetReg(SIF_REG_SMFLAG, SIF_STAT_CMDINIT);
-    Old_SifSetReg(SIF_SYSREG_RPCINIT, 0);
-    Old_SifSetReg(SIF_SYSREG_SUBADDR, (int)NULL);
-    ee_kmode_exit();
-    EIntr();
-
-    return 1;
-}
 
 //---------------------------------------------------------------------------
 // Reset IOP to include our modules
@@ -401,7 +346,7 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
 {
     struct _iop_reset_pkt *reset_pkt = (struct _iop_reset_pkt *)sdd->src;
 
-    // No power button trap while ee_core itself talks to the IOP
+    // No RESET button trap while ee_core itself talks to the IOP
     g_poff_armed = 0;
 
     New_Reset_Iop2(reset_pkt->arg, reset_pkt->arglen, 0);
@@ -416,87 +361,27 @@ u32 New_SifSetDma(SifDmaTransfer_t *sdd, s32 len)
 }
 
 //---------------------------------------------------------------------------
-// RESET button tapped in game: restart the console through OSDSYS.
-//
-// On a console with an expansion bay, a tap doesn't reset while DEV9 is
-// powered. The mechacon raises a power-off request and leaves the rest to
-// software. This follows the reset path of OPL's in-game reset (padhook.c),
-// then undoes what the loader and ee_core changed in the kernel, so OSDSYS
-// boots as it does after a normal reset.
-//
-// Entered from _ResetTrap (asm.S) in the game's thread, on ee_core's stack.
-#define CDVD_R_POFF ((volatile u8 *)0xBF402008)
-#define CDVD_R_SCMD ((volatile u8 *)0xBF402016)
-#define CDVD_R_SDIN ((volatile u8 *)0xBF402017)
-#define CDVD_R_SDOUT ((volatile u8 *)0xBF402018)
-#define EE_D_CHCR(ch) (*(vu32 *)(ch))
-#define EE_D_CTRL     (*(vu32 *)0x1000e000)
-#define EE_D_STAT     (*(vu32 *)0x1000e010)
-#define EE_D_ENABLER  (*(vu32 *)0x1000f520)
-#define EE_D_ENABLEW  (*(vu32 *)0x1000f590)
-#define EE_GS_CSR     (*(vu64 *)0x12001000)
-void Reset_To_OSD(void)
+// The hooks may still be waiting for the game to finish an IOP reset, and
+// would stop on the calls Reset_To_OSD makes.
+void Reset_Restore_Syscalls(void)
 {
-    static const u32 dma_chcr[] = {0x10008000, 0x10009000, 0x1000a000, 0x1000b000, 0x1000b400, 0x1000d000, 0x1000d400};
-    u32 dmaEnableR, perf;
-    int i, self;
-
-    g_poff_armed = 0;
-    // The border color shows how far the restart got if it hangs:
-    // light blue = stopping the game, magenta = starting SIF, yellow = IOP
-    // reset request, green = restoring the kernel, white = waiting for the
-    // IOP, red = cancelling the power-off, blue = reconnecting to the
-    // rebooted IOP, black = ExecOSD
-    *GS_REG_BGCOLOR = COLOR_LBLUE;
-
-    // Stop the game's threads before anything that can reschedule
-    DIntr();
-    self = GetThreadId();
-    for (i = 1; i < 256; i++) {
-        if (i != self)
-            SuspendThread(i);
-    }
-    ChangeThreadPriority(self, 0);
-
-    // Restore the SIF syscalls first: the hooks may still be waiting for the
-    // game to finish an IOP reset, and would stop on our own calls
     set_reg_hook = 0;
     get_reg_hook = 0;
     SetSyscall(__NR_SifSetDma, Old_SifSetDma);
     SetSyscall(__NR_SifSetReg, Old_SifSetReg);
     SetSyscall(__NR_SifGetReg, Old_SifGetReg);
+}
 
-    // Stop all DMA transfers except SIF0, SIF1 and SIF2 (channels 5, 6, 7)
-    asm volatile("sync.l\n");
-    dmaEnableR = EE_D_ENABLER;
-    EE_D_ENABLEW = dmaEnableR | 0x10000;
-    (void)EE_D_CTRL;
-    (void)EE_D_STAT;
-    for (i = 0; i < (int)(sizeof(dma_chcr) / sizeof(dma_chcr[0])); i++)
-        EE_D_CHCR(dma_chcr[i]) = 0;
-    EE_D_ENABLEW = dmaEnableR;
-    asm volatile("sync.l\n");
-
-    // Reset the GS and the EE peripherals
-    EE_GS_CSR = 0x100;
-    asm volatile("sync.l\n");
-    while (EE_GS_CSR & 0x100) {}
-    ResetEE(0x7F);
-    EIntr();
-
-    // Reboot the IOP without our modules
-    *GS_REG_BGCOLOR = COLOR_MAGENTA;
-    SifInitRpc(0);
-    *GS_REG_BGCOLOR = COLOR_YELLOW;
-    while (!Reset_Iop("", 0, 0)) {}
-    *GS_REG_BGCOLOR = COLOR_GREEN;
-
+//---------------------------------------------------------------------------
+// Turn off GSM and cheats, and restore the kernel code the loader patched
+void Reset_Restore_Kernel(void)
+{
     if ((eec.GsmVideoMode != EECORE_GSM_VMODE_NONE) && ((eec.flags & EECORE_FLAG_UNHOOK) == 0))
         DisableGSM();
     if (eec.CheatList != NULL)
         DisableCheats();
 
-    // Restore the kernel code the loader patched (see ee/loader/src/patch.c)
+    // See ee/loader/src/patch.c
     DIntr();
     ee_kmode_enter();
     if (eec.EELoadPatch != NULL) {
@@ -512,54 +397,6 @@ void Reset_To_OSD(void)
     }
     ee_kmode_exit();
     EIntr();
-    FlushCache(WRITEBACK_DCACHE);
-    FlushCache(INVALIDATE_ICACHE);
-
-    // Stop an active performance counter
-    perf = GetCop0(25);
-    if (perf & 0x80000000) {
-        __asm__ __volatile__(
-            " mfc0  $3, $25;"
-            " lui   $2, 0x8000;"
-            " or    $3, $3, $2;"
-            " xor   $3, $3, $2;"
-            " mtc0  $3, $25;"
-            " sync.p;");
-    }
-
-    *GS_REG_BGCOLOR = COLOR_WHITE;
-    while (!SifIopSync()) {}
-    *GS_REG_BGCOLOR = COLOR_RED;
-
-    // Cancel the pending power-off (sceCdCancelPOffRdy: S-command 0x1B, no
-    // parameters, one status byte). Done after the reboot so the command
-    // can't run into one of the game's: on hardware, doing it before the
-    // reboot hung once on the S-command registers. Same register sequence as
-    // cdvdman_writeSCmd, with bounded waits, then clear the latched flag
-    ee_kmode_enter();
-    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
-    for (i = 0; (i < 0x100) && !(*CDVD_R_SDIN & 0x40); i++)
-        (void)*CDVD_R_SDOUT;
-    *CDVD_R_SCMD = 0x1B;
-    (void)*CDVD_R_SCMD;
-    for (i = 0; (i < 0x100000) && (*CDVD_R_SDIN & 0x80); i++) {}
-    for (i = 0; (i < 0x100) && !(*CDVD_R_SDIN & 0x40); i++)
-        (void)*CDVD_R_SDOUT;
-    if (*CDVD_R_POFF & 0x04)
-        *CDVD_R_POFF = 0x04;
-    ee_kmode_exit();
-
-    // Reconnect to the rebooted IOP, as OPL's IGR does, then drop our SIF0
-    // handler. EELOAD sets SIF up again for OSDSYS. If this hangs, so would
-    // EELOAD
-    *GS_REG_BGCOLOR = COLOR_BLUE;
-    SifInitRpc(0);
-    SifExitRpc();
-    *GS_REG_BGCOLOR = COLOR_BLACK;
-
-    // Boot OSDSYS as after a reset. Exit() would ask for the browser
-    _ExecOSD(0, NULL);
-    for (;;) {}
 }
 
 //---------------------------------------------------------------------------

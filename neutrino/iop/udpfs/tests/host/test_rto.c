@@ -39,7 +39,8 @@ static void test_rto_second_sample(void)
     CHECK_EQ(r.srtt_us, 112500);
     CHECK_EQ(rto_get_us(&r), 362500);
     rto_sample(&r, 50000);
-    /* rttvar = (3*62500 + 62500)/4 = 62500; srtt = (7*112500+50000)/8 = 104687 */
+    /* rttvar = (3*62500 + 62500)/4 = 62500
+     * srtt   = (7*112500 + 50000)/8 = 104687 */
     CHECK_EQ(r.rttvar_us, 62500);
     CHECK_EQ(r.srtt_us, 104687);
     CHECK_EQ(rto_get_us(&r), 104687 + 250000);

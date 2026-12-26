@@ -40,7 +40,7 @@ typedef struct
 MS_XFER_CHECK(dns_bufs_t, tx);
 MS_XFER_CHECK(dns_bufs_t, rx);
 
-/* Retransmit after these; 10 s in all */
+/* Wait after each send, 10 s in all */
 static const uint16_t wait_ms[] = {1000, 2000, 3000, 4000};
 
 static uint32_t g_server;
@@ -88,8 +88,8 @@ static int dns_rx(udp_socket_t *socket, void *arg, const uint8_t *hdr, uint16_t 
     r = DNS_NOT_OURS;
     src = ((uint32_t)p->ip.addr_src.addr[0] << 24) | ((uint32_t)p->ip.addr_src.addr[1] << 16) |
           ((uint32_t)p->ip.addr_src.addr[2] << 8) | p->ip.addr_src.addr[3];
-    /* From the server we asked, port 53 (a longer reply is cut: its answer
-     * may be lost) */
+    /* Only from the server we asked, port 53. A reply over DNS_MAX_MSG is
+     * cut, so its answer may be lost. */
     if (hdr_len >= MS_XFER_PRE_READ && src == g_server &&
         (n = ms_xfer_recv(hdr, hdr_len, DNS_PORT, 12, DNS_MAX_MSG, &b->rx[2])) != 0) {
         r = dns_parse(&b->rx[2], n, b->id, b->name, &ip);
@@ -173,7 +173,7 @@ int dns_resolve(const char *name, uint32_t *ip)
 
     if (sock != NULL)
         udp_unbind(sock);
-    /* No dns_rx can start using b now; wait out one that already is */
+    /* No dns_rx can start using b now. Wait out one that already is. */
     CpuSuspendIntr(&st);
     result = b->result != DNS_NOT_OURS ? b->result : result;
     *ip = b->ip;

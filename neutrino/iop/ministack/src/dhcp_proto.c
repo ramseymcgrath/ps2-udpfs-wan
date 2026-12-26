@@ -59,7 +59,7 @@ int dhcp_build(uint8_t *buf, size_t cap, uint8_t type, uint32_t xid, uint16_t se
     memcpy(&buf[28], mac, 6); /* chaddr */
     memcpy(&buf[DHCP_FIXED_LEN], magic_cookie, 4);
 
-    /* Options use at most 3+9+6+6+6+5+1 = 36 bytes, so they always fit in
+    /* Options use at most 3+9+6+6+7+5+1 = 37 bytes, so they always fit in
      * DHCP_MIN_MSG - DHCP_OPTS_OFF = 60. */
     o = &buf[DHCP_OPTS_OFF];
     *o++ = OPT_MSG_TYPE;

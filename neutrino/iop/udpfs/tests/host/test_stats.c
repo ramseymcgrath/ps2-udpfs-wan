@@ -48,7 +48,7 @@ int main(void)
     s = known();
 
     /* every buffer size: either the full line (exactly when it fits) or
-     * nothing; never a partial line and never a write past len. */
+     * nothing, never a partial line and never a write past len. */
     for (len = 0; len <= sizeof EXPECT + 8; len++) {
         char *g2 = malloc(len + 16);
         memset(g2, 0xA5, len + 16);
@@ -92,7 +92,7 @@ int main(void)
         uint32_t now = 0xFFFFFFFFu - 2500000u, secs = 0, k;
         memset(&u, 0, sizeof u);
         CHECK_EQ(stats_up_tick(&u, now), 0); /* not started */
-        stats_up_start(&u, now);               /* now is near the wrap; 0 is not special */
+        stats_up_start(&u, now);               /* now is near the wrap, 0 is not special */
         stats_up_start(&u, now + 123456u);     /* second start ignored */
         for (k = 1; k <= 50; k++) {            /* 50 ticks x 5 s = 250 s across the wrap */
             now += 5000000u;

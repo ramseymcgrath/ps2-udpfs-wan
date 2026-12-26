@@ -12,15 +12,19 @@ import (
 	"time"
 
 	"github.com/pcm720/udpfsd/internal/metrics"
+	"github.com/pcm720/udpfsd/internal/plays"
 	"github.com/pcm720/udpfsd/udpfs"
 	"github.com/pcm720/udpfsd/udprdma2"
 )
 
 // Config configures a Server. Zero values take the defaults noted.
 type Config struct {
-	DiscoveryAddr string // HELLO listen address; default ":62976"
-	DataAddr      string // DATA/ACK (and HELLO) address; default ":62977"
+	DiscoveryAddr string // HELLO listen address, default ":62976"
+	DataAddr      string // DATA/ACK (and HELLO) address, default ":62977"
 	FS            udpfs.PositionalFS
+	// Plays records sessions and serves console summaries. Nil disables both.
+	// The server closes it on shutdown.
+	Plays *plays.Log
 	// MaxPayload caps the negotiated payload: a HELLO probing P is answered
 	// only if P <= MaxPayload. Default 1408.
 	MaxPayload int
@@ -32,34 +36,34 @@ type Config struct {
 	// a WireGuard MTU of 1420. Negative means no lower cap. It never
 	// raises MaxPayload.
 	WANMaxPayload int
-	// DeadPeer is the per-session dead-peer deadline for replies; default
-	// 60 s. After it fires, the session (and its handles) stays until
-	// IdleTTL and a HELLO with the same session_id resumes it.
+	// DeadPeer is the per-session dead-peer deadline for replies. After it
+	// fires, the session (and its handles) stays until IdleTTL, and a HELLO
+	// with the same session_id resumes it. Default 60 s.
 	DeadPeer time.Duration
 	// IdleTTL drops a session, closing the handles it owns, after this long
-	// without a packet from its client; default 1 h.
+	// without a packet from its client. Default 1 h.
 	IdleTTL time.Duration
-	// QueuedReplies bounds replies handed to the transport per session (one
-	// streaming, the rest queued behind it so the next starts at once);
-	// default 8 (R19: a slot is held until its reply is fully ACKed, so at
-	// WAN RTTs this caps pipelined reads at QueuedReplies x size per RTT).
+	// QueuedReplies bounds replies handed to the transport per session: one
+	// streaming, the rest queued behind it so the next starts at once.
+	// Default 8. A slot is held until its reply is fully ACKed (R19), so at
+	// WAN RTTs this caps pipelined reads at QueuedReplies x size per RTT.
 	QueuedReplies int
 	// MaxBurst caps DATA packets sent back to back to one client (see
-	// udprdma2.Config.MaxBurst); default 8, negative disables the cap.
+	// udprdma2.Config.MaxBurst). Default 8, negative disables the cap.
 	MaxBurst int
-	// MaxSessions caps live sessions; a HELLO for a new session beyond it
+	// MaxSessions caps live sessions. A HELLO for a new session beyond it
 	// evicts the session idle longest. Default 32.
 	MaxSessions int
 	Verbose     bool
-	// Metrics receives per-session metrics; nil means metrics.Nop().
+	// Metrics receives per-session metrics, nil means metrics.Nop().
 	Metrics metrics.Sink
-	// MetricsEvery is the per-session gauge interval; default 1 s.
+	// MetricsEvery is the per-session gauge interval, default 1 s.
 	MetricsEvery time.Duration
 	// StallAfter is how long outstanding requests may go without progress
-	// before udpfsd.stall counts an episode; default 1 s.
+	// before udpfsd.stall counts an episode. Default 1 s.
 	StallAfter time.Duration
-	// Keys, when not nil, makes the server answer only HELLOs signed with
-	// the key of the device they name (udprdma2.SignHello); all others are
+	// Keys, when not nil, makes the server answer only HELLOs signed with the
+	// key of the device they name (udprdma2.SignHello). All others are
 	// ignored without an answer. nil accepts every HELLO (a trusted LAN).
 	Keys udprdma2.KeySet
 	// MaxDevices, with a shared ("*") key in Keys: the shared key works for
@@ -67,15 +71,14 @@ type Config struct {
 	// any other afterwards. Devices with a key line of their own do not
 	// count. 0 = no limit.
 	MaxDevices int
-	// DevicesFile keeps those devices across restarts; "" = memory only.
+	// DevicesFile keeps those devices across restarts ("" = memory only).
 	DevicesFile string
 	// AuthFailLimit, with Keys: after this many refused HELLOs from one IP
-	// address within a minute, every HELLO from it is ignored for
-	// AuthLockout, unless that address has a live session (so a forged
-	// source address cannot cut off a console that is playing). Default 10;
-	// negative disables.
+	// address within a minute, more of them are dropped without a log line for
+	// AuthLockout. A HELLO with the right key is always answered, so a forged
+	// source address cannot cut off a console. Default 10, negative disables.
 	AuthFailLimit int
-	// AuthLockout is how long such an address stays ignored; default 10 min.
+	// AuthLockout is how long that lasts, default 10 min.
 	AuthLockout time.Duration
 	// NSTATAddr, when set, binds a UDP listener forwarding the PS2's NSTAT
 	// lines (from IPs with a live session) as ps2.client.<key> gauges.
@@ -104,7 +107,7 @@ type Stats struct {
 	Sessions      int    // live sessions
 	Resets        uint64 // HELLOs that reset a session to a new epoch
 	Rebinds       uint64 // HELLOs that moved a session to a new address
-	Resumes       uint64 // HELLOs for an existing session (resumed=1)
+	Resumes       uint64 // HELLOs for an existing session (resumed=0 if it ran no request yet)
 	DeadPeers     uint64 // replies abandoned to the dead-peer deadline
 	WriteDups     uint64 // re-issued mutating requests answered without re-executing
 	WritesApplied uint64 // writes applied to the file system
@@ -112,13 +115,13 @@ type Stats struct {
 	// held the original request (its reply goes out once).
 	ReissuesDropped uint64
 	// MutatingOverlap counts mutating requests that arrived while another
-	// from the same session was queued or executing: the client broke R13
-	// (they still run, in arrival order).
+	// from the same session was queued or executing. The client broke R13,
+	// but they still run, in arrival order.
 	MutatingOverlap uint64
 	Evicted         uint64 // sessions evicted by MaxSessions
-	AuthRejected    uint64 // HELLOs ignored: unsigned, unknown device or bad tag
+	AuthRejected    uint64 // HELLOs refused by the key, device and session checks
 	AuthLockouts    uint64 // addresses locked out after AuthFailLimit refusals
-	AuthLockedDrops uint64 // HELLOs ignored unread from a locked-out address
+	AuthLockedDrops uint64 // refused HELLOs from a locked-out address
 }
 
 type counters struct {
@@ -296,6 +299,7 @@ func (s *Server) Close() {
 		if s.nstat != nil {
 			s.nstat.Close()
 		}
+		s.wg.Wait()
 		s.mu.Lock()
 		peers := make([]*peer, 0, len(s.peers))
 		for _, p := range s.peers {
@@ -307,7 +311,11 @@ func (s *Server) Close() {
 			p.close()
 			s.releasePeer(p)
 		}
-		s.wg.Wait()
+		if s.cfg.Plays != nil {
+			if err := s.cfg.Plays.Close(); err != nil {
+				logger().Warn("could not close play log", "err", err)
+			}
+		}
 	})
 }
 
@@ -352,7 +360,7 @@ func (s *Server) onPacket(b []byte, addr *net.UDPAddr) {
 		s.mu.Unlock()
 		if p != nil {
 			p.lastRx.Store(time.Now().UnixNano())
-			p.sess.OnPacket(b) // copies what it keeps; never blocks
+			p.sess.OnPacket(b) // copies what it keeps, never blocks
 		}
 	}
 }
@@ -366,16 +374,12 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 	pktLen := len(pkt)
 	dev, signed := udprdma2.HelloDevice(pkt)
 	if s.cfg.Keys != nil {
-		if s.authLocked(addr) {
-			s.stats.authLockedDrops.Add(1)
-			return
-		}
 		// No answer of any kind: a stranger learns nothing, not even that
 		// a server is here.
 		why := ""
 		if !signed {
 			why = "not signed"
-		} else if key := s.cfg.Keys.Lookup(dev); key == nil {
+		} else if key := s.cfg.Keys.Lookup(dev); key == nil || dev == udprdma2.AnyDevice {
 			why = "unknown device " + dev.String()
 		} else if !udprdma2.VerifyHello(pkt, key) {
 			why = "wrong key for device " + dev.String()
@@ -383,6 +387,12 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 			why = fmt.Sprintf("new device %s, and the shared key's %d device(s) are taken", dev, s.cfg.MaxDevices)
 		}
 		if why != "" {
+			// A HELLO with the right key gets through a lockout: the
+			// refused ones may have had a forged source address.
+			if s.authLocked(addr) {
+				s.stats.authLockedDrops.Add(1)
+				return
+			}
 			s.rejectHello(addr, why)
 			s.authFailed(addr)
 			return
@@ -427,8 +437,7 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 			evict = s.oldestLocked()
 			s.dropLocked(evict)
 		}
-		pr = s.newPeer(h.SessionID, &a, h.Epoch, p)
-		pr.dev = dev
+		pr = s.newPeer(h.SessionID, &a, h.Epoch, p, dev, signed)
 		s.peers[h.SessionID] = pr
 		displaced = s.takeAddrLocked(pr, &a)
 		pr.lastRx.Store(time.Now().UnixNano())
@@ -539,35 +548,20 @@ func (s *Server) logCapDrop(addr *net.UDPAddr, payload, limit int) {
 type authFail struct {
 	n      int
 	since  time.Time // start of the window n counts
-	locked time.Time // HELLOs are ignored until then (zero: not locked)
+	locked time.Time // refused HELLOs are only counted until then (zero: not locked)
 }
 
 const (
 	authFailWindow = time.Minute
-	authFailMax    = 4096 // addresses tracked; past it, new ones are not
+	authFailMax    = 4096 // addresses tracked, new ones past it are not
 )
 
-// authLocked reports whether HELLOs from addr are being ignored: it is
-// locked out and has no live session.
+// authLocked reports whether addr is locked out.
 func (s *Server) authLocked(addr *net.UDPAddr) bool {
-	if s.cfg.AuthFailLimit < 0 {
-		return false
-	}
 	s.authMu.Lock()
+	defer s.authMu.Unlock()
 	f := s.authFails[addr.IP.String()]
-	locked := f != nil && time.Now().Before(f.locked)
-	s.authMu.Unlock()
-	if !locked {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, p := range s.peers {
-		if a := p.addr.Load(); a != nil && a.IP.Equal(addr.IP) {
-			return false
-		}
-	}
-	return true
+	return f != nil && time.Now().Before(f.locked)
 }
 
 // authFailed counts a refused HELLO from addr and locks the address out
@@ -629,7 +623,7 @@ func (s *Server) oldestLocked() *peer {
 	return o
 }
 
-// dropLocked removes p from the maps. s.mu held; the caller closes it.
+// dropLocked removes p from the maps. s.mu held, the caller closes it.
 func (s *Server) dropLocked(p *peer) {
 	if s.peers[p.id] == p {
 		delete(s.peers, p.id)
@@ -659,7 +653,11 @@ func (s *Server) janitor() {
 			return
 		case <-t.C:
 		}
-		cutoff := time.Now().Add(-s.cfg.IdleTTL).UnixNano()
+		now := time.Now()
+		if s.cfg.Plays != nil {
+			s.cfg.Plays.Expire(now)
+		}
+		cutoff := now.Add(-s.cfg.IdleTTL).UnixNano()
 		var idle []*peer
 		s.mu.Lock()
 		for _, p := range s.peers {

@@ -1,4 +1,4 @@
-/* Receive map; see rxmap.h. Mirrors udpfsd/udprdma2/rxmap.go. */
+/* Receive map. See rxmap.h. Mirrors udpfsd/udprdma2/rxmap.go. */
 #include <string.h>
 #include "rxmap.h"
 

@@ -55,7 +55,10 @@
 struct SmapDriverData SmapDriverData;
 u16 g_dma_max_block_size = 128;
 
-static unsigned int ThreadPriority = 8;
+#ifndef SMAP_THREAD_PRIO
+#define SMAP_THREAD_PRIO 8
+#endif
+static unsigned int ThreadPriority = SMAP_THREAD_PRIO;
 static unsigned int ThreadStackSize = 0x1000;
 static unsigned int EnableVerboseOutput = 0;
 static unsigned int EnableAutoNegotiation = 1;
@@ -516,7 +519,7 @@ int smap_init(int argc, char *argv[])
 
     SmapDriverData.smap_regbase = smap_regbase;
     SmapDriverData.emac3_regbase = emac3_regbase;
-    if (!SPD_REG16(SPD_R_REV_3) & SPD_CAPS_SMAP)
+    if (!(SPD_REG16(SPD_R_REV_3) & SPD_CAPS_SMAP))
         return -1;
     {
         u16 rev1 = SPD_REG16(SPD_R_REV_1);

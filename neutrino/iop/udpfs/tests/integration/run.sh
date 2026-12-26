@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Integration tests for the PS2 v2 client core (R18). Runs inside a
-# golang container (see run-remote.sh): builds the Go v2 server and
-# linkproxy from the udpfsd checkout, builds the C harness, then runs the
-# five required tests on container-local loopback ports (no collision with
-# the deployed servers on the host).
+# golang container: builds the Go v2 server and
+# linkproxy from the udpfsd checkout, builds the C harnesses, then runs the
+# tests below (all, or the part ONLY names) on container-local loopback
+# ports (no collision with the deployed servers on the host).
 #   run.sh <udpfsd-src> [harness-binary-name]   (v2harness or v2harness-asan)
 set -u
 UDPFSD=${1:?udpfsd source dir}
@@ -52,7 +52,7 @@ run() { echo "+ $*"; timeout 180 "$H" "$@"; }
 "$WORK/server.sh"
 (cd "$UDPFSD" && go build -o "$BIN/udpfs2-client" ./cmd/udpfs2-client) || exit 1
 
-if [ "${ONLY:-}" != extra ] && [ "${ONLY:-}" != fhi ] && [ "${ONLY:-}" != nstat ]; then
+if [ "${ONLY:-}" != extra ] && [ "${ONLY:-}" != fhi ] && [ "${ONLY:-}" != nstat ] && [ "${ONLY:-}" != pops ]; then
 if [ "${ONLY:-}" != new ]; then
 echo "=== 1a. 32 MiB read, 64 KiB x depth 4, loopback"
 if run --disc 127.0.0.1:$SD read big.bin "$WORK/out1a" && check_sha loopback "$WORK/out1a"; then pass 1a; else fail 1a; fi
@@ -146,7 +146,7 @@ stop_proxy
 fi # ONLY
 
 if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = fhi ]; then
-# Task 11: the fhi read path (rapath + ra, the code udpfs_fhi.c runs).
+# The fhi read path (rapath + ra, the code udpfs_fhi.c runs).
 FH="$WORK/h/${FHB:-fhiharness}"
 FRA=${FHI_RA:-}           # empty = harness default (the module default)
 RAOPT=${FRA:+--ra $FRA}
@@ -216,11 +216,11 @@ stop_proxy
 fi # fhi
 
 if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = nstat ]; then
-# Task 12: NSTAT lines, formatted by src/v2/stats.c and sent UNICAST to the
-# listener address (the IOP sends them to the session server IP, never
-# broadcast), reach the real server listener from an IP with a live v2 session and come out as ps2.client.*
-# gauges on its DogStatsD sink; the rate limit and an unterminated tail are
-# counted in udpfsd.nstat_dropped.
+# NSTAT lines, formatted by src/v2/stats.c and sent UNICAST to the listener
+# address (the IOP sends them to the session server IP, never broadcast),
+# reach the real server listener from an IP with a live v2 session. They
+# come out as ps2.client.* gauges on its DogStatsD sink. The rate limit and
+# an unterminated tail are counted in udpfsd.nstat_dropped.
 echo "=== 12. NSTAT: harness -> server listener -> DogStatsD sink"
 NP=63990; SP=63991
 (cd "$HERE" && go build -o "$BIN/statsdsink" statsdsink.go) || exit 1
@@ -236,7 +236,7 @@ grep -E "ps2\.client\.|nstat_dropped" "$WORK/statsd.out" | sort | uniq -c
 G() { grep -c -E "^ps2\.client\.$1:$2\|g\|#session:[0-9a-f]+\$" "$WORK/statsd.out"; }
 ok=1
 for kv in up:5 rd:10 rdkb:640 hit:6 miss:3 pf:12 retx:4 sack:2 to:1 reconn:0 srtt:38 stallmax:250 ring:512 ringsz:768 mem:812 pl:1408 whit:1 rthru:2 phit:1 stall:2 stallfill:75; do
-  # sent twice (datagrams 1 and 2); up and srtt differ between them
+  # sent twice (datagrams 1 and 2), up and srtt differ between them
   [ "$(G "${kv%%:*}" "${kv##*:}")" -ge 1 ] || { echo "missing gauge $kv"; ok=0; }
 done
 [ "$(G up 10)" = 1 ] && [ "$(G srtt 41)" = 1 ] || { echo "second line not forwarded"; ok=0; }
@@ -249,9 +249,10 @@ if [ $RC = 0 ] && [ $ok = 1 ]; then pass 12; else fail 12; fi
 fi # nstat
 
 if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = connect ]; then
-# I1: udpfs_fhi waits for the server without limit (every IOP reboot
-# reconnects). The WAN proxy is blackholed for 7 s before the client
-# starts: the old 5 s cap fails, no limit connects once the hole ends.
+# udpfs_fhi waits for the server without limit (every IOP reboot
+# reconnects). The WAN proxy is blackholed before the client starts, for
+# 7 s (13a) or 12 s (13b): the old 5 s cap fails, no limit connects once
+# the hole ends.
 head -c $((1 * MIB)) /dev/urandom > "$ROOT/small.bin"
 SMALL_SHA=$(sha256sum "$ROOT/small.bin" | cut -d' ' -f1)
 echo "=== 13a. connect with the old 5 s cap through a 7 s blackhole: fails"
@@ -276,6 +277,26 @@ if [ $RC = 0 ] && [ "$S" = "$SMALL_SHA" ] && [ $((T1 - T0)) -ge 11 ] && \
    echo "$OUT" | grep -q 'waiting for server (10 s)'; then pass 13b; else echo "$OUT" | tail -5; fail 13b; fi
 stop_proxy
 fi # connect
+
+if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = pops ]; then
+# The driver for PS1 games (iop/pops): plays a game and saves, with server
+# restarts in between, on a server where only the memory cards are writable.
+mkdir -p "$ROOT/POPS"
+head -c $((8 * MIB)) /dev/urandom > "$ROOT/POPS/Game.VCD"
+cp "$ROOT/POPS/Game.VCD" "$WORK/Game.VCD"
+export SERVER_ARGS="-writable=POPS/*/*.VMC"
+for n in 14a 14b; do
+  if [ $n = 14a ]; then LINK=loopback PORT=$SDATA; else LINK="WAN proxy" PORT=$PDATA; start_proxy $WAN; fi
+  echo "=== $n. PS1 game with saves, server restarted twice ($LINK)"
+  "$WORK/server.sh"
+  if timeout 600 "$WORK/h/${HB/v2/pops}" 127.0.0.1:$PORT "$WORK/Game.VCD" "$WORK/server.sh" "$WORK/save" &&
+     cmp "$WORK/save" "$ROOT/POPS/Game/SLOT0.VMC" && cmp "$WORK/Game.VCD" "$ROOT/POPS/Game.VCD"; then pass $n; else fail $n; fi
+  rm -f "$ROOT/POPS/Game/SLOT0.VMC"; rmdir "$ROOT/POPS/Game"
+done
+stop_proxy
+unset SERVER_ARGS
+"$WORK/server.sh"
+fi # pops
 
 if [ "${EXTRA:-0}" = 1 ] || [ "${ONLY:-}" = extra ]; then
   echo "=== info: Go reference client (udpfs2client), same WAN proxy, 64 KiB x depth 4"

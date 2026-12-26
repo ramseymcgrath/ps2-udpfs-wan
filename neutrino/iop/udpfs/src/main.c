@@ -40,12 +40,12 @@ int _start(int argc, char *argv[])
         M_DEBUG("udpfs: module already loaded\n");
         return MODULE_NO_RESIDENT_END;
     }
-    fhi_init(argc, argv); /* ra= mtu= rlim= */
+    fhi_init(argc, argv); /* ra= rawin= ddepth= mtu= rlim= */
 #endif
 
-    /* Always resident, whatever the init result: a failed init may leave
-     * the network thread, its alarm and the udp_bind _ist hook live, all
-     * pointing into this module (see udprdma_destroy). Failed variants are
-     * inert (no device / exports that return errors). */
+    /* Always resident, even when the init failed: the network thread, its
+     * alarm and the udp_bind _ist hook may be live, and they all point into
+     * this module (see udprdma_destroy). A failed variant is inert (no
+     * device / exports that return errors). */
     return MODULE_RESIDENT_END;
 }

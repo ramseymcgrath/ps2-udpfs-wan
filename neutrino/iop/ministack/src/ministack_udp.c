@@ -56,6 +56,9 @@ int handle_rx_udp(const uint8_t *hdr, uint16_t hdr_len)
     uint16_t dport;
     int i;
 
+    if (sizeof(ip_header_t) + ntohs(pkt->udp.len) > ntohs(pkt->ip.len))
+        return -1; /* cut off */
+
     dport = ntohs(pkt->udp.port_dst);
 
     for (i=0; i<UDP_MAX_PORTS; i++) {

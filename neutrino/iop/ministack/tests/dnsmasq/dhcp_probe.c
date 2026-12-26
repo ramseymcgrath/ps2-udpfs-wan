@@ -52,7 +52,7 @@ static void send_msg(uint8_t type, uint32_t xid, uint32_t req_ip, uint32_t sid)
     }
 }
 
-/* Wait for a parsed reply to xid; returns its type or -1 on timeout. */
+/* Wait for a parsed reply to xid. Returns its type, or -1 on timeout. */
 static int recv_reply(uint32_t xid, int timeout_ms, dhcp_reply_t *r)
 {
     uint8_t f[2048];

@@ -92,7 +92,7 @@ static uint32_t parse_ip(const char *sIP)
  *   mask=a.b.c.d        with a static ip=: subnet mask (default 255.255.255.0
  *                       when gw= is given)
  *   gw=a.b.c.d          with a static ip=: router for destinations outside
- *                       the subnet; it must be in our subnet itself.
+ *                       the subnet. It must be in our subnet itself.
  *                       Without it nothing is routed.
  *                       DHCP takes both from the lease instead.
  *   dns=a.b.c.d         DNS server for host names (udpfs server=). Used
@@ -154,7 +154,7 @@ int _start(int argc, char *argv[])
     /* Before udptty_init: it builds its packet header with our address */
 #ifdef MINISTACK_LITE
     if (use_dhcp) {
-        /* The loader never asks this of the lite build; say so loudly */
+        /* The loader never asks this of the lite build, so log it */
         M_PRINTF("lite: no DHCP, using the %s address\n", fallback_ip != 0 ? "dhcp_fallback" : "default");
         if (fallback_ip != 0)
             ms_ip_set_ip(fallback_ip);

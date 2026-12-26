@@ -1,4 +1,4 @@
-/* HMAC-SHA-256 (FIPS 180-4, RFC 2104); see hmac_sha256.h. */
+/* HMAC-SHA-256 (FIPS 180-4, RFC 2104). See hmac_sha256.h. */
 #include "hmac_sha256.h"
 
 static const uint32_t K[64] = {

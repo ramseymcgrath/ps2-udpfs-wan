@@ -7,6 +7,7 @@
 #include "neutrino.h"
 #include "options.h"
 #include "target.h"
+#include "localcopy.h"
 #include "ui/ui.h"
 #include <ctype.h>
 #include <debug.h>
@@ -162,10 +163,16 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  linkCopies(titles);
   if (titles->total == 0) {
     freeTargetList(titles);
     uiSplashLogString(LEVEL_WARN, "No targets found\n");
     goto fail;
+  }
+
+  for (int i = 0; i < MAX_DEVICES && deviceModeMap[i].mountpoint; i++) {
+    if (deviceModeMap[i].mode == MODE_UDPFS)
+      udpfsLoadPlays(titles, &deviceModeMap[i]);
   }
 
   stopUISplashThread();
@@ -180,6 +187,7 @@ int main(int argc, char *argv[]) {
 
 fail:
   sleep(10);
+  stopUISplashThread();
   return 1;
 }
 
@@ -504,7 +512,7 @@ char *resolveRootDevice(char *argv0) {
     return result;
   } else if (device == MODE_BDM) {
     printf("Resolve root: probing root path for BDM device\n");
-    initModules(MODE_ATA | MODE_USB | MODE_MX4SIO);
+    initModules(MODE_ATA | MODE_USB);
 
     if (argv0[4] == ':' || argv0[6] != '/') {
       // argv[0] is "mass:" or doesn't have a trailing slash, fix it to "mass?:/"
@@ -520,9 +528,12 @@ char *resolveRootDevice(char *argv0) {
     for (int i = 0; i < 8; i++) {
       result[4] = '0' + i;
       printf("Resolve root: probing %s\n", result);
-      if (probePath(result, 2)) {
-        printf("Resolve root: failed to probe\n");
-        return result; // No BDM devices were found
+      if (probePath(result, 5)) {
+        // The MX4SIO driver blocks memory card slot 2, so it's only loaded if no other drive has the file
+        printf("Resolve root: failed to probe, loading MX4SIO drivers\n");
+        initModules(MODE_ATA | MODE_USB | MODE_MX4SIO);
+        if (probePath(result, 2))
+          return result; // No BDM devices were found
       }
       fd = open(result, O_RDONLY);
       if (fd >= 0) {
