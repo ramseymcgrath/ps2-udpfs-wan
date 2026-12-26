@@ -24,13 +24,13 @@ typedef struct {
 } manifest_t;
 
 /* Parse len bytes of text. A "# serial <decimal>" line (scripts/mkmanifest.sh
- * writes one) sets serial; other '#' lines are comments. Paths ending in
+ * writes one) sets serial. Other '#' lines are comments. Paths ending in
  * ".sync-tmp", and paths that differ only in case (one file on exFAT), are
- * refused. Returns entry count (>= 1) on success. On error
- * returns -1 and writes a message (with the 1-based line number) to err. */
+ * refused. Returns the entry count (>= 1), or -1 on error with a message
+ * (including the 1-based line number) in err. */
 int manifest_parse(const char *text, size_t len, manifest_t *m, char *err, size_t errlen);
 
-/* Check a relpath: non-empty, no leading '/', no '\\', no ':' , no "." or
+/* Check a relpath: non-empty, no leading '/', no '\\', no ':', no "." or
  * ".." component, no empty component. Returns 0 if safe. */
 int manifest_path_ok(const char *p);
 

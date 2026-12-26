@@ -17,7 +17,7 @@ import (
 func u32(b []byte, at int, v uint32) { le.PutUint32(b[at:], v) }
 
 // Malformed handles on every handle-taking op get an error reply, never a
-// server crash; a panic inside an op becomes -EIO.
+// server crash. A panic inside an op becomes -EIO.
 func TestBadHandleNoPanic(t *testing.T) {
 	e := newEnv(t, Config{})
 	e.file(t, "a.bin", randBytes(10, 8192))
@@ -153,7 +153,7 @@ func TestHandleSurvivesLoaderGC(t *testing.T) {
 }
 
 // R13: the client keeps one mutating request outstanding while reads keep
-// pipelining; a non-conforming client is counted, not refused.
+// pipelining. A non-conforming client is counted, not refused.
 func TestMutatingSerializedReadsPipeline(t *testing.T) {
 	e := newEnv(t, Config{})
 	e.fs.slowWrite.Store(int64(300 * time.Millisecond))
@@ -210,8 +210,8 @@ func TestMutatingSerializedReadsPipeline(t *testing.T) {
 	}
 }
 
-// R14b: a resume answered with resumed=0 (the server lost the session)
-// fails the outstanding write; it is never re-issued and nothing lands.
+// R14b: a resume answered with resumed=0 (the server lost the session) fails
+// the outstanding write. It is never re-issued and nothing lands.
 func TestSessionLostFailsRequests(t *testing.T) {
 	e := newEnv(t, Config{IdleTTL: 300 * time.Millisecond})
 	orig := bytes.Repeat([]byte{0x55}, 8192)
@@ -263,9 +263,9 @@ func TestSessionLostFailsRequests(t *testing.T) {
 	}
 }
 
-// R14e: stall-driven resume while the server is still executing the
-// request. The re-issue reaches the server while it holds the original and
-// is dropped; the original reply completes the read.
+// R14e: stall-driven resume while the server is still executing the request.
+// The re-issue reaches the server while it holds the original and is dropped,
+// and the original reply completes the read.
 func TestStallResumeDroppedReissue(t *testing.T) {
 	e := newEnv(t, Config{})
 	suf := "slow.bin"

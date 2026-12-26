@@ -1,4 +1,5 @@
 #include "sync.h"
+#include "coverpack.h"
 #include "hmac.h"
 #include "sha256.h"
 
@@ -160,8 +161,8 @@ int sync_load_manifest(const sync_cfg_t *cfg, manifest_t *m)
         return -1;
     }
     if (cfg->key != NULL) {
-        /* the serial is inside the signed text: an older signed set, replayed
-         * with its files, would roll the drive back */
+        /* The serial is inside the signed text. Without this check, an older
+         * signed set could be replayed with its files and roll the drive back */
         uint32_t have = sync_stored_serial(cfg);
         if (!m->has_serial) {
             cfg->log("ERROR: signed manifest has no '# serial' line, nothing changed\n");
@@ -232,7 +233,7 @@ static void paths(const sync_cfg_t *cfg, const sync_result_t *res, const manifes
         snprintf(bak, PATHLEN, "%s/%04d/%s", cfg->bak_root, res->run_id, e->path);
 }
 
-/* 1 = there is something at path (or it could not be told), 0 = missing. */
+/* 1 = something is at path (or that is unknown), 0 = missing. */
 static int path_exists(const sync_cfg_t *cfg, const char *path)
 {
     uint8_t *b = NULL;
@@ -243,7 +244,7 @@ static int path_exists(const sync_cfg_t *cfg, const char *path)
 }
 
 /* 1 = SKIP, 2 = WOULD (dry run), 0 = staged, < 0 = FAIL (nothing staged).
- * Writes only <file>.sync-tmp: the live set and the backups are untouched. */
+ * Only writes <file>.sync-tmp, never the live set or the backups. */
 static int stage_one(const sync_cfg_t *cfg, const manifest_entry_t *e, ent_state_t *s)
 {
     char src[PATHLEN], dst[PATHLEN], tmp[PATHLEN + 16], hx[65];
@@ -261,7 +262,7 @@ static int stage_one(const sync_cfg_t *cfg, const manifest_entry_t *e, ent_state
     join(dst, cfg->dst_root, e->path);
     snprintf(tmp, sizeof(tmp), "%s.sync-tmp", dst);
 
-    /* the live file: only its hash is kept */
+    /* the live file, of which only the hash is kept */
     r = cfg->fs->read_all(cfg->fs->ctx, dst, &old, &oldlen, SYNC_MAX_FILE);
     if (r < 0 && r != SYNC_ENOENT) {
         cfg->log("FAIL %s: cannot read %s (%d)\n", e->path, dst, r);
@@ -279,7 +280,7 @@ static int stage_one(const sync_cfg_t *cfg, const manifest_entry_t *e, ent_state
         return 1;
     }
 
-    /* the new file; must match the manifest */
+    /* the new file, which must match the manifest */
     r = cfg->fs->read_all(cfg->fs->ctx, src, &nw, &nwlen, SYNC_MAX_FILE);
     if (r < 0) {
         cfg->log("FAIL %s: fetch %s failed (%d)\n", e->path, src, r);
@@ -297,7 +298,7 @@ static int stage_one(const sync_cfg_t *cfg, const manifest_entry_t *e, ent_state
         goto out;
     }
 
-    /* the new content next to the live file, checked */
+    /* write the new content next to the live file and check it */
     mkdir_parent(cfg, dst);
     cfg->fs->remove(cfg->fs->ctx, tmp);
     if (write_verified(cfg, tmp, nw, nwlen, e->sha, "tmp") < 0) {
@@ -345,8 +346,8 @@ static int restore_one(const sync_cfg_t *cfg, const sync_result_t *res, const ma
     return r;
 }
 
-/* Back the live file up, then swap the staged file in. 0 = ok; on failure
- * this file is left as it was (or restored). */
+/* Back up the live file, then swap in the staged one. 0 = ok. On failure the
+ * live file is left as it was (or restored). */
 static int commit_one(const sync_cfg_t *cfg, sync_result_t *res, const manifest_entry_t *e, ent_state_t *s)
 {
     char dst[PATHLEN], tmp[PATHLEN + 16], bak[PATHLEN];
@@ -383,7 +384,7 @@ static int commit_one(const sync_cfg_t *cfg, sync_result_t *res, const manifest_
             return -1;
         }
     } else if (path_exists(cfg, dst)) {
-        /* staging saw no file here: something else made one */
+        /* there was no file here at staging, so something else made one */
         cfg->log("FAIL %s: a file appeared at %s, left alone\n", e->path, dst);
         return -1;
     }
@@ -479,8 +480,8 @@ int sync_recover(const sync_cfg_t *cfg)
             continue;
         join(dst, cfg->dst_root, rel);
         snprintf(tmp, sizeof(tmp), "%s.sync-tmp", dst);
-        /* a staged file was checked before the journal was written; one
-         * whose live file is gone is put in place */
+        /* staged files were checked before the journal was written, so one
+         * whose live file is gone can go in its place */
         if (path_exists(cfg, dst) || !path_exists(cfg, tmp))
             continue;
         r = cfg->fs->rename(cfg->fs->ctx, tmp, dst);
@@ -612,166 +613,124 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
     return 0;
 }
 
-/* ---- cover art cache ---- */
+/* ---- cover art ---- */
 
-#define COVER_INDEX_MAX (1024u * 1024u)
-#define COVER_MAX       (1024u * 1024u)
+#define COVER_CHUNK (2 * COVERPACK_MAX) /* written and checked at a time */
 
-static int unhex32(const char *s, uint8_t out[32])
+/* How many covers of pack are in the file at path. */
+static int covers_present(const sync_cfg_t *cfg, const char *path, const coverpack_t *pack, uint8_t *buf)
 {
-    int i;
-    for (i = 0; i < 64; i++) {
-        char c = s[i];
-        int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
-        if (v < 0)
+    int size = cfg->fs->size(cfg->fs->ctx, path), n = 0;
+    uint32_t have = size < 0 ? 0 : (uint32_t)size;
+
+    if (have < COVERPACK_HEADER ||
+        cfg->fs->read_at(cfg->fs->ctx, path, 0, buf, COVERPACK_HEADER) != COVERPACK_HEADER || !coverpack_is(pack, buf))
+        return 0;
+    while (n < pack->count && pack->covers[n].offset + pack->covers[n].length <= have)
+        n++;
+    /* a run can be cut off before it checked the last chunk, so write that again */
+    if (n < pack->count)
+        while (n > 0 && have - pack->covers[n - 1].offset <= COVER_CHUNK)
+            n--;
+    return n;
+}
+
+/* Copies len bytes of the cover file that hold covers first to next - 1, or
+ * the header when there are none. buf holds two chunks. 0 = ok. */
+static int copy_covers(const sync_cfg_t *cfg, const char *src, const char *dst, const coverpack_t *pack, int first,
+                       int next, uint32_t start, uint32_t len, uint8_t *buf)
+{
+    const cover_t *c = pack->covers;
+    uint8_t *back = buf + COVER_CHUNK, got[32];
+    int i, r;
+
+    r = cfg->fs->read_at(cfg->fs->ctx, src, start, buf, len);
+    if (r != (int)len) {
+        cfg->log("FAIL covers: cannot read %s (%d)\n", src, r);
+        return -1;
+    }
+    if (start == 0 && !coverpack_is(pack, buf)) {
+        cfg->log("FAIL covers: %s is not the one in the index\n", src);
+        return -1;
+    }
+    for (i = first; i < next; i++) {
+        sha256(buf + (c[i].offset - start), c[i].length, got);
+        if (memcmp(got, c[i].sha, 32) != 0) {
+            cfg->log("FAIL cover %s: sha256 mismatch\n", c[i].name);
             return -1;
-        if (i & 1)
-            out[i / 2] |= (uint8_t)v;
-        else
-            out[i / 2] = (uint8_t)(v << 4);
+        }
+        if (cfg->progress)
+            cfg->progress(2, i + 1, pack->count);
+    }
+    r = cfg->fs->write_at(cfg->fs->ctx, dst, start, buf, len);
+    if (r < 0) {
+        cfg->log("FAIL covers: cannot write %s (%d)\n", dst, r);
+        return -1;
+    }
+    if (cfg->fs->read_at(cfg->fs->ctx, dst, start, back, len) != (int)len || memcmp(buf, back, len) != 0) {
+        cfg->log("FAIL covers: read-back of %s MISMATCH\n", dst);
+        cfg->fs->remove(cfg->fs->ctx, dst); /* the next run would trust it */
+        return -1;
     }
     return 0;
 }
 
-/* A cover file name: letters, digits, '_', '.', '-' only, so an index line
- * can never point outside dst_dir. */
-static int cover_name_ok(const char *s, size_t n)
+int sync_covers(const sync_cfg_t *cfg, const char *index_path, const char *src, const char *dst, sync_result_t *res)
 {
-    size_t i;
-    if (n == 0 || n > 63 || s[0] == '.')
-        return 0;
-    for (i = 0; i < n; i++) {
-        char c = s[i];
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
-              c == '-'))
-            return 0;
-    }
-    return 1;
-}
-
-typedef struct {
-    char (*names)[64];
-    int n, cap;
-} name_set_t;
-
-static void collect_name(void *u, const char *name, int is_dir)
-{
-    name_set_t *ns = u;
-    if (is_dir || strlen(name) > 63)
-        return;
-    if (ns->n == ns->cap) {
-        int cap = ns->cap ? ns->cap * 2 : 256;
-        char (*p)[64] = realloc(ns->names, (size_t)cap * 64);
-        if (!p)
-            return;
-        ns->names = p;
-        ns->cap = cap;
-    }
-    strcpy(ns->names[ns->n++], name);
-}
-
-static int cmp_name(const void *a, const void *b)
-{
-    return strcmp((const char *)a, (const char *)b);
-}
-
-int sync_covers(const sync_cfg_t *cfg, const char *index_path, const char *src_dir, const char *dst_dir,
-                sync_result_t *res)
-{
-    uint8_t *idx = NULL;
-    uint32_t idxlen = 0;
-    name_set_t have = {0};
-    char *line, *end;
-    int total = 0, done = 0, r;
+    /* aligned, so the PS2 reads and writes whole sectors */
+    static uint8_t buf[2 * COVER_CHUNK] __attribute__((aligned(64)));
+    uint8_t *text = NULL;
+    uint32_t len = 0;
+    coverpack_t pack = {0};
+    int n, next, r;
 
     memset(res, 0, sizeof(*res));
-    r = cfg->fs->read_all(cfg->fs->ctx, index_path, &idx, &idxlen, COVER_INDEX_MAX);
+    r = cfg->fs->read_all(cfg->fs->ctx, index_path, &text, &len, COVERPACK_INDEX_MAX);
     if (r == SYNC_ENOENT)
         return 0; /* no covers published */
+    if (r == 0) {
+        /* make it a string */
+        uint8_t *p = realloc(text, len + 1);
+        r = -1;
+        if (p) {
+            text = p;
+            text[len] = '\0';
+            r = coverpack_parse((char *)text, &pack);
+        }
+    }
     if (r < 0) {
-        cfg->log("FAIL covers: cannot read %s (%d)\n", index_path, r);
-        return -1;
+        cfg->log("FAIL covers: cannot use %s (%d)\n", index_path, r);
+        res->fail = 1;
+        goto out;
     }
-    /* make it a string and count entries for the progress bar */
-    {
-        uint8_t *p = realloc(idx, idxlen + 1);
-        if (!p) {
-            free(idx);
-            return -1;
-        }
-        idx = p;
-        idx[idxlen] = '\0';
-    }
-    for (line = (char *)idx; *line; line++)
-        total += *line == '\n';
-
-    cfg->fs->list(cfg->fs->ctx, dst_dir, collect_name, &have);
-    if (have.n > 1)
-        qsort(have.names, (size_t)have.n, 64, cmp_name);
-    if (!cfg->dry_run)
-        cfg->fs->mkdir(cfg->fs->ctx, dst_dir);
-    if (cfg->progress)
-        cfg->progress(2, 0, total);
-
-    for (line = (char *)idx; *line; line = end) {
-        char name[64], src[PATHLEN], dst[PATHLEN], tmp[PATHLEN + 16];
-        uint8_t want[32], got[32], *buf = NULL;
-        uint32_t len = 0;
-        size_t n;
-
-        end = strchr(line, '\n');
-        end = end ? end + 1 : line + strlen(line);
-        n = (size_t)(end - line);
-        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
-            n--;
-        if (n == 0 || line[0] == '#')
-            continue;
-        done++;
-        if (n < 66 || line[64] != ' ' || unhex32(line, want) < 0 || !cover_name_ok(line + 65, n - 65)) {
-            res->fail++;
-            continue;
-        }
-        memcpy(name, line + 65, n - 65);
-        name[n - 65] = '\0';
-        if (have.n && bsearch(name, have.names, (size_t)have.n, 64, cmp_name)) {
-            res->skip++;
-        } else if (cfg->dry_run) {
-            res->would++;
-        } else {
-            join(src, src_dir, name);
-            join(dst, dst_dir, name);
-            snprintf(tmp, sizeof(tmp), "%s.sync-tmp", dst);
-            r = cfg->fs->read_all(cfg->fs->ctx, src, &buf, &len, COVER_MAX);
-            if (r == 0) {
-                sha256(buf, len, got);
-                r = memcmp(got, want, 32) ? -1 : 0;
-                if (r < 0)
-                    cfg->log("FAIL cover %s: sha256 mismatch\n", name);
-            } else {
-                cfg->log("FAIL cover %s: fetch failed (%d)\n", name, r);
+    n = covers_present(cfg, dst, &pack, buf);
+    res->skip = n;
+    if (cfg->dry_run) {
+        res->would = pack.count - n;
+    } else if (n < pack.count) {
+        if (cfg->progress)
+            cfg->progress(2, n, pack.count);
+        if (n == 0)
+            r = copy_covers(cfg, src, dst, &pack, 0, 0, 0, COVERPACK_HEADER, buf);
+        for (; r == 0 && n < pack.count; n = next) {
+            uint32_t start = pack.covers[n].offset, size = 0;
+            for (next = n; next < pack.count; next++) {
+                uint32_t end = pack.covers[next].offset + pack.covers[next].length;
+                if (end - start > COVER_CHUNK)
+                    break;
+                size = end - start;
             }
+            r = copy_covers(cfg, src, dst, &pack, n, next, start, size, buf);
             if (r == 0)
-                r = write_verified(cfg, tmp, buf, len, want, "cover");
-            if (r == 0)
-                r = cfg->fs->rename(cfg->fs->ctx, tmp, dst);
-            if (r == 0) {
-                res->ok++;
-            } else {
-                cfg->fs->remove(cfg->fs->ctx, tmp);
-                res->fail++;
-            }
-            free(buf);
+                res->ok += next - n;
         }
-        if (res->fail >= 16 && res->ok == 0) {
-            cfg->log("FAIL covers: giving up after %d failures in a row\n", res->fail);
-            break;
-        }
-        if (cfg->progress && (done % 16 == 0 || done == total))
-            cfg->progress(2, done, total);
+        if (r < 0)
+            res->fail = 1;
     }
-    free(idx);
-    free(have.names);
-    cfg->log("Covers: %d new, %d already here, %d failed%s\n", cfg->dry_run ? res->would : res->ok, res->skip,
-             res->fail, cfg->dry_run ? " (dry run)" : "");
+    cfg->log("Covers: %d new, %d already here%s\n", cfg->dry_run ? res->would : res->ok, res->skip,
+             cfg->dry_run ? " (dry run)" : "");
+out:
+    coverpack_free(&pack);
+    free(text);
     return res->fail ? -1 : 0;
 }

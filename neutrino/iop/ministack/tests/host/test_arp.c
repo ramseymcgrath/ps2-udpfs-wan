@@ -139,18 +139,25 @@ static void test_reply_bytes_and_learning(void)
 
 static void test_not_for_us(void)
 {
-    uint8_t f[42];
+    uint8_t f[42], mac[6];
     static const uint8_t other[6] = {0x02, 0, 0, 0, 0, 0x22};
 
     reset();
-    /* a request for another host: learned, not answered */
+    /* a request for another host: neither learned nor answered */
     mk_arp(f, (const uint8_t[6]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, other, 1, other, 0xc0a80122u, NULL, 0xc0a80123u);
     rx(f);
     CHECK_EQ(nframes, 0);
+    CHECK_EQ(arp_lookup(0xc0a80122u, mac), -1);
     /* a reply to us is learned, not answered */
     mk_arp(f, MAC, other, 2, other, 0xc0a80124u, MAC, ME);
     rx(f);
     CHECK_EQ(nframes, 0);
+    CHECK_EQ(arp_lookup(0xc0a80124u, mac), 0);
+    /* a known host's new MAC is taken from any packet */
+    mk_arp(f, (const uint8_t[6]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, PEER, 1, PEER, 0xc0a80124u, NULL, 0xc0a80124u);
+    rx(f);
+    CHECK_EQ(arp_lookup(0xc0a80124u, mac), 0);
+    CHECK(memcmp(mac, PEER, 6) == 0);
     /* without an address (DHCP running) we answer nothing */
     my_ip = 0;
     mk_arp(f, (const uint8_t[6]){0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, other, 1, other, 0xc0a80122u, NULL, 0);
@@ -177,23 +184,22 @@ static void test_update_and_full_table(void)
 {
     uint8_t mac[6], m[6] = {0x02, 0, 0, 0, 0, 0};
     uint32_t ip;
-    int added = 0;
 
     /* an entry is updated in place */
     m[5] = 0x99;
     CHECK_EQ(arp_add_entry(PEER_IP, m), 0);
     CHECK_EQ(arp_lookup(PEER_IP, mac), 0);
     CHECK(memcmp(mac, m, 6) == 0);
-    /* fill the rest: 8 entries in all, then -1 */
+    /* a full table (8 entries) makes room for a new one */
     for (ip = 0x0a000001u; ip < 0x0a000010u; ip++) {
         m[5] = (uint8_t)ip;
-        if (arp_add_entry(ip, m) == 0)
-            added++;
+        CHECK_EQ(arp_add_entry(ip, m), 0);
+        CHECK_EQ(arp_lookup(ip, mac), 0);
+        CHECK(memcmp(mac, m, 6) == 0);
     }
-    CHECK(added > 0 && added < 15);
-    CHECK_EQ(arp_add_entry(0x0b000001u, m), -1);
-    CHECK_EQ(arp_lookup(0x0b000001u, mac), -1);
-    /* an existing one can still be updated */
+    /* the last ones added are still there */
+    for (ip = 0x0a000009u; ip < 0x0a000010u; ip++)
+        CHECK_EQ(arp_lookup(ip, mac), 0);
     m[5] = 0x77;
     CHECK_EQ(arp_add_entry(PEER_IP, m), 0);
     CHECK_EQ(arp_lookup(PEER_IP, mac), 0);

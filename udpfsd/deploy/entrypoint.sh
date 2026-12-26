@@ -6,7 +6,8 @@
 set -eu
 
 if [ -n "${REQUIRE_DATASET:-}" ]; then
-    # mountinfo: field 5 is the mountpoint; the source follows fstype, after "-".
+    # mountinfo: field 5 is the mountpoint, the source is two fields
+    # after the "-".
     src=$(awk '$5 == "/share" { for (i = 7; $i != "-"; i++); print $(i + 2) }' /proc/self/mountinfo)
     if [ "$src" != "$REQUIRE_DATASET" ]; then
         echo "entrypoint: /share is backed by '${src:-nothing}', not '$REQUIRE_DATASET'; refusing to start" >&2

@@ -92,7 +92,7 @@ static void test_lease_route_passed_on(void)
 
     CHECK(same(out, ministack_args_set_ip(in, len, "192.168.3.50,mask=255.255.255.0,gw=192.168.3.1", out, sizeof(out)), w));
     CHECK(same(out, ministack_args_set_ip(in, len, "192.168.3.50,gw=192.168.3.1", out, sizeof(out)), w2));
-    /* the config's own mask=/gw= never survive: they belonged to no lease */
+    /* the config's own mask= and gw= are always dropped: they are from no lease */
     CHECK(same(out, ministack_args_set_ip(in, len, "192.168.3.50", out, sizeof(out)), w3));
     /* longest possible spec fits */
     CHECK(ministack_args_set_ip(in, len, "255.255.255.255,mask=255.255.255.255,gw=255.255.255.255", out, sizeof(out)) > 0);
@@ -107,8 +107,8 @@ static void test_lease_dns_passed_on(void)
     int len = mk(in, a);
 
     CHECK(same(out, ministack_args_set_ip(in, len, "192.168.3.50,mask=255.255.255.0,gw=192.168.3.1,dns=192.168.3.1", out, sizeof(out)), w));
-    /* the config's dns= goes with the lease it was for: a lease without one
-     * leaves none (ministack's own dns= already reached the lease's value) */
+    /* the config's dns= is dropped too, so a lease without one leaves none
+     * (the LE ministack already put its dns= in the lease's value) */
     CHECK(same(out, ministack_args_set_ip(in, len, "192.168.3.50", out, sizeof(out)), w2));
     CHECK(ministack_args_set_ip(in, len, "255.255.255.255,mask=255.255.255.255,gw=255.255.255.255,dns=255.255.255.255", out, sizeof(out)) > 0);
     CHECK_EQ(ministack_args_set_ip(in, len, "192.168.3.50,dns=", out, sizeof(out)), -1);
@@ -126,8 +126,8 @@ static void test_bad_spec(void)
     CHECK_EQ(ministack_args_set_ip(in, len, "10.0.0.5,ip=dhcp", out, sizeof(out)), -1);
     CHECK_EQ(ministack_args_set_ip(in, len, "10.0.0.5,dhcp_fallback=1.2.3.4", out, sizeof(out)), -1);
     CHECK_EQ(ministack_args_set_ip(in, len, "10.0.0.5,", out, sizeof(out)), -1);
-    /* accepted before, then misread by ministack: an empty mask became a
-     * guessed /24, "192.168..1" became 192.168.0.1 */
+    /* ministack would misread these: an empty mask becomes a guessed /24, and
+     * "192.168..1" becomes 192.168.0.1 */
     CHECK_EQ(ministack_args_set_ip(in, len, "192.168.1.10,mask=,gw=192.168.1.1", out, sizeof(out)), -1);
     CHECK_EQ(ministack_args_set_ip(in, len, "192.168.1.10,gw=192.168..1", out, sizeof(out)), -1);
     CHECK_EQ(ministack_args_set_ip(in, len, "192.168.1.10,gw=192.168.1", out, sizeof(out)), -1);
@@ -162,7 +162,7 @@ static void test_modargs_set(void)
     CHECK_EQ(modargs_set("ra=768", 7, "k=", "v", small, 10), -1);
 }
 
-/* Mirrors ministack's _start: the full build is needed for DHCP */
+/* Same rules as ministack's _start. DHCP needs the full build */
 static void test_args_dhcp(void)
 {
     char in[256];
@@ -174,7 +174,7 @@ static void test_args_dhcp(void)
     const char *bad[] = {"ip=10.0.0", NULL};
     const char *zero[] = {"ip=0.0.0.0", NULL};
     const char *zero2[] = {"ip=00.0.0.0", NULL};
-    const char *odd[] = {"ip=0010.0.0.5", NULL}; /* ministack takes it; we err to DHCP */
+    const char *odd[] = {"ip=0010.0.0.5", NULL}; /* ministack takes it, but we count it as DHCP */
 
     CHECK_EQ(ministack_args_dhcp(NULL, 0), 0); /* default address */
     CHECK_EQ(ministack_args_dhcp(in, mk(in, none)), 0);

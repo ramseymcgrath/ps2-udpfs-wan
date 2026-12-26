@@ -5,7 +5,6 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/pcm720/udpfsd/internal/fs/interfaces"
 	"github.com/pcm720/udpfsd/udpfs"
@@ -34,7 +33,11 @@ type fileHandle struct {
 	sync.Mutex
 
 	readOnly bool
+	replaced atomic.Bool // the card at this path is another file now
 }
+
+// canWrite reports whether writes to f go anywhere.
+func (f *fileHandle) canWrite() bool { return !f.readOnly && !f.replaced.Load() }
 
 // MaxWriteTransaction caps the bytes buffered for one v1 WRITE_REQ or
 // BWRITE_REQ, and MaxBufferedWrites the bytes buffered by unfinished writes
@@ -79,9 +82,9 @@ type dirHandle struct {
 
 func (d *dirHandle) Close() error { return nil }
 
-// slot maps an external handle (1..maxHandles; 0 is the block device) to
-// its table index. ok is false for anything out of range, so malformed
-// requests never index outside the table.
+// slot maps an external handle (1..maxHandles, 0 is the block device) to its
+// table index. ok is false for anything out of range, so malformed requests
+// never index outside the table.
 func slot(handle int32) (int, bool) {
 	if handle < 1 || handle > maxHandles {
 		return 0, false
@@ -96,33 +99,17 @@ func slot(handle int32) (int, bool) {
 func (s *Backend) allocHandle(h handle) int32 {
 	s.Lock()
 	defer s.Unlock()
-	oldestHandle, oldestHandleTimestamp := 0, time.Now()
 	for n := 0; n < int(maxHandles); n++ {
 		i := (s.nextSlot + n) % int(maxHandles)
 		if s.handles[i] == nil {
 			s.handles[i] = h
-			s.lastUsed[i] = time.Now()
 			s.nextSlot = (i + 1) % int(maxHandles)
 			// Handle 0 is reserved for block device, so our external handles start with 1
 			return int32(i + 1)
 		}
-		// Determine the oldest handle
-		if s.lastUsed[i].Before(oldestHandleTimestamp) {
-			oldestHandle = i
-			oldestHandleTimestamp = s.lastUsed[i]
-		}
 	}
-
-	if time.Since(oldestHandleTimestamp) >= handleMaxLastUsed {
-		// If the oldest handle hasn't been used for at least handleMaxLastUsed,
-		// close and reallocate its index to the new handle
-		logger().Warn("no free handles left, evicting the oldest", "handle", oldestHandle+1)
-		s.handles[oldestHandle].Close()
-		s.handles[oldestHandle] = h
-		s.lastUsed[oldestHandle] = time.Now()
-		s.nextSlot = (oldestHandle + 1) % int(maxHandles)
-		return int32(oldestHandle + 1)
-	}
+	// Never take one that is in use: its session could then write to the new
+	// file. The server closes handles when their sessions expire.
 	logger().Warn("no free handles left")
 	return -udpfs.EMFILE
 }
@@ -184,7 +171,6 @@ func (s *Backend) getFile(handle int32) *fileHandle {
 	if !ok || fh == nil {
 		return nil
 	}
-	s.lastUsed[i] = time.Now()
 	return fh
 }
 
@@ -192,10 +178,9 @@ func (s *Backend) getFileByPath(hostPath string) *fileHandle {
 	s.Lock()
 	defer s.Unlock()
 
-	for idx, f := range s.handles {
+	for _, f := range s.handles {
 		if fh, ok := f.(*fileHandle); ok {
-			if fh.Name() == hostPath {
-				s.lastUsed[idx] = time.Now()
+			if fh.Name() == hostPath && !fh.replaced.Load() {
 				return fh
 			}
 		}
@@ -209,7 +194,7 @@ func (s *Backend) getFileState(hostPath string) (open bool, readOnly bool) {
 	defer s.Unlock()
 
 	for _, f := range s.handles {
-		if fh, ok := f.(*fileHandle); ok && fh.Name() == hostPath {
+		if fh, ok := f.(*fileHandle); ok && fh.Name() == hostPath && !fh.replaced.Load() {
 			return true, fh.readOnly
 		}
 	}
@@ -227,7 +212,6 @@ func (s *Backend) getDir(handle int32) *dirHandle {
 	if !ok || dh == nil {
 		return nil
 	}
-	s.lastUsed[i] = time.Now()
 	return dh
 }
 
@@ -245,14 +229,18 @@ func (s *Backend) newFileHandle(f interfaces.FileObject, readOnly bool) handle {
 	}
 }
 
-// HandleIsCurrent reports whether handle, opened on clientPath, still
-// refers to the file now at that path. A file replaced on disk (a new file
-// renamed over it) leaves an open handle on the old one, which must not be
-// handed to a new open. False when the path is gone or now names another
-// file; true when it cannot tell (e.g. a decompressing wrapper).
+// HandleIsCurrent reports whether handle, opened on clientPath, still refers
+// to the file now at that path. A file replaced on disk (a new file renamed
+// over it) leaves an open handle on the old one, and a new open must not get
+// that handle. False when the path is gone or now names another file. True
+// when it cannot tell (e.g. a decompressing wrapper).
 func (s *Backend) HandleIsCurrent(handle int32, clientPath string) bool {
 	f := s.getFile(handle)
 	if f == nil {
+		return false
+	}
+	// A generated file must be checked against its source on every open.
+	if _, ok := f.obj.(*memoryFile); ok {
 		return false
 	}
 	resolved, ok := s.resolvePath(clientPath)

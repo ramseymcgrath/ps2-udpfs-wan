@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/pcm720/udpfsd/internal/logging"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/pcm720/udpfsd/internal/fs"
 	"github.com/pcm720/udpfsd/internal/fs/compression"
 	"github.com/pcm720/udpfsd/internal/metrics"
+	"github.com/pcm720/udpfsd/internal/plays"
 	"github.com/pcm720/udpfsd/internal/udpfsd"
 	"github.com/pcm720/udpfsd/internal/udpfsd2"
 	"github.com/pcm720/udpfsd/udprdma"
@@ -56,14 +59,15 @@ var (
 	maxBurst             = flag.Int("max-burst", 0, "v2: DATA packets sent back to back to one client (0 = server default, 8; negative = no cap). The PS2 adapter's receive FIFO holds about 12 packets\nEnvironment variable: MAX_BURST")
 	wanMaxPayload        = flag.Int("wan-max-payload", 0, "v2: largest data payload per packet for clients whose address is not private, loopback or link-local (0 = server default, 1280; negative = same as LAN, 1408). An IPv4 packet is the payload plus 42 bytes of headers (14 transport, 8 UDP, 20 IP), so 1280 fits a WireGuard tunnel (MTU 1420) without fragmenting. The PS2 probes 1408, 1280 and 1152, so values from 1 to 1151 are refused\nEnvironment variable: WAN_MAX_PAYLOAD")
 	keysFile             = flag.String("keys", "", "v2: file listing the devices allowed to connect, one per line: the PS2 network adapter's MAC address, then its key (32 hex digits; make one with -genkey). A line with * in place of the MAC is a key any device may use. When set, clients without a listed key are ignored. Use it whenever the port is reachable from the internet\nEnvironment variable: KEYS")
-	writablePaths        = flag.String("writable", "", "Folders (comma-separated, relative to -fsroot) that clients may write to, e.g. VMC,nhddl. Everything else is then read-only. Unset: the whole root is writable (unless -ro)\nEnvironment variable: WRITABLE")
+	writablePaths        = flag.String("writable", "", "Folders (comma-separated, relative to -fsroot) that clients may write to, e.g. VMC,nhddl. An entry with a * is a pattern for single files, e.g. POPS/*/*.VMC for the memory cards of PS1 games, and one with an extension is a single file, e.g. nhddl/recent.txt. Everything else is then read-only. Unset: the whole root is writable (unless -ro)\nEnvironment variable: WRITABLE")
 	vmcHistory           = flag.Int("vmc-history", 0, "Versions of each memory card in the VMC folder to keep in .vmc-history under -fsroot: the server copies a card there before a client opens it for writing, unless it is unchanged since the last copy (0 = off)\nEnvironment variable: VMC_HISTORY")
 	vmcTemplate          = flag.String("vmc-template", "", "Card in the VMC folder to copy when a client opens a missing per-game card (VMC/<title ID>_<slot>.bin), e.g. shared.bin (empty = off)\nEnvironment variable: VMC_TEMPLATE")
 	maxDevices           = flag.Int("max-devices", 0, "v2 with a shared (*) key in -keys: the shared key works for the first N consoles that connect with it; a console not among them is then refused (0 = no limit). Consoles with a key line of their own do not count\nEnvironment variable: MAX_DEVICES")
 	devicesFile          = flag.String("devices-file", "", "v2 with -max-devices: file the server keeps those consoles in (one MAC address per line; delete a line to forget one). Unset: they are forgotten at restart\nEnvironment variable: DEVICES_FILE")
-	authFailLimit        = flag.Int("auth-fail-limit", 0, "v2 with -keys: refused connection attempts from one IP address within a minute before it is ignored for -auth-lockout (0 = server default, 10; negative = never). An address with a live session is never ignored\nEnvironment variable: AUTH_FAIL_LIMIT")
+	authFailLimit        = flag.Int("auth-fail-limit", 0, "v2 with -keys: refused connection attempts from one IP address within a minute before it is ignored for -auth-lockout (0 = server default, 10; negative = never). A client with the right key is never ignored\nEnvironment variable: AUTH_FAIL_LIMIT")
 	authLockout          = flag.String("auth-lockout", "", "v2 with -keys: how long such an address is ignored, in Go time.Duration format\nEnvironment variable: AUTH_LOCKOUT (default 10m)")
 	genKey               = flag.Bool("genkey", false, "Print a new random key for a -keys file and exit")
+	trackPlays           = flag.Bool("plays", true, "v2: record recent games and play time per console when serving a folder\nEnvironment variable: PLAYS")
 	nstatPort            = flag.Int("nstat-port", 18194, "v2: UDP port receiving the PS2's NSTAT lines (unicast from udpfs to its server, udptty broadcast on the LAN), forwarded as ps2.client.<key> metrics, other IOP lines logged as \"ps2: <ip> ...\"; 0 disables\nEnvironment variable: NSTAT_PORT")
 )
 
@@ -79,7 +83,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\nAt least one of -fsroot or -bdpath is required.\n")
 	}
 	flag.Parse()
-	loadEnvironment()
+	if err := loadEnvironment(); err != nil {
+		fmt.Fprintf(os.Stderr, "udpfsd: %v\n", err)
+		os.Exit(2)
+	}
 	level := *logLevel
 	if level == "" {
 		level = "info"
@@ -121,6 +128,9 @@ func main() {
 		log.Printf("fs: keeping the last %d versions of each card in %s", *vmcHistory, fs.HistoryDir)
 	}
 	if *writablePaths != "" {
+		if strings.Trim(*writablePaths, ", ") == "" {
+			fatalf("writable: %q names no folder", *writablePaths)
+		}
 		fsopts = append(fsopts, fs.WithWritablePaths(strings.Split(*writablePaths, ",")))
 	}
 	if *readOnly {
@@ -139,17 +149,18 @@ func main() {
 		flag.Usage()
 		os.Exit(1)
 	}
+	fsbackend.HashCards() // so the card list is ready when NHDDL asks for it
 
 	var metricsPeriod time.Duration
 	if *logMetricsPeriod != "" {
 		if metricsPeriod, err = time.ParseDuration(*logMetricsPeriod); err != nil {
-			metricsPeriod = 0
+			fatalf("bad metrics-period duration %q: %v", *logMetricsPeriod, err)
 		}
 	}
 	var peerTimeoutDuration time.Duration
 	if *peerTimeout != "" {
 		if peerTimeoutDuration, err = time.ParseDuration(*peerTimeout); err != nil {
-			peerTimeoutDuration = 0
+			fatalf("bad peer-timeout duration %q: %v", *peerTimeout, err)
 		}
 	}
 
@@ -282,6 +293,18 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	if *nstatPort > 0 {
 		nstatAddr = fmt.Sprintf(":%d", *nstatPort)
 	}
+	var playLog *plays.Log
+	if *trackPlays && *root != "" {
+		logPath := filepath.Join(*root, ".udpfsd", "plays.jsonl")
+		var err error
+		playLog, err = plays.Open(logPath, 15*time.Minute)
+		if err != nil {
+			logging.Component("fs").Warn("could not open play log", "path", logPath, "err", err)
+		} else {
+			games, consoles := playLog.Counts()
+			logging.Component("fs").Info("recording play time", "path", logPath, "games", games, "consoles", consoles)
+		}
+	}
 	server, err := udpfsd2.New(udpfsd2.Config{
 		Metrics:       sink,
 		NSTATAddr:     nstatAddr,
@@ -293,6 +316,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		DevicesFile:   *devicesFile,
 		AuthLockout:   lockout,
 		FS:            fsbackend,
+		Plays:         playLog,
 		DeadPeer:      dp,
 		IdleTTL:       idleTTL,
 		QueuedReplies: *queuedReplies,
@@ -311,7 +335,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 	signal.Notify(sig, append([]os.Signal{syscall.SIGINT, syscall.SIGTERM}, statsSignals...)...)
 	for s := range sig {
 		st := server.Stats()
-		// SIGUSR1 (or shutdown) logs the counters; tests and operators read them.
+		// SIGUSR1 and shutdown both log the counters, for tests and operators.
 		slog.Info("udpfsd2 stats", "component", "udpfsd2", "sessions", st.Sessions, "resets", st.Resets,
 			"rebinds", st.Rebinds, "resumes", st.Resumes, "dead_peers", st.DeadPeers, "write_dups", st.WriteDups,
 			"writes_applied", st.WritesApplied, "reissues_dropped", st.ReissuesDropped,
@@ -327,35 +351,26 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 // (otherwise v2 uses its own default).
 var portSet bool
 
-func loadEnvironment() {
+// loadEnvironment sets the flags from the environment. A value it can't read is
+// an error: ignoring RO=yes would serve read-write.
+func loadEnvironment() error {
+	var errs []error
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "port" {
 			portSet = true
 		}
 	})
-	if value := envVarLookup("proto", ""); value == "2" {
+	switch value := envVarLookup("proto", ""); value {
+	case "", "1":
+	case "2":
 		*protoV2 = true
+	default:
+		errs = append(errs, fmt.Errorf("PROTO=%q: use 1 or 2", value))
 	}
-	if value := envVarLookup("nstat-port", ""); value != "" {
-		if v, err := strconv.Atoi(value); err == nil {
-			*nstatPort = v
-		}
-	}
-	if value := envVarLookup("queued-replies", ""); value != "" {
-		if v, err := strconv.Atoi(value); err == nil {
-			*queuedReplies = v
-		}
-	}
-	if value := envVarLookup("max-burst", ""); value != "" {
-		if v, err := strconv.Atoi(value); err == nil {
-			*maxBurst = v
-		}
-	}
-	if value := envVarLookup("wan-max-payload", ""); value != "" {
-		if v, err := strconv.Atoi(value); err == nil {
-			*wanMaxPayload = v
-		}
-	}
+	envInt("nstat-port", nstatPort, &errs)
+	envInt("queued-replies", queuedReplies, &errs)
+	envInt("max-burst", maxBurst, &errs)
+	envInt("wan-max-payload", wanMaxPayload, &errs)
 	if value := envVarLookup("keys", *keysFile); value != "" {
 		*keysFile = value
 	}
@@ -368,19 +383,11 @@ func loadEnvironment() {
 	if value := envVarLookup("devices-file", *devicesFile); value != "" {
 		*devicesFile = value
 	}
-	if value := envVarLookup("max-devices", ""); value != "" {
-		if v, err := strconv.Atoi(value); err == nil {
-			*maxDevices = v
-		}
-	}
+	envInt("max-devices", maxDevices, &errs)
 	if value := envVarLookup("auth-lockout", *authLockout); value != "" {
 		*authLockout = value
 	}
-	if value := envVarLookup("auth-fail-limit", ""); value != "" {
-		if v, err := strconv.Atoi(value); err == nil {
-			*authFailLimit = v
-		}
-	}
+	envInt("auth-fail-limit", authFailLimit, &errs)
 	// Apply environment variable overrides for flags
 	if value := envVarLookup("fsroot", *root); value != "" {
 		*root = value
@@ -388,81 +395,73 @@ func loadEnvironment() {
 	if value := envVarLookup("bdpath", *path); value != "" {
 		*path = value
 	}
-	if value := envVarLookup("port", ""); value != "" {
-		if portVal, err := strconv.Atoi(value); err == nil {
-			*port = portVal
-			portSet = true
-		}
+	if envInt("port", port, &errs) {
+		portSet = true
 	}
 	if value := envVarLookup("bind", *bindIP); value != "" {
 		*bindIP = value
 	}
-	if value := envVarLookup("sector-size", ""); value != "" {
-		if sectorVal, err := strconv.Atoi(value); err == nil {
-			*sectorSize = sectorVal
-		}
-	}
-	if value := envVarLookup("ro", ""); value != "" {
-		if roVal, err := strconv.ParseBool(value); err == nil {
-			*readOnly = roVal
-		}
-	}
-	if value := envVarLookup("follow-symlinks", ""); value != "" {
-		if v, err := strconv.ParseBool(value); err == nil {
-			*followSymlinks = v
-		}
-	}
-	if value := envVarLookup("v1-allow-public", ""); value != "" {
-		if v, err := strconv.ParseBool(value); err == nil {
-			*v1AllowPublic = v
-		}
-	}
-	if value := envVarLookup("verbose", ""); value != "" {
-		if verboseVal, err := strconv.ParseBool(value); err == nil {
-			*verbose = verboseVal
-		}
-	}
-	if value := envVarLookup("metrics", ""); value != "" {
-		if metricsVal, err := strconv.ParseBool(value); err == nil {
-			*logMetrics = metricsVal
-		}
-	}
+	envInt("sector-size", sectorSize, &errs)
+	envBool("ro", readOnly, &errs)
+	envBool("follow-symlinks", followSymlinks, &errs)
+	envBool("v1-allow-public", v1AllowPublic, &errs)
+	envBool("verbose", verbose, &errs)
+	envBool("metrics", logMetrics, &errs)
 	if value := envVarLookup("metrics-period", ""); value != "" {
 		*logMetricsPeriod = value
 	}
-	if value := envVarLookup("no-compression", ""); value != "" {
-		if compressionVal, err := strconv.ParseBool(value); err == nil {
-			*disableCompression = compressionVal
-		}
-	}
-	if value := envVarLookup("compression-cache-size", ""); value != "" {
-		if cacheSizeVal, err := strconv.Atoi(value); err == nil {
-			*compressionCacheSize = cacheSizeVal
-		}
-	}
+	envBool("no-compression", disableCompression, &errs)
+	envInt("compression-cache-size", compressionCacheSize, &errs)
 	if value := envVarLookup("log-format", ""); value != "" {
 		*logFormat = value
 	}
 	if value := envVarLookup("log-level", *logLevel); value != "" {
 		*logLevel = value
 	}
+	envBool("plays", trackPlays, &errs)
 	if value := envVarLookup("vmc-template", *vmcTemplate); value != "" {
 		*vmcTemplate = value
 	}
-	if value := envVarLookup("vmc-history", ""); value != "" {
-		if n, err := strconv.Atoi(value); err == nil {
-			*vmcHistory = n
-		} else {
-			log.Printf("ignoring VMC_HISTORY=%q: not a number", value)
-		}
-	}
+	envInt("vmc-history", vmcHistory, &errs)
 	if value := envVarLookup("peer-timeout", ""); value != "" {
 		*peerTimeout = value
 	}
+	return errors.Join(errs...)
 }
 
+// envInt sets *v from the environment variable for the flag key, if it is set.
+func envInt(key string, v *int, errs *[]error) bool {
+	value := envVarLookup(key, "")
+	if value == "" {
+		return false
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s=%q is not a number", envName(key), value))
+		return false
+	}
+	*v = n
+	return true
+}
+
+// envBool is envInt for a switch.
+func envBool(key string, v *bool, errs *[]error) {
+	value := envVarLookup(key, "")
+	if value == "" {
+		return
+	}
+	on, err := strconv.ParseBool(value)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s=%q: use true or false", envName(key), value))
+		return
+	}
+	*v = on
+}
+
+func envName(key string) string { return strings.ToUpper(strings.ReplaceAll(key, "-", "_")) }
+
 func envVarLookup(key string, defaultValue string) string {
-	if value := os.Getenv(strings.ToUpper(strings.ReplaceAll(key, "-", "_"))); value != "" {
+	if value := os.Getenv(envName(key)); value != "" {
 		return value
 	}
 	return defaultValue

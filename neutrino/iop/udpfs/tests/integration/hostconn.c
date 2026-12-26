@@ -1,4 +1,4 @@
-/* Host glue for the v2 connection core; see hostconn.h. */
+/* Host glue for the v2 connection core, see hostconn.h. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -306,7 +306,7 @@ int hc_call(hostconn_t *h, const void *hdr, uint32_t hdr_len, const void *data, 
     int r;
     if (mutating)
         pthread_mutex_lock(&h->mut);
-    /* post before send; all slots busy: wait for one (as udprdma_call) */
+    /* Post before send. With all slots busy, wait for one (as udprdma_call). */
     {
         uint32_t before = h->nobuf_waits;
         r = hc_post_wait(h, rbuf, rcap, rhdr, rhcap, &id, 0);

@@ -1,4 +1,4 @@
-# Draws the NHDDL logo: img/logo/logo.png and a preview on the UI background.
+# Draws the NHDDL logo: img/logo/logo.png and a preview on a dark background.
 # Run: uv run --with pillow python make_logo.py logo.png preview.png
 # Then embed logo.png as LOGO_PNG in include/ui/icons.h.
 import sys
@@ -67,11 +67,11 @@ pad = 6 * SS
 mask = mask.crop((bb[0] - pad, 0, bb[2] + pad, h))
 w2 = mask.width
 
-# gradient: UI blue to cyan, left to right with a little vertical lift
+# gradient: cyan on the left to blue on the right
 c0, c1 = (0x40, 0x90, 0xFF), (0x2E, 0xE6, 0xF2)
 lin = Image.linear_gradient("L").transpose(Image.ROTATE_90).transpose(Image.FLIP_LEFT_RIGHT).resize((w2, h))
 grad = Image.merge("RGB", [lin.point(lambda v, k=k: int(c0[k] + (c1[k] - c0[k]) * v / 255)) for k in range(3)])
-# top highlight: lighten the upper third slightly
+# top highlight: lightens the upper half slightly, fading out downwards
 hl = Image.linear_gradient("L").resize((w2, h)).point(lambda v: int(max(0, 60 - v * 0.5)))
 grad = Image.composite(Image.new("RGB", (w2, h), (255, 255, 255)), grad, hl)
 

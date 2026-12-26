@@ -17,13 +17,25 @@ set(SOURCES
     src/options.c
     src/neutrino.c
     src/target.c
+    src/plays.c
+    src/localcopy.c
+    src/cardsync.c
+    src/syncprogram.c
+    src/covers.c
+    src/pops.c
+    src/discid.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../neutrino/ps2sync/src/sha256.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../neutrino/ps2sync/src/coverpack.c
     src/forwarder.c
     src/cheats.c
     src/vmc.c
 
     # UI
     src/ui/gui.c
+    src/ui/copy.c
     src/ui/graphics.c
+    src/ui/scene.c
+    src/ui/startup.c
     src/ui/args.c
     src/ui/pad.c
 
@@ -67,6 +79,7 @@ add_executable(${EE_BIN} ${SOURCES})
 target_include_directories(${EE_BIN}
     PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../neutrino/ps2sync/src
 )
 
 # Custom linker script
@@ -81,6 +94,7 @@ target_link_options(${EE_BIN}
 # Link libraries
 target_link_libraries(${EE_BIN}
     pad
+    mc
     patches
     fileXio
     libdebug.a

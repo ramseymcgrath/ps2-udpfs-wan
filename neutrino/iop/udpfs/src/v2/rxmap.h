@@ -2,7 +2,7 @@
  * Receive map for the peer's DATA sequence space (12-bit seq).
  *
  * cum is the highest seq received in order. Seqs cum+1..cum+npkts are
- * inside the window; bits[] holds those received out of order, indexed by
+ * inside the window. bits[] holds those received out of order, indexed by
  * seq mod 1024 (a seq and seq+1024 can never both be pending, because the
  * window is at most 1024). Mirrors udpfsd/udprdma2/rxmap.go.
  *
@@ -26,11 +26,11 @@ typedef struct
 void rxmap_init(rxmap_t *m, uint16_t first_seq, uint16_t npkts_max);
 
 /*
- * Record seq. Returns 1 if new (marked, cum advanced as far as possible),
- * 0 if duplicate (at/below cum, i.e. distance seq-cum mod 4096 is 0 or
- * >= 2048, or already received): re-ACK it, and -1 if outside the
- * window (1+npkts..2047 ahead of cum): drop it without ACK. Only a return
- * of 1 changes the map.
+ * Record seq. Only a return of 1 changes the map:
+ *    1  new: marked, cum advanced as far as possible
+ *    0  duplicate: already received, or at/below cum (seq-cum mod 4096 is 0
+ *       or >= 2048). Re-ACK it.
+ *   -1  outside the window (1+npkts..2047 ahead of cum). Drop it without ACK.
  */
 int rxmap_mark(rxmap_t *m, uint16_t seq);
 

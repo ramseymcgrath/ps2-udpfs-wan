@@ -13,6 +13,8 @@ type FS interface {
 	Open(path string, flag int, isDir bool) (handle int32, stat StatInfo, err error)
 	// Close closes a handle. Returns nil or error (mapped to errno by protocol).
 	Close(handle int32) error
+	// Discard closes a handle whose client is gone, without finishing what a Close would.
+	Discard(handle int32) error
 	// Read reads up to size bytes from handle into readBuffer. Returns bytes read (>=0), data slice, and optional error.
 	Read(handle int32, size uint32, readBuffer []byte) (n int32, data []byte, err error)
 	// WriteStart starts a multi-chunk write.
@@ -55,9 +57,11 @@ const (
 	ENOENT       = 2
 	EIO          = 5
 	EBADF        = 9
+	EAGAIN       = 11
 	EACCES       = 13
 	EEXIST       = 17
 	ENODEV       = 19
+	ENOTDIR      = 20
 	EINVAL       = 22
 	EMFILE       = 24
 	EFBIG        = 27
@@ -117,7 +121,7 @@ func udpfsFlagsToOSFlags(flags uint16) int {
 // file position.
 type PositionalFS interface {
 	FS
-	// ReadAt reads up to len(buf) bytes at off; a short count at end of file
+	// ReadAt reads up to len(buf) bytes at off. A short count at end of file
 	// is not an error.
 	ReadAt(handle int32, off int64, buf []byte) (int, error)
 	// WriteAt writes b at off and fsyncs before returning.

@@ -349,10 +349,11 @@ static int setup_dvd_iso(const char *path, off_t *out_iso_size,
 }
 
 /*
- * Make ministack use a fixed address instead of DHCP: its ip=dhcp argument
- * (or no ip= at all, which also means DHCP) becomes ip=<addr>, and any
- * dhcp_prev= is dropped. A static ip= from the config is left alone.
- * The args buffer is shared by the LE and EE loads of the module.
+ * Make ministack use a fixed address instead of DHCP. Its ip=dhcp argument
+ * becomes ip=<addr>, and any dhcp_prev=, mask=, gw= and dns= are replaced by
+ * what addr has. A static ip= from the config is left alone, and so is a
+ * config without ip= (ministack's default address).
+ * The LE and EE loads of the module share the args buffer.
  */
 static void ministack_use_ip(const char *addr)
 {
@@ -364,7 +365,7 @@ static void ministack_use_ip(const char *addr)
         return;
     n = ministack_args_set_ip(m->args, m->arg_len, addr, out, sizeof(out));
     if (n == 0)
-        return; // static address configured
+        return; // static or default address configured
     if (n < 0) {
         printf("ministack: cannot use ip=%s, keeping DHCP\n", addr);
         return;
@@ -379,7 +380,7 @@ static void ministack_use_ip(const char *addr)
 
 /*
  * Set name=value (prefix "name=") on every udpfs module of the driver,
- * replacing what its config says. The value is not printed: one is a key.
+ * replacing what its config says. The value is not printed, as it can be a key.
  */
 static void udpfs_set_arg(const char *prefix, const char *value)
 {
@@ -441,10 +442,9 @@ static void udpfs_use_first_server(void)
 
 /*
  * After the LE modules started: if udpfs_ioman looked its server= name up,
- * give the in-game udpfs modules the address instead (when they name the
- * same host), so the in-game ministack needs no resolver and the lite build
- * can be used (ministack_pick_ingame). The address holds for this boot, as
- * the lease does.
+ * give the in-game udpfs modules that name the same host the address instead.
+ * The in-game ministack then needs no resolver, and the lite build can be used
+ * (ministack_pick_ingame). Like the lease, the address holds for this boot.
  */
 static void udpfs_pin_server(uint32_t ip)
 {
@@ -475,10 +475,10 @@ static void udpfs_pin_server(uint32_t ip)
 /*
  * After the LE modules started: give the in-game (EE) ministack load the
  * address the LE one ended up with, so it does not run DHCP again after the
- * IOP reboot. That is the lease when DHCP worked, else the fallback address:
- * either way udpfs_ioman opened the game's files from it, and a second
+ * IOP reboot. That is the lease when DHCP worked, else the fallback address.
+ * Either way, udpfs_ioman opened the game's files from it, and a second
  * failing DHCP would only stall the game's IOP boot for another 15 s.
- * The lease is not renewed (dhcp.h); ministack warns about short ones.
+ * The lease is not renewed (dhcp.h), and ministack warns about short ones.
  */
 static void ministack_keep_le_lease(void)
 {
@@ -504,8 +504,8 @@ static void ministack_keep_le_lease(void)
         printf("ministack: LE lease %s for %us\n", addr, (unsigned)nc.lease_s);
     else
         printf("ministack: LE address %s (no lease)\n", addr);
-    // The route too: without it the in-game load cannot reach a server
-    // outside the subnet (udpfs server=)
+    // The route too. Without it, the in-game load cannot reach a server
+    // outside the subnet (udpfs server=).
     if (nc.mask != 0)
         n += snprintf(&addr[n], sizeof(addr) - n, ",mask=%u.%u.%u.%u",
                       (unsigned)(nc.mask >> 24), (unsigned)(nc.mask >> 16) & 0xff,
@@ -514,7 +514,7 @@ static void ministack_keep_le_lease(void)
         n += snprintf(&addr[n], sizeof(addr) - n, ",gw=%u.%u.%u.%u",
                       (unsigned)(nc.router >> 24), (unsigned)(nc.router >> 16) & 0xff,
                       (unsigned)(nc.router >> 8) & 0xff, (unsigned)nc.router & 0xff);
-    // ... and the DNS server, for a udpfs server= given by name
+    // And the DNS server, for a udpfs server= given by name
     if (nc.dns != 0)
         snprintf(&addr[n], sizeof(addr) - n, ",dns=%u.%u.%u.%u",
                  (unsigned)(nc.dns >> 24), (unsigned)(nc.dns >> 16) & 0xff,
@@ -526,16 +526,16 @@ static void ministack_keep_le_lease(void)
 
 /*
  * ministack_lite.irx: the in-game build without DHCP and DNS (about 9 KiB
- * less resident IOP RAM). Read before the IOP reboot, used in-game only
- * when the EE ministack load needs neither (ministack_pick_ingame).
+ * less resident IOP RAM). It is read before the IOP reboot, and only used when
+ * the in-game ministack needs neither (ministack_pick_ingame).
  */
 static struct SModule mod_ms_lite = {.sFileName = (char *)"ministack_lite.irx"};
 
 /*
- * Before the EE modules are installed: start the lite ministack in-game
- * when its arguments are a static address (the LE lease handed over, a
- * launcher's -ip=, or the config's own) and no in-game udpfs needs a host
- * name looked up. Otherwise the full one, as before; the reason is logged.
+ * Before the EE modules are installed: use the lite ministack in-game when it
+ * gets a static address (the LE lease handed over, a launcher's -ip=, or the
+ * config's own) and no in-game udpfs module needs a host name looked up.
+ * Otherwise the full one is used, and the reason is logged.
  */
 static void ministack_pick_ingame(void)
 {
@@ -562,7 +562,7 @@ static void ministack_pick_ingame(void)
         printf("ministack: in-game load is the full ministack.irx (%s)\n", why);
         return;
     }
-    // Only the EE load is left (the LE one has started): swap its image
+    // The LE load has started, so only the EE load gets the new image
     m->pData = mod_ms_lite.pData;
     m->iSize = mod_ms_lite.iSize;
     printf("ministack: in-game load is ministack_lite.irx\n");
@@ -885,10 +885,11 @@ int main(int argc, char *argv[])
         if ((!strcmp(sys.sBSD, "mmce")) || (!strcmp(sys.sBSD, "udpfs")))
             sys.sBSDFS = "no";
 
-        // UDPFS v2 fork: the launcher's IOP (NHDDL passes -qb) runs its own
-        // v1 udpfs module talking to the v1 server. Handles opened there are
-        // meaningless to the v2 server that udpfs_fhi uses after the reboot,
-        // so always reboot into LE and open the files with our udpfs_ioman.
+        // UDPFS v2 fork: with -qb the files would be opened by the launcher's
+        // own udpfs module. In stock NHDDL that is a v1 module on a v1 server,
+        // and its handles mean nothing to the v2 server that udpfs_fhi uses
+        // after the reboot. So always reboot into LE and open the files with
+        // our udpfs_ioman.
         if (!strncmp(sys.sBSD, "udpfs", 5) && sys.bQuickBoot) {
             printf("INFO: -qb ignored for udpfs (open files via v2 udpfs_ioman)\n");
             sys.bQuickBoot = 0;
@@ -933,12 +934,12 @@ int main(int argc, char *argv[])
     }
 
     /*
-     * A launcher that already leased an address passes it with -ip=
+     * A launcher that already has an address passes it with -ip=
      */
     if (sys.sIP != NULL)
         ministack_use_ip(sys.sIP);
     /*
-     * ... and where it found the server. Every udpfs module gets it: the
+     * It also passes the server it found. Every udpfs module gets it: the
      * LE one that opens the files and the in-game one that reads them.
      */
     if (sys.sServer != NULL)
@@ -960,7 +961,7 @@ int main(int argc, char *argv[])
         return -1;
     }
     {
-        // Optional: without it the game gets the full ministack
+        // Optional. Without it, the game gets the full ministack
         struct SModule *ms = modlist_get_by_name(&drv.mod, "ministack.irx");
         if (ms != NULL && (ms->env & MOD_ENV_EE) && module_load(&mod_ms_lite) < 0)
             printf("ministack: no lite build, the game gets the full one\n");
@@ -1318,9 +1319,9 @@ int main(int argc, char *argv[])
         sys.eecore.CheatList = (int *)irxptr_end;
         irxptr_end = (uint8_t *)(cheatptr + sys.cheats_count + 2);
         // The kernel clears user memory from irxptr_end in 16-byte blocks
-        // (sbvpp_patch_user_mem_clear). With an even number of code pairs
-        // the list ends 8 bytes into a block, and that block, holding the
-        // last pair, would be cleared
+        // (sbvpp_patch_user_mem_clear). With an even number of code pairs,
+        // the list ends 8 bytes into a block, so the block with the last pair
+        // would be cleared too. Round up to keep it.
         irxptr_end = (uint8_t *)(((uintptr_t)irxptr_end + 15) & ~(uintptr_t)15);
     }
 
@@ -1345,7 +1346,7 @@ int main(int argc, char *argv[])
     }
 
     // Patch PS2 to use our "ee_core.elf" instead of EELOAD, and to not wipe
-    // our module buffer. ee_core gets the patch locations so it can undo them
+    // our module buffer. ee_core gets the patch locations so it can undo them.
     sys.eecore.EELoadPatch  = sbvpp_replace_eeload((void *)((elf_header_t *)mod_ee_core.pData)->entry);
     sys.eecore.UserMemPatch = sbvpp_patch_user_mem_clear(irxptr_end);
 

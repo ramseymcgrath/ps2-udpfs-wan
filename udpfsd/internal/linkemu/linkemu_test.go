@@ -306,8 +306,8 @@ func TestJitterKeepsFIFO(t *testing.T) {
 
 func TestQueueLenDropTail(t *testing.T) {
 	// 1000-byte packets at 8 Mbit/s serialize in 1 ms each. A burst of 100
-	// with QueueLen 10 keeps the first 10 and drops the rest; after the
-	// queue drains, packets are accepted again.
+	// with QueueLen 10 keeps the first 10 and drops the rest. Once the queue
+	// drains, packets are accepted again.
 	c := &collector{}
 	l := New(Config{RateBps: 8e6, QueueLen: 10, Seed: 1}, c.deliver)
 	defer l.Close()

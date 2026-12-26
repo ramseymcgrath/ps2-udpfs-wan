@@ -1,3 +1,5 @@
+#define NEWLIB_PORT_AWARE
+#include "cardsync.h"
 #include "cheats.h"
 #include "vmc.h"
 #include "common.h"
@@ -5,12 +7,16 @@
 #include "devices/init.h"
 #include "dprintf.h"
 #include "options.h"
+#include "pops.h"
 #include <debug.h>
+#include <fileXio_rpc.h>
+#include <iopcontrol.h>
 #include <kernel.h>
 #include <loadfile.h>
 #include <sifrpc.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sifcmd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -87,11 +93,11 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
   FILE *f = fopen(path, "w");
   if (!f)
     return;
-  // The kernel passes at most 256 bytes of arguments, and more hangs the launch
+  // A program gets at most 16 arguments and 256 bytes of them, and more hangs the launch
   int bytes = 0;
   for (int i = 0; i < argc; i++)
     bytes += strlen(argv[i]) + 1;
-  fprintf(f, "%s (%s), %d of 256 argument bytes\n", target->name, target->id, bytes);
+  fprintf(f, "%s (%s), %d of 16 arguments, %d of 256 argument bytes\n", target->name, target->id, argc, bytes);
   for (int i = 0; i < argc; i++)
     fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
   if (vmcLaunchStatus()[0])
@@ -144,6 +150,7 @@ void launchTitle(Target *target, ArgumentList *arguments) {
   if (updateLastLaunchedTitle(target->device, target->fullPath)) {
     DPRINTF("ERROR: Failed to update last launched title\n");
   }
+  markCardsPlayed(target);
 
   // Sync storage device before loading Neutrino
   if (target->device->sync)
@@ -158,12 +165,11 @@ void launchTitle(Target *target, ArgumentList *arguments) {
   // Use quickboot to reduce load times (except for HDL mode because it requires hdlfs module)
   if (target->device->mode != MODE_HDL)
     appendArgument(arguments, newArgument("qb", ""));
-  // Pass our DHCP lease on, so Neutrino's ministack loads reuse the address instead of
-  // running DHCP again after each IOP reboot. Only a lease is passed: -ip needs the
-  // ps2-netplay Neutrino loader, which a DHCP lease implies.
-  // With udpfs_server or udpfs_key set (which also need that loader), a static
-  // address is passed too, with its route, and so are the server and the key:
-  // nhddl.yaml is then the one place they are configured.
+  // Pass the DHCP lease on, so Neutrino's ministack loads reuse the address instead of
+  // running DHCP again after each IOP reboot. -ip needs this repo's Neutrino loader,
+  // which a DHCP lease implies. A static address is only passed, with its route, if
+  // udpfs_server or udpfs_key is set, because those need that loader too. The server and
+  // the key are passed as well, so nhddl.yaml is the one place to configure them.
   if (target->device->mode == MODE_UDPFS) {
     char spec[UDPFS_LEASE_SPEC_LEN];
     char *server = udpfsLaunchServer();
@@ -326,7 +332,7 @@ int launchELF(int argc, char *argv[]) {
   if (!(ret == 0 && elfdata.epc != 0)) {
     init_scr();
     scr_clear();
-    scr_printf(".\n\n\n\tFailed to load neutrino.elf: %d\n", ret);
+    scr_printf(".\n\n\n\tFailed to load %s: %d\n", argv[0], ret);
     __builtin_trap();
   }
 
@@ -354,4 +360,87 @@ int launchELF(int argc, char *argv[]) {
   _ExecPS2((void *)elfdata.epc, (void *)elfdata.gp, argc, largv);
   KExit(-1);
   __builtin_trap();
+}
+
+// Replaces user memory with the image in PROGRAM_BUFFER and starts it.
+// Runs with the stack in the unused kernel region. NHDDL's memory is gone once
+// the copy starts, so nothing here can use libc, globals or anything else in gram
+__attribute__((section("._launch_elf"))) // Place startImage in the _launch_elf memory section
+__attribute__((noreturn, noinline))      // Mark as noreturn
+static void startImage(uint32_t entry, uint32_t size, int argc, char *argv[]) {
+  uint32_t dst = USER_MEMORY_START;
+  uint32_t src = (uint32_t)PROGRAM_BUFFER;
+  uint32_t end = USER_MEMORY_START + ((size + 15) & ~15);
+
+  while (dst < end) {
+    asm volatile("\tlq $8, 0(%0) \n"
+                 "\tsq $8, 0(%1) \n" ::"r"(src), "r"(dst) : "$8", "memory");
+    src += 16;
+    dst += 16;
+  }
+  // Wipe the rest of the user memory, including the buffer
+  end = GetMemorySize();
+  while (dst < end) {
+    asm volatile("\tsq $0, 0(%0) \n" ::"r"(dst) : "memory");
+    dst += 16;
+  }
+
+  FlushCache(WRITEBACK_DCACHE);
+  FlushCache(INVALIDATE_ICACHE);
+  _ExecPS2((void *)entry, NULL, argc, argv);
+  __builtin_trap();
+}
+
+// Starts the image in PROGRAM_BUFFER with its path as the only argument
+__attribute__((noreturn)) static void jumpToImage(ProgramLaunch *launch) {
+  // Copy the argument from user memory into kernel memory
+  char **largv = (char **)&launchArgs;
+  asm("" : "+r"(largv)); // launchArgs is only the start of the free memory, so hide its size
+  largv[0] = (char *)&largv[1];
+  strcpy(largv[0], launch->elfPath);
+
+  // Switch to the stack startImage needs before calling it
+  register uint32_t a0 asm("a0") = launch->entry;
+  register uint32_t a1 asm("a1") = launch->size;
+  register int a2 asm("a2") = 1;
+  register char **a3 asm("a3") = largv;
+  asm volatile("move $sp, %0 \n"
+               "jr %1 \n"
+               "nop \n" ::"r"(0xffff0), "r"(startImage), "r"(a0), "r"(a1), "r"(a2), "r"(a3) : "memory");
+  __builtin_unreachable();
+}
+
+// Launches ps2sync as the PS2 does when it starts. It comes back to NHDDL.
+// It only has the drivers for the internal drive, so that is always mass0: there
+void launchSyncProgram(const char *path) {
+  // launchELF wipes the stack before it reads this
+  static char *argv[] = {NULL, "-boot", "next=mass0:/neutrino/nhddl-v2.elf"};
+  argv[0] = (char *)path;
+  DPRINTF("Launching %s\n", path);
+  launchELF(3, argv);
+}
+
+// Launches PS1 target in POPS with POPStarter, previously loaded into PROGRAM_BUFFER.
+// POPStarter expects a PS2 without NHDDL's drivers and loads its own from the memory card
+void launchPOPS(Target *target, ProgramLaunch *launch) {
+  if (target->device->sync)
+    target->device->sync();
+  DPRINTF("Launching %s\n", launch->elfPath);
+
+  fileXioExit();
+  while (!SifIopReset("", 0)) {
+  };
+  while (!SifIopSync()) {
+  };
+  sceSifInitRpc(0);
+  SifLoadFileInit();
+  SifLoadModule("rom0:SIO2MAN", 0, NULL);
+  SifLoadModule("rom0:MCMAN", 0, NULL);
+  SifLoadModule("rom0:MCSERV", 0, NULL);
+  SifLoadFileExit();
+
+  // Remove the interrupt handlers that use NHDDL's memory
+  sceSifExitRpc();
+  TerminateLibrary();
+  jumpToImage(launch);
 }

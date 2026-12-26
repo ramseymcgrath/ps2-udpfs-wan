@@ -1,5 +1,5 @@
 /*
- * Read-ahead cache; see ra.h for the caller protocol.
+ * Read-ahead cache. See ra.h for the caller protocol.
  *
  * Slots: nslots fixed slots of slot_sect sectors each. A slot is FREE,
  * FILLING (owned by a fill request, invisible to lookups) or VALID.
@@ -62,8 +62,8 @@ int ra_init(ra_t *ra, void *mem, uint32_t bytes, uint32_t slot_bytes)
     ra->slot_sect = slot_bytes >> RA_SECTOR_SHIFT;
     ra->nslots = n;
     ra->win_start = RA_WIN_START;
-    /* A single live stream may run nslots - 1 slots ahead (at least one);
-     * live streams share that (stream_ahead). */
+    /* A single live stream may run nslots - 1 slots ahead (at least one).
+     * Several live streams share that (stream_share). */
     ra->ahead_sect = ra->slot_sect * (n >= 2 ? n - 1 : 1);
     return 0;
 }
@@ -428,9 +428,8 @@ int ra_refill(ra_t *ra, ra_req_t *out, int max_out)
     uint32_t j;
     if (ra->nslots == 0 || out == NULL || max_out <= 0)
         return 0;
-    /* Only the most recently read live stream: one abandoned by a seek is
-     * not topped up any more (ra_on_read still serves a stream that is
-     * read again). */
+    /* Only the most recently read live stream. One that a seek abandoned is
+     * no longer topped up (ra_on_read still serves it if it is read again). */
     for (j = 0; j < RA_MAX_STREAMS; j++) {
         ra_stream_t *st = &ra->stream[j];
         if (live(ra, st) && (newest == NULL || (int32_t)(st->stamp - newest->stamp) > 0))

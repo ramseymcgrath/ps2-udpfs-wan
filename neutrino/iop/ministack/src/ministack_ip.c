@@ -24,8 +24,8 @@ void ip_packet_init(ip_packet_t *pkt, uint32_t ip_dest)
         pkt->eth.addr_dst[4] = 0xff;
         pkt->eth.addr_dst[5] = 0xff;
     } else {
-        /* Off-subnet destinations go to the router's MAC. Unresolved: the
-         * destination MAC stays all zero, which callers can test. */
+        /* Off-subnet destinations go to the router's MAC. If ARP gets no
+         * answer, the destination MAC stays all zero, which callers can test. */
         pkt->eth.addr_dst[0] = 0;
         pkt->eth.addr_dst[1] = 0;
         pkt->eth.addr_dst[2] = 0;
@@ -81,6 +81,12 @@ int ip_packet_send_ll(ip_packet_t *pkt, uint16_t pktdatasize, const void *data, 
 int handle_rx_ipv4(const uint8_t *hdr, uint16_t hdr_len)
 {
     const ip_packet_t *pkt = (const ip_packet_t *)hdr;
+
+    /* Fragments aren't reassembled: drop them all (MF or an offset), as the
+     * first one looks like a whole packet. The headers after this one are at
+     * fixed offsets, so IP options are dropped too. */
+    if (pkt->ip.hlen != 0x45 || (pkt->ip.flags & 0x3f) != 0 || pkt->ip.frag_offset != 0)
+        return -1;
 
     switch (pkt->ip.proto) {
         case IP_PROTOCOL_UDP:

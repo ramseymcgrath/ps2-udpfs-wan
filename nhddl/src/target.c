@@ -37,14 +37,17 @@ Target *getTargetByIdx(TargetList *targets, int idx) {
   return NULL;
 }
 
-// Makes and returns a deep copy of src without prev/next pointers.
+// Makes and returns a deep copy of src without the pointers to other targets.
 Target *copyTarget(Target *src) {
   Target *copy = calloc(sizeof(Target), 1);
   copy->idx = src->idx;
+  copy->type = src->type;
 
   copy->fullPath = strdup(src->fullPath);
   copy->name = strdup(src->name);
   copy->id = strdup(src->id);
+  copy->lastPlayed = src->lastPlayed;
+  copy->playSeconds = src->playSeconds;
   copy->device = src->device;
 
   return copy;
@@ -52,7 +55,7 @@ Target *copyTarget(Target *src) {
 
 // Converts lowercase ASCII string into uppercase
 void toUppercase(char *str) {
-  for (int i = 0; i <= strlen(str); i++)
+  for (int i = 0; str[i]; i++)
     if (str[i] >= 0x61 && str[i] <= 0x7A) {
       str[i] -= 32;
     }
@@ -139,6 +142,8 @@ Target *freeTarget(TargetList *targetList, Target *target) {
   }
 
   free(target->fullPath);
+  if (target->otherCopy)
+    target->otherCopy->otherCopy = NULL;
   free(target->name);
   if (target->id != NULL)
     free(target->id);

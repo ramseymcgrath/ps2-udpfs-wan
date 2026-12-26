@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Run ON the server: write MANIFEST.txt (sha256sum format, paths relative to
-# the folder = relative to the drive's neutrino/) and MANIFEST.sha256 for ps2sync.
-# Skips MANIFEST.*, ps2sync.elf and *.sync-tmp. Re-run after any file change.
-# The first line is "# serial N" (N grows with every run): a keyed ps2sync
-# refuses a manifest older than the last one it synced (no replay).
+# Run ON the server: write MANIFEST.txt and MANIFEST.sha256 for ps2sync.
+# MANIFEST.txt is in sha256sum format, with paths relative to the folder (the
+# drive's neutrino/ has the same layout). Run this again after any file change.
+# Skips MANIFEST.*, ps2sync.elf and *.sync-tmp.
+# The first line is "# serial N", and N grows with every run. A ps2sync with a
+# key refuses a manifest older than the last one it synced (no replay).
 #
 # With a keys file it also writes MANIFEST.sig: HMAC-SHA-256 with the udpfs
 # key over "ps2sync-manifest-v1\n" + MANIFEST.txt (neutrino ps2sync/src/hmac.h).
 # A ps2sync that has a key refuses a manifest without a valid signature.
-# The keys file is udpfsd's (-keys): "<mac> <32 hex>" lines; the "*" line
+# The keys file is udpfsd's (-keys), with "<mac> <32 hex>" lines. The "*" line
 # is used, or the one for --device <mac>. The key is never printed.
 #
 # Usage: mkmanifest.sh <dir> [--keys <udpfsd keys file> [--device <mac>]]
@@ -31,8 +32,8 @@ if [ -n "$KEYS" ]; then
 fi
 cd "$DIR"
 if [ -z "$KEYS" ] && [ -e MANIFEST.sig ]; then
-  # re-signing is needed: an unsigned manifest next to a stale signature
-  # would make every keyed console refuse to sync
+  # it has to be signed again, since every console with a key refuses a new
+  # manifest with an old signature
   echo "$DIR has a MANIFEST.sig: pass --keys <udpfsd keys file> to sign again" >&2
   exit 1
 fi
@@ -60,7 +61,7 @@ while IFS= read -r f; do
   sha256sum -- "$f" >> MANIFEST.txt.tmp
 done < "$LIST"
 grep -v '^#' MANIFEST.txt.tmp | sha256sum --quiet -c
-# everything is made and checked before anything is replaced
+# make and check everything before replacing anything
 sha256sum MANIFEST.txt.tmp | sed 's/MANIFEST\.txt\.tmp$/MANIFEST.txt/' > MANIFEST.sha256.tmp
 if [ -n "$KEYS" ]; then
   python3 -I -c '

@@ -11,28 +11,28 @@ import (
 // last bbrBwRounds rounds) and the path's minimum RTT, paces at gain*BtlBw
 // and caps the window at bbrCwndGain*BtlBw*MinRTT (the BDP plus headroom).
 //
-// Why not loss-driven AIMD: at 1% random loss and ~160 ms RTT, Mathis'
-// bound for an AIMD sender is ~1408 B/0.16 s * 1.22/sqrt(0.01) ~ 107 KB/s,
-// far below the 1.35 MB/s goal. Random loss is no congestion signal here;
-// the delivery rate is. Loss matters in three cases:
-//   - a loss with nothing delivered since the previous loss (an RTO, or a
+// Why not loss-driven AIMD: at 1% random loss and ~160 ms RTT, Mathis' bound
+// for an AIMD sender is ~1408 B/0.16 s * 1.22/sqrt(0.01) ~ 107 KB/s, far
+// below the 1.35 MB/s goal. Random loss is no congestion signal here, the
+// delivery rate is. Loss matters in three cases:
+//   - A loss with nothing delivered since the previous loss (an RTO, or a
 //     peer that is not accepting DATA, e.g. an unposted reply buffer) drops
-//     the window to min until the next ACK delivers something; the model
+//     the window to min until the next ACK delivers something. The model
 //     (BtlBw, MinRTT) is kept, so the window recovers on the first ACK
-//     instead of collapsing for good;
-//   - in startup, a loss while the RTT has risen well above MinRTT (the
+//     instead of collapsing for good.
+//   - In startup, a loss while the RTT has risen well above MinRTT (the
 //     queue is full) ends startup at once instead of after three more
-//     overshooting rounds;
-//   - a round losing more than 10% of its packets (first losses, reported
+//     overshooting rounds.
+//   - A round losing more than 10% of its packets (first losses, reported
 //     by the Session through DeliverySampler.OnLost) while the sender
 //     offered at least half of BtlBw caps BtlBw at that round's delivery
 //     rate (BBRv2-style guard): the path got slower.
 //
 // BtlBw never falls because of app-limited rounds (R10): they carry the
 // current maximum forward in the max filter. Full rounds store their real
-// sample, so a stale maximum expires after bbrBwRounds full rounds; the
-// loss guard handles a drop seen only through app-limited rounds. Pacing
-// never goes below max(initial window / SRTT, 200 packets/s).
+// sample, so a stale maximum expires after bbrBwRounds full rounds. The loss
+// guard handles a drop seen only through app-limited rounds. Pacing never
+// goes below max(initial window / SRTT, 200 packets/s).
 //
 // Modes: startup (pacing gain 2.885, window += acked per ACK, until BtlBw
 // stops growing 25% per round for 3 rounds), drain (one round at 1/2.885
@@ -43,11 +43,9 @@ import (
 const (
 	bbrStartupGain = 2.885
 	// bbrCwndGain is 4, not BBR's 2: the Session's window bounds the span
-	// seq-una (wire spec), not packets in flight. With a 64-packet SACK a
-	// hole holds una for at least an RTT, holes beyond cum+64 are found one
-	// RTT after the previous one is filled, and at 1% loss the span runs at
-	// 2-3x the packets actually in flight. Pacing, not the window, keeps
-	// the bottleneck queue short.
+	// seq-una (wire spec), not packets in flight. A hole holds una for at
+	// least an RTT, and at 1% loss the span runs at 2-3x the packets actually
+	// in flight. Pacing, not the window, keeps the bottleneck queue short.
 	bbrCwndGain   = 4.0
 	bbrBwRounds   = 10
 	bbrMinRTTWin  = 10 * time.Second
@@ -110,7 +108,7 @@ type BBRLite struct {
 }
 
 // NewBBRLite returns a BBR-lite controller with the given initial window
-// (packets; 16 recommended), floor and ceiling (the Session additionally
+// (in packets, 16 recommended), floor and ceiling (the Session additionally
 // clamps to MaxWindow and the peer's rwnd).
 func NewBBRLite(initial, min, max int) *BBRLite {
 	return newBBRLite(initial, min, max, time.Now)
@@ -193,25 +191,27 @@ func (c *BBRLite) OnAck(acked int, rtt time.Duration) {
 	}
 }
 
-// OnDelivered (DeliverySampler) feeds the delivery-rate samples: packets
-// that reached the peer per interval of at least MinRTT. It is preferred to
-// counting newly ACKed packets, which arrive in bursts whenever cum jumps
-// over a filled hole and would overstate the bottleneck rate.
+// OnDelivered (DeliverySampler) feeds the delivery-rate samples: packets that
+// reached the peer per interval of at least MinRTT. Newly ACKed packets
+// arrive in bursts whenever cum jumps over a filled hole, so counting them
+// would overstate the bottleneck rate.
 //
-// Every round takes a slot of the max filter (so maxima expire after
-// bbrBwRounds rounds), but app-limited rounds (appLimited: the sender's
-// queue was empty at some ACK of the round) store max(sample, BtlBw): an
-// application trickle says nothing about the path and must not drag BtlBw
-// down (R10). Only full rounds store a lower sample, and only the loss
-// guard lowers BtlBw at once: a round with more than bbrLossThresh
-// first-time loss (at least bbrLossMin packets) in which the sender
-// offered at least half of BtlBw caps every slot at that round's delivery
-// rate (with the bottleneck overflowing, that is its rate) and ends
-// startup. A trickle with a few losses offers far less than BtlBw and
-// cannot trip it.
+// Every round takes a slot of the max filter, so maxima expire after
+// bbrBwRounds rounds. Full rounds store their real sample. App-limited rounds
+// (appLimited: the sender's queue was empty at some ACK of the round) store
+// max(sample, BtlBw), because an application trickle says nothing about the
+// path and must not drag BtlBw down (R10).
 //
-// Samples spanning more than 4 SRTT are idle-polluted and dropped; OnIdle
-// (nothing outstanding) restarts the interval.
+// Only the loss guard lowers BtlBw at once. It needs a round with more than
+// bbrLossThresh first-time loss (at least bbrLossMin packets) in which the
+// sender offered at least half of BtlBw. It then caps every slot at that
+// round's delivery rate (with the bottleneck overflowing, that is its rate)
+// and ends startup. A trickle with a few losses offers far less than BtlBw,
+// so it cannot trip the guard.
+//
+// Samples spanning more than 4 SRTT (or 4 bbrMinRound, if longer) include
+// idle time and are dropped. OnIdle (nothing outstanding) restarts the
+// interval.
 func (c *BBRLite) OnDelivered(n int, appLimited bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -265,7 +265,7 @@ func (c *BBRLite) OnSent(n int) {
 	c.mu.Unlock()
 }
 
-// OnIdle (DeliverySampler): nothing is outstanding; the next sample starts
+// OnIdle (DeliverySampler): nothing is outstanding, so the next sample starts
 // with the next ACK instead of spanning the idle gap.
 func (c *BBRLite) OnIdle() {
 	c.mu.Lock()

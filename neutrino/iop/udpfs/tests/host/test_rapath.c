@@ -10,7 +10,7 @@
 
 static uint8_t disk[FSECT512 * 512u];
 static uint32_t fake_now, fake_srtt_us;
-static int blackhole;          /* wait never completes; time runs */
+static int blackhole;          /* wait never completes, but time runs */
 static uint32_t armed_lo[RA_MAX_SLOTS], armed_len[RA_MAX_SLOTS];
 static int narmed;
 static uint32_t bad_copies, copies_into_ring;
@@ -539,7 +539,7 @@ static void test_cdvd_replay(void)
 }
 
 /* Demand reads that find their range in flight wait for the worker's
- * completion signal; they never wait on (or collect) a prefetch id. */
+ * completion signal. They never wait on (or collect) a prefetch id. */
 static void test_pending_waits_for_worker(void)
 {
     uint32_t s;
@@ -561,12 +561,11 @@ static void test_pending_waits_for_worker(void)
     CHECK_EQ(bad_copies, 0);
 }
 
-/* Fix round 1, issue 1 (livelock): the old interleaving was "a demand read
- * collects fill B's reply, the worker then picks B as oldest and its wait
- * returns RP_EGONE at once"; the worker returned without blocking or
- * progress and spun at priority 7. Reproduced deterministically: the
- * transport forgets the oldest fill's id (as if someone else took it). Every
- * worker step must now complete a fill; the old code left nfill unchanged. */
+/* Livelock regression: a demand read collected fill B's reply, then the
+ * worker picked B as the oldest and its wait returned RP_EGONE at once. It
+ * spun at priority 7 without blocking or progress (nfill never changed). To
+ * reproduce it, the transport forgets every fill id (as if someone else took
+ * them). Every worker step must complete a fill. */
 static void test_worker_gone_makes_progress(void)
 {
     uint32_t s, n0, steps = 0;
@@ -598,8 +597,8 @@ static void test_worker_gone_makes_progress(void)
     CHECK_EQ(demand_waits_on_prefetch, 0);
 }
 
-/* Fix round 1, issue 2: with every transport slot busy, a direct read
- * waits for a slot (the worker frees one) instead of failing. */
+/* With every transport slot busy, a direct read waits for a slot (the
+ * worker frees one) instead of failing. */
 static void test_slot_pressure(void)
 {
     uint32_t s;
@@ -608,7 +607,7 @@ static void test_slot_pressure(void)
     for (s = 0; s < 1024; s += 32)
         CHECK(read_check(s, 32));
     CHECK(rp.st.pf_nobuf > 0);  /* prefetch gave requests up, never waited */
-    CHECK(read_check(4000, 300)); /* direct, 2 chunks, slots all taken */
+    CHECK(read_check(4000, 300)); /* direct, 3 chunks, slots all taken */
     CHECK(rp.st.direct_slot_waits > 0);
     CHECK(posted_max <= 4);
     CHECK_EQ(rp.st.errors, 0);
@@ -625,7 +624,7 @@ static void test_slot_pressure(void)
     drain();
 }
 
-/* Minor: prefetch never starts past a known file size. */
+/* Prefetch never starts past a known file size. */
 static void test_file_clip(void)
 {
     uint32_t s;
@@ -695,8 +694,8 @@ static void test_direct_paths(void)
     drain();
 }
 
-/* Read limit: a blackholed server fails the read after rlim, cancels its
- * own requests, and the in-flight prefetches are not completed early. */
+/* Read limit: with a blackholed server the read fails after rlim and cancels
+ * its own requests. The in-flight prefetches are not completed early. */
 static void test_rlim(void)
 {
     uint32_t s, t0;
@@ -711,7 +710,7 @@ static void test_rlim(void)
     CHECK(fake_now - t0 >= 600000 && fake_now - t0 < 620000);
     CHECK(rp_inflight(&rp) > 0);
     CHECK_EQ(nposted, rp_inflight(&rp)); /* the demand fill was cancelled */
-    s = rp_read(&rp, HANDLE, 192, buf, 32) == RP_ERLIM; /* [48,80) in flight: waits, gives up */
+    s = rp_read(&rp, HANDLE, 192, buf, 32) == RP_ERLIM; /* slot [32,64) in flight: waits, gives up */
     CHECK(s);
     CHECK(rp_inflight(&rp) > 0); /* prefetches stay with the worker */
     CHECK(rp.st.rlim_fail >= 2);
@@ -726,9 +725,9 @@ static void test_rlim(void)
     CHECK_EQ(bad_copies, 0);
 }
 
-/* Fix round 2: fill waits are short slices (a missed wake costs at most
- * one slice), and the worker is kicked when demand stops holding prefetch
- * back (slot wait over, write done). */
+/* Fill waits are short slices, so a missed wake costs at most one slice.
+ * The worker is kicked when demand stops holding prefetch back (slot wait
+ * over, write done). */
 static void test_fill_slice_and_kicks(void)
 {
     static uint8_t w[8 * 512];
@@ -949,7 +948,7 @@ static void test_checksum_rare_corruption_recovers(void)
 }
 
 /* Frequent corruption (every 3rd fill): data stays correct and read-ahead
- * turns itself off; later reads go direct. */
+ * turns itself off. Later reads go direct. */
 static void test_checksum_frequent_corruption_backs_off(void)
 {
     uint32_t s, issued, checked;

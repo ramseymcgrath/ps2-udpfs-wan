@@ -14,8 +14,8 @@ const ms_netcfg_t *ms_get_netcfg(void);
 int ms_dns_resolve(const char *name, uint32_t *ip);
 
 /* Import table — slot numbers match exports.tab */
-/* 1.1: adds ms_get_netcfg (slot 7); importers of 1.1 refuse a 1.0 ministack.
- * 1.2: adds ms_dns_resolve (slot 8). */
+/* 1.1 adds ms_get_netcfg (slot 7). Importers of 1.1 refuse a 1.0 ministack.
+ * 1.2 adds ms_dns_resolve (slot 8). */
 #define mstack_IMPORTS_start DECLARE_IMPORT_TABLE(mstack, 1, 2)
 #define mstack_IMPORTS_end   END_IMPORT_TABLE
 

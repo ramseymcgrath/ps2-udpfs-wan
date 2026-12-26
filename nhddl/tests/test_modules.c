@@ -1,0 +1,105 @@
+// Checks which drivers are loaded when some of them can't start, like the hard drive's on a slim PS2
+#include <fileXio_rpc.h>
+#include <stdint.h>
+#define fileXioInit() (void)0
+#define fileXioExit() (void)0
+#include "../src/devices/init.c"
+#include <assert.h>
+
+// The drivers' data isn't needed, only an address and a size for each one
+#define IRX(mod)                                                                                                                                     \
+  unsigned char mod##_irx[16] __attribute__((aligned(16)));                                                                                          \
+  uint32_t size_##mod##_irx = sizeof(mod##_irx);
+IRX(iomanX) IRX(fileXio) IRX(sio2man) IRX(mcman) IRX(mcserv) IRX(freepad) IRX(mmceman) IRX(ps2dev9) IRX(bdm) IRX(bdmfs_fatfs) IRX(ata_bd)
+IRX(usbd_mini) IRX(usbmass_bd_mini) IRX(mx4sio_bd_mini) IRX(iLinkman) IRX(IEEE1394_bd_mini) IRX(smap) IRX(ministack) IRX(udpfs_ioman)
+IRX(ps2hdd_bdm) IRX(ps2hdd) IRX(ps2fs)
+
+LauncherOptions LAUNCHER_OPTIONS;
+static const char *missing[2]; // Drivers without their hardware
+static int errors;
+
+int SifIopReset(const char *args, int mode) {
+  (void)args;
+  (void)mode;
+  return 1;
+}
+int SifIopSync(void) { return 1; }
+
+unsigned int sleep(unsigned int seconds) {
+  (void)seconds;
+  return 0;
+}
+
+void uiSplashLogString(UILogLevelType level, const char *str, ...) {
+  (void)str;
+  errors += level == LEVEL_ERROR;
+}
+
+static int isModule(unsigned char *irx, const char *name) {
+  for (size_t i = 0; i < MODULE_COUNT; i++)
+    if (moduleList[i].irx == irx)
+      return !strcmp(moduleList[i].name, name);
+  abort();
+}
+
+int SifExecModuleBuffer(void *irx, uint32_t size, uint32_t argLength, const char *args, int *result) {
+  (void)size;
+  (void)argLength;
+  (void)args;
+  *result = 0;
+  for (int i = 0; i < 2; i++)
+    if (missing[i] && isModule(irx, missing[i]))
+      *result = 1; // MODULE_NO_RESIDENT_END
+  return 1;
+}
+
+static int isLoaded(const char *name) {
+  for (size_t i = 0; i < MODULE_COUNT; i++)
+    if (!strcmp(moduleList[i].name, name))
+      return (loadedModules >> i) & 1;
+  abort();
+}
+
+static void restart(const char *first, const char *second) {
+  loadedModules = 0;
+  errors = 0;
+  LAUNCHER_OPTIONS.mode = MODE_NONE;
+  strcpy(LAUNCHER_OPTIONS.udpfsIp, "dhcp");
+  missing[0] = first;
+  missing[1] = second;
+}
+
+int main(void) {
+  // With a hard drive
+  restart(NULL, NULL);
+  assert(!initModules(MODE_ATA | MODE_USB) && LAUNCHER_OPTIONS.mode == (MODE_ATA | MODE_USB));
+  assert(isLoaded("ata_bd") && isLoaded("usbmass_bd_mini"));
+
+  // Started from a USB drive without a hard drive in the PS2
+  restart("ata_bd", NULL);
+  assert(!initModules(MODE_ATA | MODE_USB) && LAUNCHER_OPTIONS.mode == MODE_USB && !errors);
+  assert(!isLoaded("ata_bd") && isLoaded("usbd_mini") && isLoaded("usbmass_bd_mini"));
+
+  // nhddl.yaml has mode: udpfs and mode: ata. main.c sets the mode before the drivers are loaded
+  restart("ata_bd", NULL);
+  LAUNCHER_OPTIONS.mode = MODE_UDPFS | MODE_ATA;
+  assert(!initModules(LAUNCHER_OPTIONS.mode) && LAUNCHER_OPTIONS.mode == MODE_UDPFS && !errors);
+  assert(isLoaded("udpfs_ioman"));
+
+  // There is nothing else to use
+  restart("ata_bd", NULL);
+  assert(initModules(MODE_ATA) && errors == 1);
+  restart("ata_bd", NULL);
+  assert(initModules(MODE_ATA | MODE_HDL) && errors == 1);
+
+  // The network was asked for, so its error is shown
+  restart("smap", NULL);
+  assert(initModules(MODE_UDPFS | MODE_USB) && errors == 1);
+
+  // Without nhddl.yaml, everything that is there gets used
+  restart("smap", "ata_bd");
+  assert(!initModules(MODE_ALL) && LAUNCHER_OPTIONS.mode == (MODE_MMCE | MODE_USB | MODE_BASIC) && !errors);
+  assert(isLoaded("usbmass_bd_mini"));
+  puts("modules: ok");
+  return 0;
+}
