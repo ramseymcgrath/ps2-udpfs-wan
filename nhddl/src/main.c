@@ -141,6 +141,11 @@ int main(int argc, char *argv[]) {
   if (res)
     goto fail;
 
+  if ((res = initFileBuffer())) {
+    uiSplashLogString(LEVEL_ERROR, "Failed to set up the file buffer: %d\n", res);
+    goto fail;
+  }
+
   uiSplashLogString(LEVEL_INFO_NODELAY, "Building target list...\n");
 
   TargetList *titles = malloc(sizeof(TargetList));
