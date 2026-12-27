@@ -540,10 +540,13 @@ int main(int argc, char *argv[])
 
     /* Read and write files in 64 KiB pieces, or in 16 KiB pieces if IOP memory
      * is short. A failed call leaves fileXio without a buffer. */
-    if (fileXioSetRWBufferSize(64 * 1024) < 0 && (r = fileXioSetRWBufferSize(16 * 1024)) < 0) {
-        logf_("Failed to set up the file buffer: %d\n", r);
-        g_exit_code = 2;
-        finish("Update failed", "");
+    if ((r = fileXioSetRWBufferSize(64 * 1024)) < 0) {
+        logf_("Not enough memory for faster copying: %d\n", r);
+        if ((r = fileXioSetRWBufferSize(16 * 1024)) < 0) {
+            logf_("Failed to set up the file buffer: %d\n", r);
+            g_exit_code = 2;
+            finish("Update failed", "");
+        }
     }
 
     r = log_server_report(server[0] != 0);

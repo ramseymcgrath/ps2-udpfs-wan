@@ -252,8 +252,10 @@ int initPartitions(void) {
 int initFileBuffer(void) {
   int ret = fileXioSetRWBufferSize(64 * 1024);
   // A failed call leaves fileXio without a buffer
-  if (ret < 0)
+  if (ret < 0) {
+    uiSplashLogString(LEVEL_WARN, "Not enough memory for faster copying: %d\n", ret);
     ret = fileXioSetRWBufferSize(16 * 1024);
+  }
   return ret < 0 ? ret : 0;
 }
 
