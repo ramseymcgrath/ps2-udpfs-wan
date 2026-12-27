@@ -76,8 +76,8 @@ type peer struct {
 	// client for up to DeadPeer.
 	quiet atomic.Bool
 
-	preloading atomic.Bool         // a preload for this session runs
-	preloaded  map[string]struct{} // paths preloaded, used by work only
+	preloading sync.Mutex // held while a preload for this session reads
+	preloads   sync.Map   // *handleEntry kept in the OS's cache -> *atomic.Int64, see preload
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -110,8 +110,6 @@ func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload i
 		wake:    make(chan struct{}, 1),
 		space:   make(chan struct{}, 1),
 		slots:   make(chan struct{}, s.cfg.QueuedReplies),
-
-		preloaded: map[string]struct{}{},
 	}
 	p.addr.Store(addr)
 	p.setTags(addr)
