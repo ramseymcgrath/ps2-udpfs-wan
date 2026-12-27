@@ -107,7 +107,11 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	if src.compressed || (exists && flag == os.O_RDONLY) {
 		f, err := s.openReadOnly(src)
 		if err == nil {
-			return s.registerFile(f, true)
+			h, st, err := s.registerFile(f, true)
+			if fh := s.getFile(h); fh != nil {
+				fh.source = src.path
+			}
+			return h, st, err
 		}
 		if !src.compressed || flag&os.O_CREATE == 0 {
 			return 0, stat, err
