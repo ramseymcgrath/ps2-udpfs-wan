@@ -26,8 +26,10 @@ type Config struct {
 	// The server closes it on shutdown.
 	Plays *plays.Log
 	// Preload reads a whole file into the OS's cache when a game starts
-	// reading it (see preload.go).
+	// reading it, and again while the game runs (see preload.go).
 	Preload bool
+	// preloadEvery and preloadIdle default to the constants in preload.go.
+	preloadEvery, preloadIdle time.Duration
 	// MaxPayload caps the negotiated payload: a HELLO probing P is answered
 	// only if P <= MaxPayload. Default 1408.
 	MaxPayload int
@@ -212,6 +214,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.StallAfter <= 0 {
 		cfg.StallAfter = time.Second
+	}
+	if cfg.preloadEvery <= 0 {
+		cfg.preloadEvery = defaultPreloadEvery
+	}
+	if cfg.preloadIdle <= 0 {
+		cfg.preloadIdle = defaultPreloadIdle
 	}
 	s := &Server{
 		cfg:       cfg,

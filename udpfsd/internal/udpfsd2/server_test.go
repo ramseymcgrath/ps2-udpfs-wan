@@ -40,11 +40,11 @@ type countingFS struct {
 	preloads   atomic.Pointer[preloads]
 }
 
-func (c *countingFS) Preload(h int32, stop func() bool) (int64, error) {
+func (c *countingFS) Preload(h int32, again bool, stop func() bool) (int64, error) {
 	if p := c.preloads.Load(); p != nil {
-		return p.run(h, stop)
+		return p.run(h, again, stop)
 	}
-	return c.Backend.Preload(h, stop)
+	return c.Backend.Preload(h, again, stop)
 }
 
 func (c *countingFS) Open(path string, flag int, isDir bool) (int32, udpfs.StatInfo, error) {
