@@ -10,4 +10,8 @@ int initModules(ModeType modeType);
 // partition. Returns 0 if successful
 int initPartitions(void);
 
+// Makes fileXio read and write files in 64 KiB pieces, or in 16 KiB pieces if IOP memory is short. Must be called
+// after loading the drivers, which need that memory first. Returns 0 if successful
+int initFileBuffer(void);
+
 #endif
