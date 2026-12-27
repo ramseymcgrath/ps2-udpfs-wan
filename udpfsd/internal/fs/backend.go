@@ -53,6 +53,8 @@ type Backend struct {
 	cards        map[string]*cardEntry
 	hashingCards bool
 	stats        stats
+
+	memAvailable func() (int64, bool) // see Preload
 }
 
 type BackendOptFunc func(s *Backend)
@@ -151,6 +153,7 @@ func NewBackend(opts ...BackendOptFunc) (*Backend, error) {
 		readOnly:             false,
 		enableCompression:    false,
 		compressionCacheSize: 0,
+		memAvailable:         memAvailable,
 	}
 	for _, o := range opts {
 		o(s)

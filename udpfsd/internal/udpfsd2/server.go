@@ -25,6 +25,9 @@ type Config struct {
 	// Plays records sessions and serves console summaries. Nil disables both.
 	// The server closes it on shutdown.
 	Plays *plays.Log
+	// Preload reads a whole file into the OS's cache when a game starts
+	// reading it (see preload.go).
+	Preload bool
 	// MaxPayload caps the negotiated payload: a HELLO probing P is answered
 	// only if P <= MaxPayload. Default 1408.
 	MaxPayload int
