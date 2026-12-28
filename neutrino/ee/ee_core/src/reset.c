@@ -90,12 +90,11 @@ void Reset_To_OSD(void)
     int i, self;
 
     g_poff_armed = 0;
-    // The border color shows how far the restart got if it hangs:
-    // light blue = stopping the game, magenta = starting SIF, yellow = IOP
-    // reset request, green = restoring the kernel, white = waiting for the
-    // IOP, red = cancelling the power-off, blue = reconnecting to the
-    // rebooted IOP, black = ExecOSD.
-    *GS_REG_BGCOLOR = COLOR_LBLUE;
+    // The border stays black for the whole restart. Keep every border write
+    // below at its place: a build that replaced them with a single write hung
+    // on a black screen on the console, and the cause is not known. To see
+    // how far a hanging restart got, give each write its own color again.
+    *GS_REG_BGCOLOR = COLOR_BLACK;
 
     // Stop the game's threads before anything that can reschedule
     DIntr();
@@ -130,11 +129,11 @@ void Reset_To_OSD(void)
     EIntr();
 
     // Reboot the IOP without our modules
-    *GS_REG_BGCOLOR = COLOR_MAGENTA;
+    *GS_REG_BGCOLOR = COLOR_BLACK;
     SifInitRpc(0);
-    *GS_REG_BGCOLOR = COLOR_YELLOW;
+    *GS_REG_BGCOLOR = COLOR_BLACK;
     for (i = 0; (i < 0x100000) && !Reset_Iop("", 0, 0); i++) {}
-    *GS_REG_BGCOLOR = COLOR_GREEN;
+    *GS_REG_BGCOLOR = COLOR_BLACK;
 
     Reset_Restore_Kernel();
     FlushCache(WRITEBACK_DCACHE);
@@ -153,10 +152,10 @@ void Reset_To_OSD(void)
             ::: "$2", "$3");
     }
 
-    *GS_REG_BGCOLOR = COLOR_WHITE;
+    *GS_REG_BGCOLOR = COLOR_BLACK;
     // Much higher bound: the IOP takes a while to boot and each check is quick
     for (i = 0; (i < 0x4000000) && !SifIopSync(); i++) {}
-    *GS_REG_BGCOLOR = COLOR_RED;
+    *GS_REG_BGCOLOR = COLOR_BLACK;
 
     // Cancel the pending power-off (sceCdCancelPOffRdy: S-command 0x1B, no
     // parameters, one status byte). This is done after the reboot, so the
@@ -179,7 +178,7 @@ void Reset_To_OSD(void)
     // Reconnect to the rebooted IOP, as OPL's IGR does, then drop our SIF0
     // handler. EELOAD sets SIF up again for OSDSYS. If this hangs, EELOAD
     // would too.
-    *GS_REG_BGCOLOR = COLOR_BLUE;
+    *GS_REG_BGCOLOR = COLOR_BLACK;
     SifInitRpc(0);
     SifExitRpc();
     *GS_REG_BGCOLOR = COLOR_BLACK;
