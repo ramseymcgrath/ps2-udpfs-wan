@@ -15,7 +15,8 @@
 #       round-trip loss is about 2x loss. Pick values accordingly.
 # Only objects named below (handle 7e00:, ifbnetem0, ingress qdisc paired with
 # ifbnetem0) are ever created or removed. A foreign root qdisc makes `on` refuse.
-set -euo pipefail
+# -E passes the ERR trap that cmd_on sets into the helper functions it calls.
+set -Eeuo pipefail
 
 HANDLE="7e00"
 IFB="ifbnetem0"
@@ -43,6 +44,23 @@ check_nic() {
   ip link show dev "$NIC" >/dev/null 2>&1 || die "no such interface: $NIC"
   echo "netem.sh: NIC = $NIC"
   [ "$DRYRUN" != 1 ] || echo "netem.sh: DRYRUN, nothing will be changed"
+}
+
+# The address of the SSH client this shell was started from. sudo drops
+# SSH_CLIENT unless it is kept, so without it ask who for the remote host of
+# this terminal, which prints it in parentheses. Prints nothing when there is none.
+ssh_client_ip() {
+  if [ -n "${SSH_CLIENT:-}" ]; then echo "${SSH_CLIENT%% *}"; return; fi
+  who -m 2>/dev/null | sed -n 's/.*(\([^)]*\)).*/\1/p' | head -n 1
+}
+
+# cmd_on makes several changes in a row. If one of them fails, take down what
+# was added so the egress shaping is not left half set up.
+on_failed() {
+  trap - ERR
+  echo "netem.sh: setup failed, removing the netem.sh setup" >&2
+  teardown || true
+  exit 1
 }
 
 need_root() {
@@ -94,7 +112,9 @@ cmd_on() {
   [[ "$delay" =~ ^[0-9]+(\.[0-9]+)?$ && "$jitter" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "delay/jitter must be numeric ms"
   [[ "$loss" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "loss must be numeric percent"
   [[ "$rate" =~ ^[0-9]+(\.[0-9]+)?[kKmMgG]?(bit|bps)$ ]] || die "bad rate: $rate (e.g. 20mbit)"
-  if [ -n "${SSH_CLIENT:-}" ] && [ "${SSH_CLIENT%% *}" = "$ip" ] && [ "${FORCE:-0}" != 1 ]; then
+  local sship
+  sship="$(ssh_client_ip || true)"
+  if [ -n "$sship" ] && [ "$sship" = "$ip" ] && [ "${FORCE:-0}" != 1 ]; then
     die "$ip is your own SSH client; shaping it would stall this session (FORCE=1 to override)"
   fi
   need_root
@@ -102,6 +122,7 @@ cmd_on() {
   check_nic
   check_foreign
   if ours_egress || ours_ifb; then echo "netem.sh: existing netem.sh setup found, replacing it"; fi
+  trap on_failed ERR
   teardown
 
   local netem=(netem delay "${delay}ms" "${jitter}ms" loss "${loss}%" rate "$rate")
@@ -125,6 +146,7 @@ cmd_on() {
   run tc filter add dev "$NIC" parent ffff: protocol ip prio 1 u32 \
     match ip src "${ip}/32" action mirred egress redirect dev "$IFB"
 
+  trap - ERR
   echo "netem.sh: ON for $ip (per direction: delay ${delay}ms jitter ${jitter}ms loss ${loss}% rate ${rate})"
 }
 

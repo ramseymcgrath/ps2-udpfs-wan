@@ -355,6 +355,7 @@ func TestIncomingOversizeOffsetDropped(t *testing.T) {
 		t.Fatalf("oversize not dropped un-ACKed: %+v acks=%d", st, c.nacks())
 	}
 	// Exactly MaxMessage bytes is fine.
+	s.PostRecv(3, make([]byte, MaxMessage), nil)
 	s.OnPacket(MarshalData(Data{Seq: 1, RequestID: 3, Offset: MaxMessage - 4, Flags: FlagFIN, Payload: []byte{1, 2, 3, 4}}))
 	if st := s.Stats(); st.DroppedOversize != 2 || c.nacks() != 1 {
 		t.Fatalf("in-range packet rejected: %+v acks=%d", st, c.nacks())

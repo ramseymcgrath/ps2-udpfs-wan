@@ -84,12 +84,9 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	}
 
 	src := readSource{path: fullPath}
-	if !exists && s.enableCompression && strings.EqualFold(filepath.Ext(fullPath), ".iso") {
-		image := strings.TrimSuffix(fullPath, filepath.Ext(fullPath))
-		if slices.Contains(compression.GetSupportedExtensions(), strings.ToLower(filepath.Ext(image))) {
-			info, statErr = s.root.Stat(s.rel(image))
-			src = readSource{path: image, compressed: statErr == nil}
-		}
+	if image, ok := s.imagePath(fullPath); !exists && ok {
+		info, statErr = s.root.Stat(s.rel(image))
+		src = readSource{path: image, compressed: statErr == nil}
 	}
 	if checksum {
 		if statErr != nil {
@@ -110,6 +107,9 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 			h, st, err := s.registerFile(f, true)
 			if fh := s.getFile(h); fh != nil {
 				fh.source = src.path
+				if src.compressed {
+					fh.image = info
+				}
 			}
 			return h, st, err
 		}
@@ -142,6 +142,30 @@ func (s *Backend) Open(path string, flag int, isDir bool) (handle int32, stat ud
 	}
 
 	return s.registerFile(f, !wantWrite)
+}
+
+// imagePath returns the compressed image that hostPath, a <name>.<ext>.iso
+// path, is the decompressed view of. ok is false for any other path.
+func (s *Backend) imagePath(hostPath string) (string, bool) {
+	if !s.enableCompression || !strings.EqualFold(filepath.Ext(hostPath), ".iso") {
+		return "", false
+	}
+	image := strings.TrimSuffix(hostPath, filepath.Ext(hostPath))
+	return image, slices.Contains(compression.GetSupportedExtensions(), strings.ToLower(filepath.Ext(image)))
+}
+
+// imageStat is the GETSTAT answer for the decompressed view of an image.
+func (s *Backend) imageStat(image string) (udpfs.StatInfo, error) {
+	f, err := s.root.OpenFile(s.rel(image), os.O_RDONLY, 0)
+	if err != nil {
+		return udpfs.StatInfo{}, err
+	}
+	defer f.Close()
+	st := compression.GetStatFile(f, image)
+	if st == nil {
+		return udpfs.StatInfo{}, os.ErrNotExist
+	}
+	return udpfs.StatInfoFromFile(st), nil
 }
 
 type readSource struct {
@@ -333,12 +357,17 @@ func (s *Backend) Dread(handle int32) (ok bool, name string, stat udpfs.StatInfo
 		d.index++
 
 		info, err := entry.Info()
+		// Info describes a symlink itself. When they are followed, list what
+		// GETSTAT and OPEN will find.
+		if s.followSymlinks && entry.Type()&os.ModeSymlink != 0 {
+			info, err = s.root.Stat(s.rel(filepath.Join(d.dirPath, entry.Name())))
+		}
 		if err != nil {
 			continue
 		}
 		name := entry.Name()
 		// If compression is enabled and file has one of supported compressed ISO extensions, append .iso
-		if s.enableCompression && slices.Contains(compression.GetSupportedExtensions(), filepath.Ext(name)) {
+		if s.enableCompression && slices.Contains(compression.GetSupportedExtensions(), strings.ToLower(filepath.Ext(name))) {
 			entryPath := filepath.Join(d.dirPath, name)
 			var cst os.FileInfo
 			if cf, err := s.root.OpenFile(s.rel(entryPath), os.O_RDONLY, 0); err == nil {
@@ -374,6 +403,9 @@ func (s *Backend) Getstat(path string) (stat udpfs.StatInfo, err error) {
 	f := s.getFileByPath(resolved)
 	if f == nil {
 		st, err := s.root.Stat(s.rel(resolved))
+		if image, ok := s.imagePath(resolved); ok && errors.Is(err, os.ErrNotExist) {
+			return s.imageStat(image)
+		}
 		if err != nil {
 			return stat, err
 		}

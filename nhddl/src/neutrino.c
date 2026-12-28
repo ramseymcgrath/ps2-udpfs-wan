@@ -1,4 +1,5 @@
 #define NEWLIB_PORT_AWARE
+#include "argvlimit.h"
 #include "cardsync.h"
 #include "cheats.h"
 #include "vmc.h"
@@ -94,10 +95,8 @@ static void writeLaunchArguments(Target *target, int argc, char **argv) {
   if (!f)
     return;
   // A program gets at most 16 arguments and 256 bytes of them, and more hangs the launch
-  int bytes = 0;
-  for (int i = 0; i < argc; i++)
-    bytes += strlen(argv[i]) + 1;
-  fprintf(f, "%s (%s), %d of 16 arguments, %d of 256 argument bytes\n", target->name, target->id, argc, bytes);
+  fprintf(f, "%s (%s), %d of %d arguments, %d of %d argument bytes\n", target->name, target->id, argc, ELF_MAX_ARGS,
+          argumentBytes(argc, argv), ELF_MAX_ARG_BYTES);
   for (int i = 0; i < argc; i++)
     fprintf(f, "%s\n", strncmp(argv[i], "-key=", 5) ? argv[i] : "-key=<hidden>");
   if (vmcLaunchStatus()[0])
@@ -202,6 +201,20 @@ void launchTitle(Target *target, ArgumentList *arguments) {
       DPRINTF("%d: -key=<hidden>\n", i + 1);
     else
       DPRINTF("%d: %s\n", i + 1, argv[i]);
+  }
+
+  // Starting Neutrino with more than the kernel passes on only shows a black screen
+  if (!argumentsFit(argCount, argv)) {
+    int overArgs = argCount - ELF_MAX_ARGS;
+    int overBytes = argumentBytes(argCount, argv) - ELF_MAX_ARG_BYTES;
+    init_scr();
+    logString("\n\n\nERROR: The launch options of %s are too long\n", target->name);
+    if (overArgs > 0)
+      logString("%d arguments over the limit of %d\n", overArgs, ELF_MAX_ARGS);
+    if (overBytes > 0)
+      logString("%d bytes over the limit of %d\n", overBytes, ELF_MAX_ARG_BYTES);
+    sleep(10);
+    return;
   }
 
   launchELF(argCount, argv);

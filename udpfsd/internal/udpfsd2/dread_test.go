@@ -162,8 +162,8 @@ func (fs *dreadErrorFS) Dread(int32) (bool, string, udpfs.StatInfo, error) {
 func TestDreadPageDefersError(t *testing.T) {
 	fs := &dreadErrorFS{}
 	s := &Server{cfg: Config{FS: fs}}
-	s.handles.m = map[int32]*handleEntry{1: {owners: make(map[*peer]struct{})}}
 	p := &peer{}
+	s.handles.m = map[int32]*handleEntry{1: {owners: map[*peer]struct{}{p: {}}}}
 	req := make([]byte, udpfs.DreadPageReqLen)
 	req[0], req[1] = byte(udpfs.MsgDreadReq), udpfs.DreadFPage
 	u32(req, 4, 1)

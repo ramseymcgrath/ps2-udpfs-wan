@@ -22,8 +22,8 @@ import (
 //
 // The server looks the key up by device id, so a key only works from the
 // device it was issued to (unless the key file has a "*" line: see
-// ParseKeys). Only HELLOs are signed: DATA and ACK are accepted
-// from the address a verified HELLO bound the session to.
+// ParseKeys). A signed HELLO can also negotiate a token for client DATA
+// and ACK packets from the address it binds to the session.
 //
 // This keeps strangers out. It is not protection against someone who can
 // read the traffic: a recorded HELLO can be replayed from another address
@@ -58,6 +58,18 @@ func helloTag(key, hdr []byte, id DeviceID) []byte {
 	m.Write(hdr[:helloHdrLen])
 	m.Write(id[:])
 	return m.Sum(nil)[:AuthTagLen]
+}
+
+// DerivePacketToken uses the HELLO encodings of the session, epoch and device.
+func DerivePacketToken(key []byte, session uint32, epoch uint8, id DeviceID) PacketToken {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("udpfs2-pkt"))
+	var b [5]byte
+	le.PutUint32(b[:], session)
+	b[4] = epoch
+	m.Write(b[:])
+	m.Write(id[:])
+	return PacketToken(m.Sum(nil)[:PacketTokenLen])
 }
 
 // SignHello turns the marshaled HELLO pkt into a signed one in place.

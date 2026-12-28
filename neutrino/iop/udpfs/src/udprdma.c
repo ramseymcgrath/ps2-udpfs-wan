@@ -299,12 +299,21 @@ udprdma_socket_t *udprdma_create(uint16_t port)
     sem.max = 1;
     s->mut_sema = CreateSema(&sem);
     if (s->net_ef <= 0 || s->req_ef <= 0 || s->mut_sema <= 0)
-        return NULL;
+        goto fail;
     udp_packet_init(&s->hdr_disc, 0xFFFFFFFF, W2_DISCOVERY_PORT);
     s->udp = udp_bind(s->port, _ist, s);
     if (s->udp == NULL)
-        return NULL;
+        goto fail;
     return s;
+
+fail:
+    if (s->mut_sema > 0)
+        DeleteSema(s->mut_sema);
+    if (s->req_ef > 0)
+        DeleteEventFlag(s->req_ef);
+    if (s->net_ef > 0)
+        DeleteEventFlag(s->net_ef);
+    return NULL;
 }
 
 void udprdma_config(udprdma_socket_t *s, uint32_t server_ip, uint16_t server_port, const uint8_t *key)

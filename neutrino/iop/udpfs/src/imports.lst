@@ -72,9 +72,7 @@ I_WaitEventFlag
 I_SetEventFlag
 I_iSetEventFlag
 I_ClearEventFlag
-#ifdef FEATURE_UDPFS_FHI
 I_DeleteEventFlag
-#endif
 thevent_IMPORTS_end
 
 #ifdef FEATURE_UDPFS_FHI
@@ -89,7 +87,5 @@ thsemap_IMPORTS_start
 I_CreateSema
 I_SignalSema
 I_WaitSema
-#ifdef FEATURE_UDPFS_FHI
 I_DeleteSema
-#endif
 thsemap_IMPORTS_end

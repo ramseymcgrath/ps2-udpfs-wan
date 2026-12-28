@@ -85,6 +85,7 @@ type peer struct {
 
 	mu       sync.Mutex
 	epoch    uint8
+	token    *udprdma2.PacketToken
 	gen      uint64 // bumped by every HELLO that resets the session
 	dead     bool   // a reply hit ErrDeadPeer since the last reset
 	fifo     []*req
@@ -122,6 +123,7 @@ func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload i
 		CC:              p.cc,
 		Epoch:           epoch,
 		MaxBurst:        s.cfg.MaxBurst,
+		MaxRate:         s.cfg.MaxRate,
 	}, func(b []byte) error {
 		if p.quiet.Load() {
 			return nil // displaced: see quiesce
@@ -147,10 +149,13 @@ func (s *Server) newPeer(id uint32, addr *net.UDPAddr, epoch uint8, maxPayload i
 //
 // The payload is the one of the most recent HELLO answered, which is the
 // probe the client settles on.
-func (p *peer) hello(epoch uint8, maxPayload int) (ok, resumed bool) {
+func (p *peer) hello(epoch uint8, maxPayload int, tokens bool) (ok, resumed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d := epoch - p.epoch
+	if d == 0 && tokens != (p.token != nil) {
+		return false, false // a duplicate cannot change this epoch's wire format
+	}
 	if d < 128 {
 		p.quiet.Store(false) // our client is back (any answered HELLO)
 	}
@@ -165,6 +170,7 @@ func (p *peer) hello(epoch uint8, maxPayload int) (ok, resumed bool) {
 	}
 	p.sess.SetMaxPayload(maxPayload)
 	p.epoch = epoch
+	p.setToken(tokens)
 	p.gen++
 	p.dead = false
 	// R22: a fresh session (no request accepted since it was created, e.g.
@@ -173,6 +179,14 @@ func (p *peer) hello(epoch uint8, maxPayload int) (ok, resumed bool) {
 	p.sess.Reset(epoch)
 	p.srv.stats.resets.Add(1)
 	return true, p.ran.Load()
+}
+
+func (p *peer) setToken(enabled bool) {
+	p.token = nil
+	if enabled {
+		token := udprdma2.DerivePacketToken(p.srv.cfg.Keys.Lookup(p.dev), p.id, p.epoch, p.dev)
+		p.token = &token
+	}
 }
 
 // sameEpoch reports whether epoch is the session's current one.

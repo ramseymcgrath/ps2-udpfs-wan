@@ -36,8 +36,16 @@ const (
 	defaultWindow     = 64 // packets in flight when Config.CC is nil
 
 	// MaxMessage is the largest message data part (1 MiB + 60 B).
-	MaxMessage    = 1<<20 + 60
-	maxPartial    = 64 // concurrent partially received incoming messages
+	MaxMessage = 1<<20 + 60
+	maxPartial = 64 // concurrent partially received incoming messages
+	// maxPartialBytes caps the buffers of all partial messages together.
+	// maxAhead is how far past the bytes already received a packet of a
+	// partial message may start. It covers 186 packets of 1408 bytes, and the
+	// PS2 keeps at most 16 in flight.
+	maxPartialBytes = 8 << 20
+	maxAhead        = 256 << 10
+	// minProbeWait is the shortest wait before a tail-loss probe.
+	minProbeWait  = 10 * time.Millisecond
 	incomingQueue = 64 // Incoming() channel capacity
 
 	ackEvery  = 8                     // ACK after this many unacked DATA packets
@@ -122,6 +130,10 @@ type Config struct {
 	// paceMinBurst, if that is more), and the flight before the first RTT
 	// sample is paced at MaxBurst per paceBurst instead of going out unpaced.
 	MaxBurst int
+	// MaxRate caps the pacing rate in data bytes per second, the CC's floor
+	// included (0 = no cap). With a cap no retransmission goes out without a
+	// token, however long it has waited.
+	MaxRate int
 }
 
 // RecvResult completes a PostRecv: N data bytes and HdrN header bytes were
@@ -144,13 +156,14 @@ type Stats struct {
 	DataSent            uint64 // first transmissions
 	Retransmits         uint64
 	Timeouts            uint64 // RTO firings (each may resend several packets)
+	TailProbes          uint64 // last packets resent ahead of the RTO (also in Retransmits)
 	AcksSent            uint64
 	AcksRecv            uint64
 	DupData             uint64 // DATA already received (re-ACKed)
 	DroppedUnposted     uint64 // DATA dropped un-ACKed: no posted buffer
 	SendErrors          uint64
 	DroppedOversize     uint64 // DATA beyond MaxMessage (un-ACKed)
-	DroppedPartialCap   uint64 // DATA starting a 65th partial incoming message (un-ACKed)
+	DroppedPartialCap   uint64 // DATA over the limits on partial incoming messages (un-ACKed)
 	DroppedIncomingFull uint64 // DATA completing a message while Incoming() is full (un-ACKed)
 	StaleEpoch          uint64 // DATA/ACK with another epoch (silently dropped)
 	SRTT                time.Duration
@@ -175,6 +188,7 @@ type txPkt struct {
 	acked     bool
 	queued    bool // declared lost, waiting in rtxq for the pacer
 	queuedAt  time.Time
+	probed    bool // resent once as a tail-loss probe
 }
 
 // Session is one end of a v2 connection. All methods are safe for concurrent
@@ -441,10 +455,6 @@ func (s *Session) resetLocked(err error, epoch uint8) {
 	s.rackSent, s.lastLoss = time.Time{}, time.Time{}
 	s.lastAckAt, s.ackCum, s.ackHoles = time.Time{}, 0, false
 	s.paceLast, s.paceAt = time.Time{}, time.Time{}
-	for _, p := range s.rtxq {
-		p.queued = false
-	}
-	s.rtxq = nil
 	s.dead = false
 	s.rx = rxSeq{}
 	s.unacked, s.delackAt = 0, time.Time{}
@@ -485,6 +495,10 @@ func (s *Session) failAll(err error) {
 		s.finish(m, err)
 	}
 	s.queue = nil
+	for _, p := range s.rtxq {
+		p.queued = false
+	}
+	s.rtxq = nil
 	s.una = s.nextSeq
 }
 
@@ -497,16 +511,17 @@ func (s *Session) finish(m *txMsg, err error) {
 }
 
 // OnPacket processes one received v2 DATA or ACK packet. Others are ignored.
-func (s *Session) OnPacket(b []byte) {
+// It reports whether the packet was one of the current epoch.
+func (s *Session) OnPacket(b []byte) (current bool) {
 	typ, seq, v, err := Parse(b)
 	if err != nil {
-		return
+		return false
 	}
 	var out [][]byte
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	now := s.now()
 	switch typ {
@@ -514,18 +529,21 @@ func (s *Session) OnPacket(b []byte) {
 		if d := v.(Data); d.Epoch != s.epoch {
 			s.stats.StaleEpoch++
 		} else {
+			current = true
 			s.onData(seq, d, now, &out)
 		}
 	case TypeAck:
 		if a := v.(Ack); a.Epoch != s.epoch {
 			s.stats.StaleEpoch++
 		} else {
+			current = true
 			s.onAck(a, now, &out)
 		}
 	}
 	s.pump(now, &out)
 	s.arm(now)
 	s.unlockAndFlush(out)
+	return current
 }
 
 // unlockAndFlush releases s.mu and transmits out. sendMu is taken before s.mu
@@ -573,29 +591,30 @@ func (s *Session) onData(seq uint16, d Data, now time.Time, out *[][]byte) {
 		return
 	}
 	m := s.posts[d.RequestID]
-	if m == nil {
-		m = s.partial[d.RequestID]
-		if m == nil {
-			if !s.cfg.DeliverUnposted {
-				// No buffer yet: leave the seq unreceived so the peer
-				// retransmits it after the buffer is posted.
-				s.stats.DroppedUnposted++
-				return
-			}
-			if len(s.partial) >= maxPartial {
-				s.stats.DroppedPartialCap++
-				return
-			}
-			m = &rxMsg{id: d.RequestID}
-			m.resetProgress()
+	if m == nil && !s.cfg.DeliverUnposted {
+		// No buffer yet: leave the seq unreceived so the peer retransmits
+		// it after the buffer is posted.
+		s.stats.DroppedUnposted++
+		return
+	}
+	// A packet with no data and no flags only keeps its seq alive (the PS2
+	// sends them for a canceled request). It adds nothing to a message.
+	if m == nil && (len(d.Payload) > 0 || d.Flags&(FlagFIRST|FlagFIN) != 0) {
+		if m = s.partialFor(d); m == nil {
+			s.stats.DroppedPartialCap++
+			return
+		}
+	}
+	if m != nil {
+		if !m.posted && m.wouldComplete(d) && len(s.incoming) == cap(s.incoming) {
+			s.stats.DroppedIncomingFull++
+			return
+		}
+		m.place(d)
+		if !m.posted {
 			s.partial[d.RequestID] = m
 		}
 	}
-	if !m.posted && m.wouldComplete(d) && len(s.incoming) == cap(s.incoming) {
-		s.stats.DroppedIncomingFull++
-		return
-	}
-	m.place(d)
 	inOrder := seq == SeqAdd(s.rx.cum, 1)
 	s.rx.mark(seq)
 	if s.rxSeen == 0 || SeqLess(s.rxHigh, seq) {
@@ -604,7 +623,7 @@ func (s *Session) onData(seq uint16, d Data, now time.Time, out *[][]byte) {
 	s.rxSeen = 1
 	s.unacked++
 
-	if m.complete() {
+	if m != nil && m.complete() {
 		if m.posted {
 			delete(s.posts, m.id)
 			n := m.end
@@ -627,6 +646,36 @@ func (s *Session) onData(seq uint16, d Data, now time.Time, out *[][]byte) {
 	} else if s.delackAt.IsZero() {
 		s.delackAt = now.Add(ackDelay)
 	}
+}
+
+// partialFor returns the partial message that may take d, or nil when d is
+// over a limit. A new one is not yet in s.partial, so a packet that is then
+// dropped leaves nothing behind.
+func (s *Session) partialFor(d Data) *rxMsg {
+	m := s.partial[d.RequestID]
+	if m == nil {
+		if len(s.partial) >= maxPartial {
+			return nil
+		}
+		m = &rxMsg{id: d.RequestID}
+		m.resetProgress()
+	}
+	need := int(d.Offset) + len(d.Payload)
+	if need > len(m.buf) && int(d.Offset) > m.got+maxAhead {
+		return nil
+	}
+	if need > cap(m.buf) {
+		total := m.grownCap(need)
+		for id, o := range s.partial {
+			if id != d.RequestID {
+				total += cap(o.buf)
+			}
+		}
+		if total > maxPartialBytes {
+			return nil
+		}
+	}
+	return m
 }
 
 // ackNow sends an ACK whose seq field is trig, the DATA packet that triggered
@@ -668,6 +717,11 @@ func (s *Session) pacingRate() float64 {
 	}
 	if r <= 0 && s.cfg.MaxBurst > 0 {
 		r = float64(s.cfg.MaxBurst) / paceBurst.Seconds()
+	}
+	if s.cfg.MaxRate > 0 {
+		if m := float64(s.cfg.MaxRate) / float64(s.MaxPayload()); r <= 0 || r > m {
+			r = m
+		}
 	}
 	return r
 }
@@ -712,6 +766,7 @@ func (s *Session) pump(now time.Time, out *[][]byte) {
 	}
 	rate := s.pacingRate()
 	s.refill(now, rate)
+	resent := 0
 	for len(s.rtxq) > 0 {
 		p := s.rtxq[0]
 		if p.acked { // reported received while waiting
@@ -722,10 +777,17 @@ func (s *Session) pump(now time.Time, out *[][]byte) {
 		}
 		// A queued retransmission waits for a token, but never longer than
 		// an RTO: past that it goes out regardless (the bucket goes negative).
+		// Packets lost together all get late at once, so MaxBurst holds for
+		// them too and the rest go at the next pacer wake.
+		if mb := s.cfg.MaxBurst; mb > 0 && resent >= mb {
+			s.paceAt = now.Add(s.paceWait(rate))
+			return
+		}
 		if rate > 0 && s.paceTokens < 1 {
-			if late := p.queuedAt.Add(s.rto.get()); now.Before(late) {
+			capped := s.cfg.MaxRate > 0
+			if late := p.queuedAt.Add(s.rto.get()); capped || now.Before(late) {
 				at := now.Add(s.paceWait(rate))
-				if late.Before(at) {
+				if !capped && late.Before(at) {
 					at = late
 				}
 				s.paceAt = at
@@ -735,6 +797,7 @@ func (s *Session) pump(now time.Time, out *[][]byte) {
 		s.rtxq[0] = nil
 		s.rtxq = s.rtxq[1:]
 		s.resend(p, now, out) // draws the token
+		resent++
 	}
 	for len(s.queue) > 0 && s.span() < s.window() {
 		if rate > 0 {
@@ -833,9 +896,11 @@ func (s *Session) onAck(a Ack, now time.Time, out *[][]byte) {
 			if (SeqLess(seq, freshEnd) || seq == a.Seq) && (p.firstSent.After(newest) || newest.IsZero()) {
 				newest, rtt = p.firstSent, now.Sub(p.firstSent)
 			}
-			if p.lastSent.After(s.rackSent) {
-				s.rackSent = p.lastSent
-			}
+		}
+		// A probed packet counts for RACK too: it was the last one, so the
+		// holes below it that this ACK leaves open were sent before it.
+		if (!p.retx || p.probed) && p.lastSent.After(s.rackSent) {
+			s.rackSent = p.lastSent
 		}
 		if p.msg.remaining--; p.msg.remaining == 0 {
 			s.finish(p.msg, nil)
@@ -887,10 +952,12 @@ func (s *Session) onAck(a Ack, now time.Time, out *[][]byte) {
 		// (wire spec ACK policy). So each such ACK, including the one that
 		// fills the last hole, stands for exactly one arrival. newly would
 		// count packets that arrived long ago but were beyond the 64-packet
-		// SACK range. Without holes, newly is exact.
+		// SACK range. Without holes, newly is exact. An ACK that
+		// acknowledges nothing new (a duplicate after a spurious
+		// retransmission) delivered nothing.
 		d := newly
 		if holes || prevHoles {
-			d = 1
+			d = min(d, 1)
 		}
 		ds.OnDelivered(d, len(s.queue) == 0)
 	}
@@ -963,6 +1030,7 @@ func (s *Session) arm(now time.Time) {
 	if s.busy() && !s.dead {
 		consider(s.lastProgress.Add(s.cfg.DeadPeer))
 		consider(s.rtoDeadline())
+		consider(s.probeDeadline())
 	}
 	if next.IsZero() {
 		s.timer.Stop()
@@ -994,6 +1062,7 @@ func (s *Session) onTimer() {
 			s.failAll(ErrDeadPeer)
 		} else {
 			s.onRTO(now, &out)
+			s.probeTail(now)
 		}
 	}
 	s.pump(now, &out)
@@ -1062,6 +1131,36 @@ func later(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// probeDeadline is when the last packet sent is resent as a tail-loss probe,
+// zero when none is due. Loss is otherwise found from ACKs of later packets,
+// and the last one has none, so it would wait for the RTO (at least rtoMin).
+// Nothing is probed while more data waits, during a backoff, or before the
+// first RTT sample.
+func (s *Session) probeDeadline() time.Time {
+	if !s.rto.has || s.rto.shift != 0 || len(s.queue) > 0 || len(s.rtxq) > 0 || s.span() == 0 {
+		return time.Time{}
+	}
+	p := s.ring[SeqAdd(s.nextSeq, -1)]
+	if p == nil || p.acked || p.retx {
+		return time.Time{}
+	}
+	return later(p.lastSent, s.lastProgress).Add(max(2*s.rto.srtt, minProbeWait))
+}
+
+// probeTail queues the probe for pump, which paces it. The peer ACKs the
+// packet again if it had it, so the RTO is not backed off. retx keeps the ACK,
+// which may be for either copy, out of the RTT estimate.
+func (s *Session) probeTail(now time.Time) {
+	if dl := s.probeDeadline(); dl.IsZero() || now.Before(dl) {
+		return
+	}
+	p := s.ring[SeqAdd(s.nextSeq, -1)]
+	p.retx, p.probed = true, true
+	p.queued, p.queuedAt = true, now
+	s.rtxq = append(s.rtxq, p)
+	s.stats.TailProbes++
 }
 
 // onRTO handles the retransmission timer. It backs the RTO off once and

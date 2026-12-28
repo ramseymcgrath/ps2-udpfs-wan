@@ -124,7 +124,10 @@ int dns_resolve(const char *name, uint32_t *ip)
         return DNS_FAILED;
     }
 
+    /* sysmem is not thread safe */
+    CpuSuspendIntr(&st);
     b = AllocSysMemory(ALLOC_FIRST, sizeof(*b), NULL);
+    CpuResumeIntr(st);
     if (b == NULL) {
         M_PRINTF("dns: out of memory\n");
         return DNS_FAILED;
@@ -147,7 +150,9 @@ int dns_resolve(const char *name, uint32_t *ip)
         g_b = b;
     CpuResumeIntr(st);
     if (busy) {
+        CpuSuspendIntr(&st);
         FreeSysMemory(b);
+        CpuResumeIntr(st);
         M_PRINTF("dns: another lookup is running\n");
         return DNS_FAILED;
     }
@@ -181,7 +186,9 @@ int dns_resolve(const char *name, uint32_t *ip)
     CpuResumeIntr(st);
     while (b->in_rx)
         DelayThread(1000);
+    CpuSuspendIntr(&st);
     FreeSysMemory(b);
+    CpuResumeIntr(st);
 
     switch (result) {
         case DNS_OK:

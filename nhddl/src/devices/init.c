@@ -285,34 +285,37 @@ int parseIPConfig() {
   // The 'X' in "mcX" will be replaced with memory card number
   static char ipconfigPath[] = "mcX:/SYS-CONF/IPCONFIG.DAT";
 
-  int ipconfigFd, count;
-  char ipAddr[16]; // IP address will not be longer than 15 characters
+  int ipconfigFd, count = -1;
+  // IP address will not be longer than 15 characters. One more byte shows
+  // whether it ends there, and the last one terminates the buffer
+  char ipAddr[17];
   for (char i = '0'; i < '2'; i++) {
     ipconfigPath[2] = i;
     // Attempt to open IPCONFIG.DAT
     ipconfigFd = open(ipconfigPath, O_RDONLY);
     if (ipconfigFd >= 0) {
       count = read(ipconfigFd, ipAddr, sizeof(ipAddr) - 1);
+      ipAddr[count > 0 ? count : 0] = '\0';
       close(ipconfigFd);
       break;
     }
   }
 
-  if ((ipconfigFd < 0) || (count < sizeof(ipAddr) - 1)) {
+  // The address ends at whitespace. A file that stops right after it may have
+  // been cut short, unless it holds all 15 characters
+  int len = 0;
+  while ((len < count) && !isspace((unsigned char)ipAddr[len]))
+    len++;
+
+  if ((ipconfigFd < 0) || (len == 0) || (len > 15) || ((len == count) && (count < 15))) {
     if (LAUNCHER_OPTIONS.mode & MODE_UDPFS) {
       uiSplashLogString(LEVEL_WARN, "Failed to get IP address from IPCONFIG.DAT\n");
     }
     return -ENOENT;
   }
 
-  count = 0; // Reuse count as line index
-  // In case IP address is shorter than 15 chars
-  while (!isspace((unsigned char)ipAddr[count])) {
-    // Advance index until we read a whitespace character
-    count++;
-  }
-
-  strlcpy(LAUNCHER_OPTIONS.udpfsIp, ipAddr, count + 1);
+  ipAddr[len] = '\0';
+  strlcpy(LAUNCHER_OPTIONS.udpfsIp, ipAddr, sizeof(LAUNCHER_OPTIONS.udpfsIp));
   return strlen(LAUNCHER_OPTIONS.udpfsIp);
 }
 

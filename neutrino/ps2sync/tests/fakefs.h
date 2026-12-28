@@ -24,6 +24,7 @@ typedef struct {
     int corrupt_write_count;   /* how many corrupting writes are left (-1 = all) */
     int corrupt_skip;          /* matching writes to let through first */
     const char *fail_remove;
+    const char *fail_list;     /* list returns -5 */
     int fail_rename;
     int writes, renames, removes;
 } fakefs_t;

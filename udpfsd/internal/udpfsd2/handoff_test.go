@@ -8,10 +8,93 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcm720/udpfsd/internal/fs"
 	"github.com/pcm720/udpfsd/udpfs"
 	"github.com/pcm720/udpfsd/udpfs2client"
 	"github.com/pcm720/udpfsd/udprdma2"
 )
+
+func TestConsoleHandleOwnership(t *testing.T) {
+	for _, keyed := range []bool{false, true} {
+		name := "source IP"
+		if keyed {
+			name = "device ID"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			be, err := fs.NewBackend(fs.WithFSRoot(root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{cfg: Config{FS: be}, handles: handleTable{m: map[int32]*handleEntry{}}}
+			gameIP, otherIP := byte(1), byte(2)
+			if keyed {
+				s.cfg.Keys = udprdma2.KeySet{devA: keyA, devB: keyB}
+				gameIP, otherIP = 2, 1 // A moved and B shares A's old address
+			}
+			client := func(dev udprdma2.DeviceID, ip byte, port int) *peer {
+				p := &peer{srv: s, dev: dev, signed: true}
+				p.addr.Store(&net.UDPAddr{IP: net.IPv4(192, 168, 1, ip), Port: port})
+				return p
+			}
+			loader := client(devA, 1, 1000)
+			game := client(devA, gameIP, 2000)
+			other := client(devB, otherIP, 3000)
+			if !keyed {
+				other.dev = devA // unverified device IDs carry no authority
+			}
+			s.peers = map[uint32]*peer{2: game, 3: other}
+			open := func(p *peer, path string) int32 {
+				req := make([]byte, 8)
+				req[0] = byte(udpfs.MsgOpenReq)
+				le.PutUint16(req[2:], oRDWR)
+				r := s.execute(p, req, []byte(path))
+				h := int32(le.Uint32(r.hdr[4:]))
+				if h <= 0 {
+					t.Fatalf("open %s: %d", path, h)
+				}
+				return h
+			}
+			check := func(p *peer, h int32, op udpfs.MsgType, want int32) {
+				t.Helper()
+				req := make([]byte, 20)
+				req[0] = byte(op)
+				le.PutUint32(req[4:], uint32(h))
+				le.PutUint32(req[8:], 4)
+				r := s.execute(p, req, nil)
+				if got := int32(le.Uint32(r.hdr[4:])); got != want {
+					t.Fatalf("op %d on %d returned %d, want %d", op, h, got, want)
+				}
+				if op == udpfs.MsgReadReq && want == 4 && string(r.data) != "save" {
+					t.Fatalf("read %q", r.data)
+				}
+			}
+			for _, path := range []string{"card", "idle"} {
+				if err := os.WriteFile(filepath.Join(root, path), []byte("save"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := open(loader, "card")
+			for _, op := range []udpfs.MsgType{udpfs.MsgReadReq, udpfs.MsgWriteReq, udpfs.MsgDreadReq, udpfs.MsgCloseReq} {
+				check(other, h, op, -udpfs.EBADF)
+			}
+			check(game, h, udpfs.MsgReadReq, 4)
+			if open(other, "card") != h {
+				t.Fatal("OPEN did not share the handle")
+			}
+			check(other, h, udpfs.MsgReadReq, 4)
+			check(loader, h, udpfs.MsgReadReq, 4)
+			check(other, h, udpfs.MsgCloseReq, 0)
+			idle := open(loader, "idle")
+			s.releasePeer(loader)
+			check(other, idle, udpfs.MsgReadReq, -udpfs.EBADF)
+			check(other, idle, udpfs.MsgCloseReq, -udpfs.EBADF)
+			check(game, idle, udpfs.MsgReadReq, 4)
+			check(game, idle, udpfs.MsgCloseReq, 0)
+			check(game, h, udpfs.MsgCloseReq, 0)
+		})
+	}
+}
 
 // R27 (I2): the loader session opens the VMC and goes idle, and the in-game
 // session from the same IP never touches it. Idle GC of the loader must not
@@ -188,6 +271,27 @@ func TestOpenAfterReplaceGetsNewFile(t *testing.T) {
 	if err != nil || !bytes.Equal(b, newData) {
 		t.Fatalf("read %q (%v), want the replaced file %q", b, err, newData)
 	}
+
+	// A third session shares the new file's handle while the old one is still
+	// open: the size in its OPEN reply must be the new file's too.
+	third := dial(t, addr, 0x6003, udpfs2client.Options{})
+	req := make([]byte, 8)
+	req[0] = byte(udpfs.MsgOpenReq)
+	le.PutUint16(req[2:], oRDONLY)
+	rh, _, err := third.Raw(req, append([]byte("m.txt"), 0, 0, 0), 64)
+	if err != nil || len(rh) < 16 {
+		t.Fatalf("open: %x %v", rh, err)
+	}
+	shared := udpfs2client.Handle(int32(le.Uint32(rh[4:])))
+	if shared != h {
+		t.Fatalf("third open got handle %d, want the shared %d", shared, h)
+	}
+	if size := le.Uint32(rh[12:]); size != uint32(len(newData)) {
+		t.Fatalf("OPEN size = %d, want %d", size, len(newData))
+	}
+	if b, err := third.Read(shared, 0, len(newData)); err != nil || !bytes.Equal(b, newData) {
+		t.Fatalf("third read %q (%v), want %q", b, err, newData)
+	}
 }
 
 // An unchanged file is still shared (the reboot/VMC case), not reopened.
@@ -310,6 +414,11 @@ func TestSharedHandleClosedAfterOwnerExpires(t *testing.T) {
 // The in-game session keeps the card its loader opened when another console
 // shares the card and closes it after the loader has expired.
 func TestInheritedCardSurvivesOtherConsoleClosing(t *testing.T) {
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
+	if err != nil {
+		t.Skipf("no second loopback address: %v", err)
+	}
+	probe.Close()
 	e := newEnv(t, Config{IdleTTL: 500 * time.Millisecond})
 	e.file(t, "card.bin", make([]byte, 8192))
 	e.file(t, "game.iso", make([]byte, 4096))
@@ -375,5 +484,27 @@ func TestAppend(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(e.root, "log.txt")); string(b) != "abcdef" {
 		t.Fatalf("file = %q", b)
+	}
+}
+
+// A session that never opened or used a handle can't close it: that would
+// take another console's file away in the middle of a game.
+func TestCloseByNonOwnerRefused(t *testing.T) {
+	e := newEnv(t, Config{})
+	data := randBytes(31, 4096)
+	e.file(t, "a.iso", data)
+	addr := e.srv.DiscoveryAddr().String()
+	a := dial(t, addr, 0x7601, udpfs2client.Options{})
+	h := openFile(t, a, "a.iso")
+	b := dial(t, addr, 0x7602, udpfs2client.Options{})
+	if err := b.CloseFile(h); udpfs.ErrnoOf(err) != udpfs.EBADF {
+		t.Fatalf("close by a non-owner: %v, want EBADF", err)
+	}
+	got, err := a.Read(h, 0, len(data))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("owner read after the refused close: %v", err)
+	}
+	if err := a.CloseFile(h); err != nil {
+		t.Fatalf("close by the owner: %v", err)
 	}
 }

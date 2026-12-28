@@ -29,7 +29,6 @@ type BlockReader interface {
 func Open(path string, cacheSize int) interfaces.FileObject {
 	var br BlockReader
 	var err error
-	info := &common.CompressedInfo{}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch {
 	case slices.Contains(zso.Extensions, ext):
@@ -59,7 +58,7 @@ func Open(path string, cacheSize int) interfaces.FileObject {
 		cacheSize = 32
 	}
 
-	return NewCachedReader(br, cacheSize, info)
+	return NewCachedReader(br, cacheSize, br.Stat())
 }
 
 // Returns a slice of supported compression formats
@@ -137,7 +136,7 @@ func OpenFile(f *os.File, hostPath string, cacheSize int) interfaces.FileObject 
 	if cacheSize <= 0 {
 		cacheSize = 32
 	}
-	return NewCachedReader(br, cacheSize, &common.CompressedInfo{})
+	return NewCachedReader(br, cacheSize, br.Stat())
 }
 
 // GetStatFile is GetStat for an image the caller already opened. It

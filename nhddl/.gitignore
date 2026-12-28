@@ -94,4 +94,5 @@ $RECYCLE.BIN/
 /tests/test_cheats
 /tests/test_root
 /tests/test_modules
+/tests/test_titles
 /tests/test_nhddl.dSYM/

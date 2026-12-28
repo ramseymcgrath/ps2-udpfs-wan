@@ -1,8 +1,8 @@
 package metrics
 
 import (
-	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -138,7 +138,7 @@ func TestNSTATOnlyKnownPeers(t *testing.T) {
 	}
 	defer c.Close()
 
-	c.Write([]byte("NSTAT rtt=81 hit=120\n"))
+	c.Write([]byte("NSTAT srtt=81 hit=120\n"))
 	time.Sleep(200 * time.Millisecond)
 	if got := r.get(); len(got) != 0 {
 		t.Fatalf("unknown peer forwarded: %v", got)
@@ -146,7 +146,7 @@ func TestNSTATOnlyKnownPeers(t *testing.T) {
 	mu.Lock()
 	known = true
 	mu.Unlock()
-	c.Write([]byte("junk\r\nNSTAT rtt=81 hit=120\r\n"))
+	c.Write([]byte("junk\r\nNSTAT srtt=81 hit=120\r\n"))
 	deadline := time.Now().Add(2 * time.Second)
 	for len(r.get()) < 2 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -156,7 +156,7 @@ func TestNSTATOnlyKnownPeers(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	m := map[string]bool{got[0]: true, got[1]: true}
-	if !m["ps2.client.rtt|session:a1b2c3d4"] || !m["ps2.client.hit|session:a1b2c3d4"] {
+	if !m["ps2.client.srtt|session:a1b2c3d4"] || !m["ps2.client.hit|session:a1b2c3d4"] {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -188,21 +188,21 @@ func TestNSTATFraming(t *testing.T) {
 	r := &rec{}
 	l, c := newTestListener(t, r)
 	// Two terminated lines in one datagram (one CRLF): both accepted.
-	c.Write([]byte("NSTAT a=1\r\nNSTAT b=2\n"))
+	c.Write([]byte("NSTAT up=1\r\nNSTAT rd=2\n"))
 	if got := waitN(r, 2); len(got) != 2 {
 		t.Fatalf("two lines: %v", got)
 	}
 	time.Sleep(150 * time.Millisecond)
 	// The unterminated line is ignored, the terminated one before it is kept.
-	c.Write([]byte("NSTAT c=3\nNSTAT d=4 e="))
+	c.Write([]byte("NSTAT hit=3\nNSTAT miss=4 pf="))
 	got := waitN(r, 3)
 	time.Sleep(50 * time.Millisecond)
 	got = r.get()
-	if len(got) != 3 || got[2] != "ps2.client.c|session:a1b2c3d4" {
+	if len(got) != 3 || got[2] != "ps2.client.hit|session:a1b2c3d4" {
 		t.Fatalf("got %v", got)
 	}
 	time.Sleep(150 * time.Millisecond)
-	c.Write([]byte("NSTAT f=5"))
+	c.Write([]byte("NSTAT retx=5"))
 	time.Sleep(100 * time.Millisecond)
 	if got = r.get(); len(got) != 3 {
 		t.Fatalf("unterminated accepted: %v", got)
@@ -215,39 +215,33 @@ func TestNSTATFraming(t *testing.T) {
 func TestNSTATRateLimit(t *testing.T) {
 	r := &rec{}
 	l, c := newTestListener(t, r)
-	c.Write([]byte("NSTAT a=1\n"))
+	c.Write([]byte("NSTAT up=1\n"))
 	waitN(r, 1)
-	c.Write([]byte("NSTAT a=2\n")) // within 100 ms: dropped
+	c.Write([]byte("NSTAT up=2\n")) // within 100 ms: dropped
 	time.Sleep(50 * time.Millisecond)
 	if len(r.get()) != 1 || l.Stats().RateLimited != 1 {
 		t.Fatalf("got %v %+v", r.get(), l.Stats())
 	}
 	time.Sleep(150 * time.Millisecond)
-	c.Write([]byte("NSTAT a=3\n"))
+	c.Write([]byte("NSTAT up=3\n"))
 	if got := waitN(r, 2); len(got) != 2 {
 		t.Fatalf("after gap: %v", got)
 	}
 }
 
-func TestNSTATKeyCap(t *testing.T) {
+// A key the PS2 does not send never becomes a metric name.
+func TestNSTATUnknownKeyDropped(t *testing.T) {
 	r := &rec{}
 	l, c := newTestListener(t, r)
-	send := func(from, to int) {
-		line := "NSTAT"
-		for i := from; i < to; i++ {
-			line += fmt.Sprintf(" k%d=1", i)
-		}
-		c.Write([]byte(line + "\n"))
-		time.Sleep(150 * time.Millisecond)
+	c.Write([]byte("NSTAT bogus=1 up=2 " + strings.Repeat("k", 200) + "=3 ddepth=4\n"))
+	waitN(r, 2)
+	time.Sleep(50 * time.Millisecond)
+	got := r.get()
+	slices.Sort(got)
+	if want := []string{"ps2.client.ddepth|session:a1b2c3d4", "ps2.client.up|session:a1b2c3d4"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v", got)
 	}
-	send(0, 30)
-	send(30, 60)
-	send(60, 90) // only 4 new keys fit under 64
-	send(0, 5)   // existing keys still forwarded
-	if got := r.get(); len(got) != 64+5 {
-		t.Fatalf("forwarded %d", len(got))
-	}
-	if st := l.Stats(); st.KeysDropped != 26 {
+	if st := l.Stats(); st.KeysDropped != 2 {
 		t.Fatalf("stats %+v", st)
 	}
 }
@@ -255,14 +249,14 @@ func TestNSTATKeyCap(t *testing.T) {
 func TestNSTATChatterDoesNotCauseDrops(t *testing.T) {
 	r := &rec{}
 	l, c := newTestListener(t, r)
-	c.Write([]byte("NSTAT a=1\n"))
+	c.Write([]byte("NSTAT up=1\n"))
 	waitN(r, 1)
 	time.Sleep(120 * time.Millisecond)
 	for i := 0; i < 5; i++ { // console chatter, one unterminated
 		c.Write([]byte("[iop] hello world\n"))
 		c.Write([]byte("partial printf"))
 	}
-	c.Write([]byte("NSTAT a=2\n"))
+	c.Write([]byte("NSTAT up=2\n"))
 	if got := waitN(r, 2); len(got) != 2 {
 		t.Fatalf("got %v", got)
 	}
@@ -275,16 +269,16 @@ func TestNSTATGaugeCapPerDatagram(t *testing.T) {
 	r := &rec{}
 	l, c := newTestListener(t, r)
 	line := "NSTAT"
-	for k := 0; k < 32; k++ {
-		line += fmt.Sprintf(" k%d=1", k)
+	for k := range nstatKeys {
+		line += " " + k + "=1"
 	}
-	c.Write([]byte(strings.Repeat(line+"\n", 10))) // 320 gauges, 32 distinct keys
+	c.Write([]byte(strings.Repeat(line+"\n", 10))) // 290 gauges
 	waitN(r, 64)
 	time.Sleep(150 * time.Millisecond)
 	if n := len(r.get()); n != maxGaugesPerDatagram {
 		t.Fatalf("forwarded %d, want %d", n, maxGaugesPerDatagram)
 	}
-	if st := l.Stats(); st.GaugesDropped != 256 {
+	if st := l.Stats(); st.GaugesDropped != 226 {
 		t.Fatalf("stats %+v", st)
 	}
 }

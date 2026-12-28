@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/pcm720/udpfsd/udpfs"
 )
 
 // symlinkRoot builds an FS root holding symlinks that lead out of it, and
@@ -110,5 +112,39 @@ func TestFollowSymlinksOptIn(t *testing.T) {
 			continue
 		}
 		be.Close(h)
+	}
+}
+
+// With -follow-symlinks a listing gives a symlink's target, as GETSTAT does,
+// and leaves out one that leads nowhere.
+func TestFollowSymlinksListing(t *testing.T) {
+	be, root, _ := symlinkRoot(t, WithFollowSymlinks())
+	if err := os.Symlink("nowhere", filepath.Join(root, "DVD", "broken")); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := be.Open("DVD", os.O_RDONLY, true)
+	if err != nil || d <= 0 {
+		t.Fatal(d, err)
+	}
+	defer be.Close(d)
+	listed := map[string]udpfs.StatInfo{}
+	for {
+		ok, name, st, err := be.Dread(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			break
+		}
+		listed[name] = st
+	}
+	if st := listed["x.txt"]; st.Mode != udpfs.FIO_S_IFREG || st.Size != uint32(len("host secret")) {
+		t.Errorf("x.txt listed as %+v", st)
+	}
+	if st := listed["inside"]; st.Mode != udpfs.FIO_S_IFDIR {
+		t.Errorf("inside listed as %+v", st)
+	}
+	if _, ok := listed["broken"]; ok {
+		t.Error("a broken symlink is listed")
 	}
 }

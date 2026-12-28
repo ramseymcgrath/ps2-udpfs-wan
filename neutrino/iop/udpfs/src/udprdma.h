@@ -53,8 +53,8 @@ void udprdma_destroy(udprdma_socket_t *s);
 void udprdma_config(udprdma_socket_t *s, uint32_t server_ip, uint16_t server_port, const uint8_t *key);
 
 /*
- * Draw the session id, probe the payload (1408/1280/1152, or only
- * max_payload_hint if non-zero) with HELLOs to broadcast:62976 (or to the
+ * Draw the session id, probe the payload (hint or 1408, then smaller
+ * standard sizes) with HELLOs to broadcast:62976 (or to the
  * server set with udprdma_config) and block until the server answers or
  * timeout_ms passes (0 = no limit). While waiting it logs
  * "udprdma: waiting for server" every 10 s.

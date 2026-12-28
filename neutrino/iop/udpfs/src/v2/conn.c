@@ -11,7 +11,7 @@
 #define SLOT_ZOMBIE 4 /* taken/canceled, request packets still unacked */
 
 /* txhdr holds a DATA header with the app header, or a signed HELLO. */
-typedef char txhdr_fits_hello[(W2_DATA_HDR_LEN + CONN_MAX_HDR + 8 >= W2_HELLO_LEN + W2_AUTH_LEN) ? 1 : -1];
+typedef char txhdr_fits_hello[(W2_DATA_HDR_LEN + CONN_MAX_HDR + W2_TOKEN_LEN >= W2_HELLO_LEN + W2_AUTH_LEN) ? 1 : -1];
 
 #define ID_MASK W2_MAX_REQUEST_ID
 #define WIN_MASK (CONN_TX_WIN - 1)
@@ -163,10 +163,12 @@ static void fail_all(conn_t *c, int32_t err)
 }
 
 static void adopt(conn_t *c, uint8_t epoch, uint16_t p, uint32_t ip, uint16_t port, int resumed,
-                  uint32_t now)
+                  uint16_t flags, uint32_t now)
 {
     int was = c->state, i;
     c->epoch = epoch;
+    c->token_on = c->auth_on && (flags & W2_HELLO_ACK_TOKEN);
+    c->token_pending = c->token_on;
     c->payload = p;
     c->peer_ip = ip;
     c->peer_port = port;
@@ -206,7 +208,6 @@ static void begin_resume(conn_t *c, uint32_t now)
     c->upprobing = 0;
     c->hello_epoch = (uint8_t)(c->epoch + 1);
     c->resume_p = c->payload;
-    c->resume_step = 0;
     c->resume_rounds = 0;
     c->holding = 0;
     c->hello_start_us = now;
@@ -257,6 +258,9 @@ void conn_start(conn_t *c, uint16_t hint)
             hint = probe_sizes[0];
         c->sizes[0] = hint & ~3u; /* packet data stays word-aligned */
         c->nsizes = 1;
+        for (i = 1; i < CONN_NPROBE; i++)
+            if (probe_sizes[i] < c->sizes[0])
+                c->sizes[c->nsizes++] = probe_sizes[i];
     } else {
         for (i = 0; i < CONN_NPROBE; i++)
             c->sizes[i] = probe_sizes[i];
@@ -430,7 +434,7 @@ static void rx_data(conn_t *c, void *rx, const uint8_t *h, uint32_t len, uint32_
     accept_seq(c, &d, now);
     if (s->rx_first && s->rx_fin && s->rx_bytes == s->rx_end) {
         s->state = SLOT_DONE;
-        s->err = s->rx_short ? CONN_ESHORT : 0;
+        s->err = s->rx_short || s->rx_end > s->rcap ? CONN_ESHORT : 0;
         s->tx_pending = 0;
         done_add(c, s->id);
         if (s->mutating)
@@ -553,7 +557,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
     if (c->state == CONN_S_PROBING && c->confirming) {
         /* Answer to the confirm HELLO: the session is fresh, not resumed. */
         if (hh.epoch == c->hello_epoch && p == c->best_p && ok_len)
-            adopt(c, hh.epoch, p, ip, port, 0, now);
+            adopt(c, hh.epoch, p, ip, port, 0, hh.flags, now);
     } else if (c->state == CONN_S_PROBING) {
         for (i = 0; i < 8 && i < (int)c->probes; i++)
             if (c->sent_epoch[i] == hh.epoch && c->sent_p[i] == p)
@@ -569,7 +573,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
         }
         if (c->best_epoch == c->hello_epoch) {
             /* The newest probe was answered: adopt at once. */
-            adopt(c, c->best_epoch, c->best_p, c->best_ip, c->best_port, 0, now);
+            adopt(c, c->best_epoch, c->best_p, c->best_ip, c->best_port, 0, hh.flags, now);
         } else if (!c->settling) {
             /* Wait one interval for the newer probe's answer. */
             c->settling = 1;
@@ -584,7 +588,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
             port != c->peer_port)
             goto out;
         c->st.upprobe_ok++;
-        adopt(c, hh.epoch, p, ip, port, 1, now);
+        adopt(c, hh.epoch, p, ip, port, 1, hh.flags, now);
         if (!(hh.flags & W2_HELLO_FLAG_RESUMED)) {
             /* The server lost the session (R14b): handle it as a resume does. */
             c->st.sessions_lost++;
@@ -596,7 +600,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
             goto out;
         if (!(hh.flags & W2_HELLO_FLAG_RESUMED)) {
             /* resumed = 0 for this epoch, even during the hold: lost. */
-            adopt(c, hh.epoch, p, ip, port, 0, now);
+            adopt(c, hh.epoch, p, ip, port, 0, hh.flags, now);
         } else if (!c->holding) {
             /* resumed = 1: hold the re-issue one interval, so a resumed = 0
              * for the same epoch (a restarted server's first answer,
@@ -605,6 +609,7 @@ static void rx_hello(conn_t *c, const uint8_t *h, uint32_t len, uint32_t ip, uin
             c->holding = 1;
             c->hold_us = now + CONN_HELLO_INTERVAL_US;
             c->hold_p = p;
+            c->hold_flags = hh.flags;
             c->hold_ip = ip;
             c->hold_port = port;
             c->pending_wake |= CONN_WAKE_NET;
@@ -665,6 +670,8 @@ static void build_ack(conn_t *c, uint16_t trig, uint16_t cum, uint32_t lo, uint3
     a.sack_hi = hi;
     a.epoch = c->epoch;
     t->hlen = (uint32_t)w2_ack_encode(c->txhdr, &a);
+    if (c->token_on)
+        t->hlen += w2_token_encode(c->txhdr + t->hlen, c->token);
     t->ip = c->peer_ip;
     t->port = c->peer_port;
     t->data = NULL;
@@ -686,7 +693,7 @@ static void hello_build(conn_t *c, w2_hello_t *h, txd_t *t)
         t->dlen = h->pad_len;
         return;
     }
-    h->flags |= W2_HELLO_FLAG_AUTH;
+    h->flags |= W2_HELLO_FLAG_AUTH | W2_HELLO_FLAG_TOKEN;
     w2_hello_encode(c->txhdr, h);
     memcpy(c->txhdr + W2_HELLO_LEN, c->auth_id, W2_AUTH_ID_LEN);
     memset(c->txhdr + W2_HELLO_LEN + W2_AUTH_ID_LEN, 0, W2_AUTH_TAG_LEN);
@@ -722,6 +729,18 @@ static void hello_sign(conn_t *c)
     memcpy(c->txhdr + W2_HELLO_LEN + W2_AUTH_ID_LEN, mac, W2_AUTH_TAG_LEN);
 }
 
+static void derive_token(conn_t *c, uint8_t epoch)
+{
+    uint8_t msg[10 + 4 + 1 + W2_AUTH_ID_LEN] = "udpfs2-pkt";
+    uint8_t mac[HS_DIGEST_LEN];
+
+    w2_put32(msg + 10, c->session_id);
+    msg[14] = epoch;
+    memcpy(msg + 15, c->auth_id, W2_AUTH_ID_LEN);
+    hs_hmac(&c->auth_work, c->auth_key, CONN_AUTH_KEY_LEN, msg, sizeof(msg), mac);
+    memcpy(c->token, mac, W2_TOKEN_LEN);
+}
+
 static void build_data(conn_t *c, uint16_t seq, const conn_txpkt_t *p, txd_t *t)
 {
     const conn_slot_t *s = &c->slots[p->slot];
@@ -741,6 +760,8 @@ static void build_data(conn_t *c, uint16_t seq, const conn_txpkt_t *p, txd_t *t)
         d.flags = p->flags;
     }
     t->hlen = (uint32_t)w2_data_encode(c->txhdr, &d);
+    if (c->token_on)
+        t->hlen += w2_token_encode(c->txhdr + t->hlen, c->token);
     if (d.hdr_words) {
         memcpy(c->txhdr + t->hlen, s->hdr, (uint32_t)d.hdr_words * 4);
         t->hlen += (uint32_t)d.hdr_words * 4;
@@ -751,8 +772,7 @@ static void build_data(conn_t *c, uint16_t seq, const conn_txpkt_t *p, txd_t *t)
     t->port = c->peer_port;
 }
 
-/* Unanswered resume: next probe size, cycling 1408 -> 1280 -> 1152 -> 1408
- * (or the hint), so a long outage does not pin the session low. */
+/* Cycle through the probe sizes so a long outage does not pin the session low. */
 static uint16_t next_cycle(const conn_t *c, uint16_t p)
 {
     int i;
@@ -808,12 +828,11 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
                     c->sent_epoch[c->probes % 8] = c->hello_epoch;
                     c->sent_p[c->probes % 8] = p;
                     c->probes++;
-                } else if (tdiff(now, c->hello_start_us) >=
-                           (int32_t)((c->resume_step + 1) * CONN_REPROBE_US)) {
+                } else if (tdiff(now, c->hello_start_us) >= (int32_t)CONN_REPROBE_US) {
                     /* No answer for 3 s. The server may have restarted with a
                      * lower cap, or adopted a later probe epoch than we know
                      * (slow settle). Try the next payload, epoch + 1 (max + 8). */
-                    c->resume_step++;
+                    c->hello_start_us = now;
                     c->resume_p = next_cycle(c, c->resume_p);
                     if ((uint8_t)(c->hello_epoch - c->epoch) < CONN_RESUME_MAX_ADVANCE)
                         c->hello_epoch++;
@@ -882,7 +901,7 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
         if (best) {
             uint16_t seq = c->next_seq;
             conn_txpkt_t *p = &c->ring[seq & WIN_MASK];
-            uint32_t n = c->payload;
+            uint32_t n = c->payload - (c->token_on ? W2_TOKEN_LEN : 0);
             memset(p, 0, sizeof(*p));
             p->used = 1;
             p->slot = (uint8_t)slot_index(c, best);
@@ -903,6 +922,8 @@ static int next_tx(conn_t *c, uint32_t now, txd_t *t)
             }
             p->first_us = p->last_us = now;
             best->tx_unacked++;
+            if (seq == c->una)
+                c->last_progress_us = now; /* RFC 6298 5.1: start the RTO timer */
             c->next_seq = w2_seq_add(seq, 1);
             c->st.data_tx++;
             build_data(c, seq, p, t);
@@ -963,7 +984,7 @@ static uint32_t run_timers(conn_t *c, uint32_t now)
         if (c->holding) {
             if (due(now, c->hold_us)) {
                 /* No resumed = 0 within the hold: re-issue (R14d). */
-                adopt(c, c->hello_epoch, c->hold_p, c->hold_ip, c->hold_port, 1, now);
+                adopt(c, c->hello_epoch, c->hold_p, c->hold_ip, c->hold_port, 1, c->hold_flags, now);
                 return 0;
             }
             CONSIDER(c->hold_us);
@@ -1060,7 +1081,18 @@ uint32_t conn_poll(conn_t *c)
         now = c->ops.now_us(c->ops.ctx);
         enter(c);
         t.sign = 0;
-        while (next_tx(c, now, &t)) {
+        for (;;) {
+            /* RX can adopt an epoch while send or the hash runs unlocked. */
+            if (c->token_pending) {
+                uint8_t epoch = c->epoch;
+                c->token_pending = 0;
+                leave(c);
+                derive_token(c, epoch);
+                enter(c);
+                continue;
+            }
+            if (!next_tx(c, now, &t))
+                break;
             c->last_tx_us = now;
             leave(c);
             if (t.sign) {

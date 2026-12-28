@@ -43,10 +43,9 @@ static int udpfs_bd_read(struct block_device *bd, uint64_t sector, void *buffer,
     if (ret < 0) {
         M_DEBUG("udpfs_bd: read failed\n");
         bdm_disconnect_bd(&g_udpbd);
-        return ret;
     }
 
-    return count;
+    return ret;
 }
 
 

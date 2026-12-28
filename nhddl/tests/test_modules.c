@@ -5,6 +5,7 @@
 #define fileXioExit() (void)0
 #include "../src/devices/init.c"
 #include <assert.h>
+#include <sys/stat.h>
 
 // The drivers' data isn't needed, only an address and a size for each one
 #define IRX(mod)                                                                                                                                     \
@@ -81,7 +82,30 @@ static void restart(const char *first, const char *second) {
   missing[1] = second;
 }
 
+// Returns the address read from a memory card's IPCONFIG.DAT, or "" if it was refused
+static const char *ipFrom(const char *contents) {
+  FILE *f = fopen("mc0:/SYS-CONF/IPCONFIG.DAT", "wb");
+  assert(f && fputs(contents, f) >= 0 && !fclose(f));
+  LAUNCHER_OPTIONS.udpfsIp[0] = '\0';
+  int res = parseIPConfig();
+  assert(res > 0 ? res == (int)strlen(LAUNCHER_OPTIONS.udpfsIp) : !LAUNCHER_OPTIONS.udpfsIp[0]);
+  return LAUNCHER_OPTIONS.udpfsIp;
+}
+
+static void testIPConfig(void) {
+  assert(!mkdir("mc0:", 0777) && !mkdir("mc0:/SYS-CONF", 0777));
+  assert(!strcmp(ipFrom("192.168.100.200 255.255.255.0 192.168.100.1\n"), "192.168.100.200"));
+  assert(!strcmp(ipFrom("192.168.100.200"), "192.168.100.200"));
+  assert(!strcmp(ipFrom("192.168.0.10 255.255.255.0 192.168.0.1\n"), "192.168.0.10"));
+  assert(!strcmp(ipFrom("10.0.0.5\r\n"), "10.0.0.5"));
+  assert(!*ipFrom("10.0.0.5"));
+  assert(!*ipFrom(""));
+  assert(!*ipFrom(" 10.0.0.5 255.255.255.0"));
+  assert(!*ipFrom("192.168.100.2000 255.255.255.0"));
+}
+
 int main(void) {
+  testIPConfig();
   // With a hard drive
   restart(NULL, NULL);
   assert(!initModules(MODE_ATA | MODE_USB) && LAUNCHER_OPTIONS.mode == (MODE_ATA | MODE_USB));

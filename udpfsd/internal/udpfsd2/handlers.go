@@ -99,9 +99,9 @@ const (
 
 // handleEntry tracks a server-wide handle. Handle numbers are global (the EE
 // loader opens files and hands the handles to the in-game module, which runs
-// its own session), so any session may use any handle. owners is every
-// session (peer) that opened or used the handle. Idle GC of a peer removes it
-// from owners, and the handle closes only when no owner is left (see
+// its own session). Only the same console can take over a handle without
+// opening the file. owners records each session that opened or used the
+// handle. Idle GC closes the handle only when no owner is left (see
 // releasePeer). Virtual files are private to the peer that opened them.
 // Keying by *peer keeps a GC'd session from closing handles of a new session
 // that reuses its session_id.
@@ -131,6 +131,13 @@ type handleTable struct {
 	nextVirtual int32
 }
 
+func (p *peer) sameConsole(q *peer) bool {
+	if p.srv.cfg.Keys != nil {
+		return p.dev == q.dev
+	}
+	return p.addr.Load().IP.Equal(q.addr.Load().IP)
+}
+
 // use validates handle h for peer p and records p as an owner. Handle 0 is
 // the block device and always passes (the backend rejects it if there is
 // none). Any other handle must have been opened through this server, and a
@@ -145,12 +152,18 @@ func (t *handleTable) use(h int32, p *peer) (*handleEntry, bool) {
 	if e == nil {
 		return nil, false
 	}
-	if e.data != nil {
-		_, owns := e.owners[p]
-		return e, owns
+	if _, owns := e.owners[p]; owns {
+		return e, true
 	}
-	e.owners[p] = struct{}{}
-	return e, true
+	if e.data == nil {
+		for owner := range e.owners {
+			if p.sameConsole(owner) {
+				e.owners[p] = struct{}{}
+				return e, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // execute runs one request for peer p and builds its reply.
@@ -350,23 +363,13 @@ func (s *Server) handleDread(p *peer, req []byte) reply {
 	if h == udpfs.BlockDeviceHandle {
 		return header(-udpfs.EIO, false)
 	}
-	t := &s.handles
-	t.mu.Lock()
-	e := t.m[h]
-	if e == nil {
-		t.mu.Unlock()
+	e, ok := s.handles.use(h, p)
+	if !ok {
 		return header(-udpfs.EBADF, false)
 	}
 	if e.data != nil {
-		_, owns := e.owners[p]
-		t.mu.Unlock()
-		if !owns {
-			return header(-udpfs.EBADF, false)
-		}
 		return header(-udpfs.ENOTDIR, false)
 	}
-	e.owners[p] = struct{}{}
-	t.mu.Unlock()
 	root := e.isDir && sharePath(e.path) == "."
 
 	e.dreadMu.Lock()
@@ -439,9 +442,11 @@ func pathAt(b []byte, at int) (string, bool) {
 }
 
 // handleCurrency is implemented by an FS that can tell whether an open
-// handle still refers to the file now at its path (fs.Backend does).
+// handle still refers to the file now at its path, and stat the file a handle
+// holds (fs.Backend does).
 type handleCurrency interface {
 	HandleIsCurrent(handle int32, path string) bool
+	HandleStat(handle int32) (udpfs.StatInfo, error)
 }
 
 func (s *Server) handleOpen(p *peer, full []byte) reply {
@@ -483,7 +488,14 @@ func (s *Server) handleOpen(p *peer, full []byte) reply {
 				e.refs++
 				e.owners[p] = struct{}{}
 				t.mu.Unlock()
-				st, _ := s.cfg.FS.Getstat(path)
+				// The reply describes this handle. A lookup by path could
+				// find an older one still open on a replaced file.
+				var st udpfs.StatInfo
+				if cur != nil {
+					st, _ = cur.HandleStat(h)
+				} else {
+					st, _ = s.cfg.FS.Getstat(path)
+				}
 				return reply{hdr: udpfs.PackOpenReply(h, st)}
 			}
 		}
@@ -537,7 +549,8 @@ func (s *Server) closeReplaced(p *peer, path string, flag int) {
 }
 
 // closeHandle handles CLOSE: the handle is closed when its last open is, or
-// when no other session owns it.
+// when no other session owns it. Only an owner may close it (-EBADF for
+// anyone else), so one console can't close another's file by its number.
 // A handle this server does not know is -EBADF (never passed to the FS,
 // which may have reused the slot for another file).
 func (s *Server) closeHandle(p *peer, h int32) int32 {
@@ -551,11 +564,11 @@ func (s *Server) closeHandle(p *peer, h int32) int32 {
 		t.mu.Unlock()
 		return -udpfs.EBADF
 	}
+	if _, owns := e.owners[p]; !owns {
+		t.mu.Unlock()
+		return -udpfs.EBADF
+	}
 	if e.data != nil {
-		if _, owns := e.owners[p]; !owns {
-			t.mu.Unlock()
-			return -udpfs.EBADF
-		}
 		delete(t.m, h)
 		t.mu.Unlock()
 		return 0
@@ -578,20 +591,19 @@ func (s *Server) closeHandle(p *peer, h int32) int32 {
 
 // releasePeer removes p from every handle's owners (session idle GC,
 // eviction) and closes the handles nobody else owns. R27: its handles pass to
-// every live session from the same client IP, except for files it was
+// every live session from the same console, except for files it was
 // replacing, which that session has to start over. The EE loader's session (udpfs_ioman) opens the ISO and
 // the VMC, then goes quiet once the game runs. The in-game session
 // (udpfs_fhi) may not touch the VMC for longer than IdleTTL, and the next
 // save must not hit -EBADF. s.mu is held across the transfer so a live
 // session is not dropped (and released) half way through it.
 func (s *Server) releasePeer(p *peer) {
-	ip := p.addr.Load().IP
 	t := &s.handles
 	var hs []int32
 	s.mu.Lock()
 	var heirs []*peer
 	for _, q := range s.peers {
-		if q != p && q.addr.Load().IP.Equal(ip) {
+		if q != p && p.sameConsole(q) {
 			heirs = append(heirs, q)
 		}
 	}

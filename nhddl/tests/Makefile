@@ -1,5 +1,5 @@
 # Host tests (no PS2 SDK). Run with make -C nhddl/tests.
-# test_nhddl, test_cards, test_ps1, test_sync, test_covers, test_cheats, test_root and test_modules run against temporary directories standing in for PS2 devices.
+# test_nhddl, test_cards, test_ps1, test_sync, test_covers, test_cheats, test_root, test_modules and test_titles run against temporary directories standing in for PS2 devices.
 CC ?= cc
 CFLAGS ?= -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
 # Link GCC's sanitizer first even on hosts with preloaded libraries.
@@ -51,13 +51,18 @@ test_modules: test_modules.c ../src/devices/init.c ../include/*.h ../include/*/*
 	$(CC) $(CFLAGS) -Wno-sign-compare -Wno-unused-parameter -ffunction-sections -fdata-sections $(LDFLAGS) $(DROP_UNUSED) \
 	  -Istubs -I../include -o $@ test_modules.c
 
-run: test_plays test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules
+# Includes iso.c and options.c
+test_titles: test_titles.c ../src/devices/iso.c ../src/options.c ../include/*.h ../include/*/*.h stubs/*.h
+	$(CC) $(CFLAGS) -Wno-sign-compare -Wno-empty-body -Wno-unterminated-string-initialization -ffunction-sections -fdata-sections $(LDFLAGS) $(DROP_UNUSED) \
+	  -Istubs -I../include -o $@ test_titles.c
+
+run: test_plays test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules test_titles
 	./test_plays
-	@for test in test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules; do \
+	@for test in test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules test_titles; do \
 	  dir=$$(mktemp -d) && (cd "$$dir" && "$(CURDIR)/$$test"); res=$$?; rm -rf "$$dir"; [ $$res = 0 ] || exit 1; \
 	done
 
 clean:
-	rm -rf test_plays test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules *.dSYM
+	rm -rf test_plays test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules test_titles *.dSYM
 
 .PHONY: all run clean

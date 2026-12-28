@@ -4,6 +4,7 @@
 package udprdma2
 
 import (
+	"crypto/hmac"
 	"encoding/binary"
 	"errors"
 )
@@ -22,6 +23,10 @@ const (
 	FlagFIN   = 1
 	FlagFIRST = 2
 
+	HelloFlagToken    = 4 // signed HELLO offers packet tokens
+	HelloAckFlagToken = 8 // HELLO_ACK accepts the offer for this epoch
+	PacketTokenLen    = 8
+
 	DataHdrLen = 14 // base + data header
 	MaxWindow  = 1024
 	// MaxRequestID: request_id is 24 bits. The top byte of the DATA u32 at
@@ -30,6 +35,7 @@ const (
 
 	helloHdrLen = 22 // base + 20
 	ackLen      = 16 // base + 14
+	maxAppHdr   = 60 // 15 words
 	seqMask     = 0x0FFF
 )
 
@@ -39,6 +45,43 @@ var (
 	ErrData  = errors.New("udprdma2: data length exceeds packet")
 	le       = binary.LittleEndian
 )
+
+// PacketToken is the first 8 bytes of HMAC-SHA-256(key, "udpfs2-pkt" ||
+// session_id LE32 || epoch byte || device id). When negotiated, client DATA
+// and ACK carry it after the fixed header, before any app header. It counts
+// against MaxPayload but not hdr_words or data_len. Server packets omit it.
+type PacketToken [PacketTokenLen]byte
+
+func tokenOffset(b []byte) int {
+	if b[0]&0xf == TypeAck {
+		return ackLen
+	}
+	return DataHdrLen
+}
+
+// Attach returns a copy of a marshaled client DATA or ACK with its token.
+func (t PacketToken) Attach(b []byte) []byte {
+	n := tokenOffset(b)
+	out := make([]byte, len(b)+PacketTokenLen)
+	copy(out, b[:n])
+	copy(out[n:], t[:])
+	copy(out[n+PacketTokenLen:], b[n:])
+	return out
+}
+
+// Strip verifies a client DATA or ACK before Parse. Move only the fixed
+// header in the receive buffer, leaving the app header and data in place.
+func (t PacketToken) Strip(b []byte) ([]byte, bool) {
+	if len(b) < 2 {
+		return nil, false
+	}
+	n := tokenOffset(b)
+	if len(b) < n+PacketTokenLen || !hmac.Equal(b[n:n+PacketTokenLen], t[:]) {
+		return nil, false
+	}
+	copy(b[PacketTokenLen:], b[:n])
+	return b[PacketTokenLen:], true
+}
 
 type Hello struct {
 	Ack                bool
@@ -95,7 +138,7 @@ func MarshalHello(h Hello) []byte {
 // from len(AppHdr) (HdrWords is ignored). Panics on malformed input,
 // including a RequestID wider than 24 bits.
 func MarshalData(d Data) []byte {
-	if len(d.AppHdr)%4 != 0 || len(d.AppHdr) > 60 {
+	if len(d.AppHdr)%4 != 0 || len(d.AppHdr) > maxAppHdr {
 		panic("udprdma2: AppHdr length must be a multiple of 4 and <= 60")
 	}
 	if len(d.AppHdr) > 0 && d.Flags&FlagFIRST == 0 {
@@ -167,7 +210,7 @@ func Parse(b []byte) (typ uint8, seq uint16, v any, err error) {
 			HdrWords:  b[12],
 			Flags:     b[13],
 		}
-		if d.HdrWords != 0 && d.Flags&FlagFIRST == 0 {
+		if int(d.HdrWords) > maxAppHdr/4 || (d.HdrWords != 0 && d.Flags&FlagFIRST == 0) {
 			return typ, seq, nil, ErrData
 		}
 		dl := int(le.Uint16(b[10:]))

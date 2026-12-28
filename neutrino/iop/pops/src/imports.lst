@@ -70,6 +70,7 @@ thevent_IMPORTS_end
 
 thsemap_IMPORTS_start
 I_CreateSema
+I_DeleteSema
 I_SignalSema
 I_iSignalSema
 I_WaitSema

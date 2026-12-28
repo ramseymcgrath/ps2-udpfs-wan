@@ -27,6 +27,7 @@ static struct {
     int64_t size;
     uint8_t *written;  /* what WRITEs put in the file */
     int open_result;   /* < 0: refuse the OPEN with this errno */
+    int result_delta, length_delta;
     int lose_session;  /* this many requests find the session lost */
     int restart;       /* handles start at 1 again after a loss */
     int32_t valid_from; /* handles below this are from an older session */
@@ -37,8 +38,12 @@ static struct {
 
 int DelayThread(int usec)
 {
+#ifdef FEATURE_UDPFS_IOMAN
     (void)usec;
     CHECK(0);
+#else
+    CHECK(usec > 0);
+#endif
     return 0;
 }
 
@@ -248,9 +253,11 @@ static int fileserver_call(uint8_t type, const void *hdr, const void *data, void
             for (i = 0; i < (uint32_t)res.result; i++)
                 ((uint8_t *)buf)[i] = (uint8_t)((offset + i) * 7 + ((offset + i) >> 16));
         }
+        int n = res.result > 0 ? res.result : 0;
+        res.result += fileserver.result_delta;
         memcpy(reply, &res, sizeof(res));
         *reply_len = sizeof(res);
-        return res.result > 0 ? res.result : 0;
+        return n + fileserver.length_delta;
     }
     case UDPFS_MSG_WRITE_REQ: {
         const udpfs_msg_rw_req_v2_t *req = hdr;
@@ -260,7 +267,7 @@ static int fileserver_call(uint8_t type, const void *hdr, const void *data, void
             CHECK_EQ(fileserver.open_flags & FIO_O_WRONLY, FIO_O_WRONLY);
             CHECK(req->offset_lo + req->size <= fileserver.size);
             memcpy(fileserver.written + req->offset_lo, data, req->size);
-            res.result = req->size;
+            res.result = req->size + fileserver.result_delta;
         }
         memcpy(reply, &res, sizeof(res));
         *reply_len = sizeof(res);
@@ -372,6 +379,7 @@ int udprdma_call(udprdma_socket_t *s, const void *hdr, uint32_t hdr_len,
     }
 }
 
+#ifdef FEATURE_UDPFS_IOMAN
 static void reset_requests(void)
 {
     memset(requests, 0, sizeof(requests));
@@ -557,6 +565,28 @@ static void expect_read(int32_t handle, int64_t offset, int size)
     for (i = 0; i < size; i++)
         wrong += buf[i] != (uint8_t)((offset + i) * 7 + ((offset + i) >> 16));
     CHECK_EQ(wrong, 0);
+}
+
+static void test_invalid_transfer_counts(void)
+{
+    uint8_t buf[16] = {0}, file[16];
+    int32_t h;
+    fileserver_start(sizeof(file));
+    fileserver.written = file;
+    h = open_file("a.bin", FIO_O_RDWR);
+    fileserver.length_delta = -1;
+    CHECK_EQ(udpfs_core_read(h, buf, 8), -EIO);
+    fileserver.length_delta = 0;
+    fileserver.result_delta = -8;
+    CHECK_EQ(udpfs_core_read(h, buf, 8), -EIO);
+    fileserver.result_delta = 1;
+    fileserver.length_delta = 1;
+    CHECK_EQ(udpfs_core_read(h, buf, 8), -EIO);
+    CHECK_EQ(udpfs_core_lseek(h, 0, SEEK_CUR), 0);
+    CHECK_EQ(udpfs_core_lseek(h, 0, SEEK_SET), 0);
+    CHECK_EQ(udpfs_core_write(h, buf, 8), -EIO);
+    CHECK_EQ(udpfs_core_lseek(h, 0, SEEK_CUR), 0);
+    CHECK_EQ(udpfs_core_close(h), 0);
 }
 
 /* The session is lost while the file is idle: the next read goes on */
@@ -777,6 +807,7 @@ int main(void)
     RUN(test_slots);
     RUN(test_malformed);
     RUN(test_iso_boot);
+    RUN(test_invalid_transfer_counts);
     RUN(test_reopen_idle);
     RUN(test_reopen_during_read);
     RUN(test_reopen_reused_handles);
@@ -791,3 +822,80 @@ int main(void)
     udpfs_core_exit();
     return DONE("core");
 }
+#else
+static udpfs_msg_result_reply_t *posted;
+static uint32_t posts, waits;
+
+int udprdma_post_recv_wait(udprdma_socket_t *s, uint32_t *id, void *buf, uint32_t size,
+                           void *hdr, uint32_t hsize, uint32_t timeout_ms)
+{
+    CHECK(s == &socket);
+    if (buf) {
+        CHECK_EQ(size, 1024);
+    } else {
+        CHECK(!size && timeout_ms > 0);
+    }
+    CHECK_EQ(hsize, sizeof(*posted));
+    posted = hdr;
+    *id = ++posts;
+    return UDPRDMA_OK;
+}
+
+int udprdma_send_msg(udprdma_socket_t *s, uint32_t id, const void *hdr, uint32_t hsize,
+                     const void *data, uint32_t size, uint32_t flags)
+{
+    const udpfs_msg_bread_req_t *req = hdr;
+    CHECK(s == &socket && id == posts && !data && !size && !flags);
+    CHECK_EQ(hsize, sizeof(*req));
+    CHECK_EQ(req->msg_type, UDPFS_MSG_BREAD_REQ);
+    CHECK_EQ(req->handle, posts > 2 ? 0 : -1);
+    CHECK_EQ(req->sector_count, posts > 2 ? 2 : 0);
+    return UDPRDMA_OK;
+}
+
+int udprdma_wait_recv(udprdma_socket_t *s, uint32_t id, uint32_t timeout_ms, uint32_t *len)
+{
+    CHECK(s == &socket && id == posts);
+    if (posts <= 2)
+        CHECK(timeout_ms > 0);
+    if (++waits == 1)
+        return UDPRDMA_ERR_TIMEOUT;
+    if (waits == 2) {
+        CHECK_EQ(id, 1);
+        lose_session();
+        return UDPRDMA_ERR_SESSION;
+    }
+    posted->msg_type = UDPFS_MSG_RESULT_REPLY;
+    posted->result = posts > 2 ? 512 : -EBADF;
+    *len = sizeof(*posted);
+    return posts > 2 ? 512 : 0;
+}
+
+int udprdma_cancel_recv(udprdma_socket_t *s, uint32_t id)
+{
+    (void)s;
+    (void)id;
+    CHECK(0);
+    return 0;
+}
+
+int main(void)
+{
+    CHECK_EQ(udpfs_core_init(), 0);
+    CHECK_EQ(posts, 2);
+    CHECK_EQ(socket.gen, 1);
+    CHECK(udpfs_core_handle_ok(0));
+    CHECK(udpfs_core_handle_ok(7));
+    CHECK(!udpfs_core_handle_ok(-1));
+#ifdef FEATURE_UDPFS_BD
+    {
+        uint8_t buf[1024];
+        CHECK_EQ(udpfs_core_bread(0, 0, buf, 2, 512), 1);
+    }
+#endif
+    lose_session();
+    CHECK(!udpfs_core_handle_ok(0));
+    CHECK(!udpfs_core_handle_ok(7));
+    return DONE("in-game core");
+}
+#endif

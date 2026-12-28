@@ -25,6 +25,15 @@
 
 #define W2_HELLO_FLAG_RESUMED 1 /* HELLO_ACK flags bit0 */
 #define W2_HELLO_FLAG_AUTH    2 /* HELLO flags bit1: the padding starts with an auth block */
+#define W2_HELLO_FLAG_TOKEN   4 /* signed HELLO offers packet tokens */
+#define W2_HELLO_ACK_TOKEN    8 /* HELLO_ACK accepts the offer for this epoch */
+
+/* When negotiated, client DATA and ACK carry the first 8 bytes of
+ * HMAC-SHA-256(key, "udpfs2-pkt" || session_id LE32 || epoch byte || device id)
+ * just after the fixed header, before any app header. They count against
+ * the DATA payload budget but neither hdr_words nor data_len includes them.
+ * Server packets never carry a token. */
+#define W2_TOKEN_LEN 8
 
 /* Auth block, the first W2_AUTH_LEN bytes of a HELLO's padding:
  *   device id (8 bytes: the adapter's MAC, then two zero bytes)
@@ -37,7 +46,7 @@
 
 #define W2_BASE_LEN      2
 #define W2_HELLO_LEN     22 /* incl. base, excl. the pad_len bytes of padding */
-#define W2_DATA_HDR_LEN  14 /* incl. base, payload starts here */
+#define W2_DATA_HDR_LEN  14 /* incl. base, excl. optional token */
 #define W2_ACK_LEN       16 /* incl. base */
 #define W2_MAX_HDR_WORDS 15 /* app header <= 60 bytes */
 
@@ -126,20 +135,22 @@ static inline int w2_seq_less(uint16_t a, uint16_t b)
 /*
  * Encoders write the fixed header only and return its length
  * (W2_HELLO_LEN, W2_DATA_HDR_LEN, W2_ACK_LEN). The HELLO caller appends
- * the pad_len bytes of padding. The DATA caller appends hdr_words*4 bytes of
- * app header and data_len bytes of data. w2_data_encode returns W2_EINVAL for
+ * the pad_len bytes of padding. After any token the DATA caller appends
+ * hdr_words*4 bytes of app header and data_len bytes of data.
+ * w2_data_encode returns W2_EINVAL for
  * request_id > 24 bits, hdr_words > 15, or hdr_words without FIRST.
  */
 int w2_hello_encode(uint8_t *b, const w2_hello_t *h);
 int w2_data_encode(uint8_t *b, const w2_data_t *d);
 int w2_ack_encode(uint8_t *b, const w2_ack_t *a);
+int w2_token_encode(uint8_t *b, const uint8_t token[W2_TOKEN_LEN]);
 
 /* Base header of any packet: W2_OK or W2_ESHORT. */
 int w2_peek(const uint8_t *b, uint32_t len, uint8_t *type, uint16_t *seq);
 
 /*
- * Decoders take the whole UDP payload. They do not check the type nibble
- * (use w2_peek first). w2_hello_decode does not check the padding.
+ * Decoders take the whole UDP payload from the server. They do not check
+ * the type nibble (use w2_peek first). w2_hello_decode does not check the padding.
  * w2_data_decode rejects hdr_words != 0 without FIRST, hdr_words > 15 and
  * a packet shorter than 14 + hdr_words*4 + data_len (W2_EDATA). The app
  * header is at b + W2_DATA_HDR_LEN, the data right after it.

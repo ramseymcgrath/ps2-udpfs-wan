@@ -198,6 +198,8 @@ static int f_list(void *ctx, const char *dir, void (*cb)(void *u, const char *na
     size_t dl = strlen(dir);
     ff_node_t *d = fakefs_get(f, dir);
     int i;
+    if (hit(f->fail_list, dir))
+        return -5;
     if (!d || !d->is_dir)
         return SYNC_ENOENT;
     for (i = 0; i < FF_MAX; i++) {

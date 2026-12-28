@@ -65,13 +65,12 @@ func ParseNSTAT(line string) (map[string]float64, bool) {
 // terminator is truncated or split, so it is discarded. A prefix before
 // "NSTAT " (e.g. a udptty tag) is tolerated.
 //
-// Per session, at most maxSessionKeys distinct keys are forwarded and at most
-// one datagram per minNSTATGap is accepted. The rest is dropped, and every
-// drop is counted (NSTATStats, and udpfsd.nstat_dropped with a reason tag).
+// Only the keys in nstatKeys are forwarded and, per session, at most one
+// datagram per minNSTATGap is accepted. The rest is dropped, and every drop
+// is counted (NSTATStats, and udpfsd.nstat_dropped with a reason tag).
 const (
-	maxSessionKeys = 64
-	minNSTATGap    = 100 * time.Millisecond
-	maxSessions    = 1024 // limiter-state entries kept, past it the stalest is evicted
+	minNSTATGap = 100 * time.Millisecond
+	maxSessions = 1024 // limiter-state entries kept, past it the stalest is evicted
 
 	maxGaugesPerDatagram = 64 // bounds sink writes per datagram, the excess is counted
 
@@ -85,10 +84,24 @@ const (
 	maxLogLine     = 200
 )
 
+// nstatKeys are the counters the PS2 sends, the nstat_keys list in
+// neutrino/iop/udpfs/src/v2/stats.c (fields of nstat_t in stats.h). Every
+// key is a metric name the sinks keep for good, and the datagram is only
+// checked by its source IP, so no other name is forwarded.
+var nstatKeys = func() map[string]bool {
+	m := map[string]bool{}
+	for _, k := range strings.Fields("up rd rdkb hit miss pf retx sack to reconn srtt " +
+		"stallmax ring ringsz mem pl sum sumbad raoff rxovr rxerr rxq whit rthru phit " +
+		"stall stallfill rawin ddepth") {
+		m[k] = true
+	}
+	return m
+}()
+
 // NSTATStats counts datagrams and keys the listener dropped.
 type NSTATStats struct {
 	RateLimited   uint64 // datagrams dropped by the per-session rate limit
-	KeysDropped   uint64 // keys dropped by the per-session distinct-key cap
+	KeysDropped   uint64 // keys dropped for not being in nstatKeys
 	Unterminated  uint64 // trailing NSTAT lines discarded for lacking '\n'
 	GaugesDropped uint64 // gauges beyond the per-datagram cap
 	LogDropped    uint64 // non-NSTAT lines not logged (per-IP line rate)
@@ -103,7 +116,6 @@ type logBucket struct {
 
 type sessState struct {
 	last time.Time
-	keys map[string]struct{}
 }
 
 // NSTATListener receives NSTAT datagrams and forwards each key as the gauge
@@ -160,7 +172,7 @@ func (l *NSTATListener) admit(sess string) bool {
 			}
 			delete(l.sessions, old)
 		}
-		st = &sessState{keys: map[string]struct{}{}}
+		st = &sessState{}
 		l.sessions[sess] = st
 	}
 	now := time.Now()
@@ -168,24 +180,6 @@ func (l *NSTATListener) admit(sess string) bool {
 		return false
 	}
 	st.last = now
-	return true
-}
-
-// allowKey reports whether sess may forward key (distinct-key cap).
-func (l *NSTATListener) allowKey(sess, key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	st := l.sessions[sess]
-	if st == nil {
-		return false
-	}
-	if _, ok := st.keys[key]; ok {
-		return true
-	}
-	if len(st.keys) >= maxSessionKeys {
-		return false
-	}
-	st.keys[key] = struct{}{}
 	return true
 }
 
@@ -328,7 +322,7 @@ func listenNSTAT(addr string, lookup func(ip net.IP) (session string, ok bool), 
 			for _, m := range recs {
 				for k, v := range m {
 					switch {
-					case !l.allowKey(sess, k):
+					case !nstatKeys[k]:
 						droppedKeys++
 					case sent >= maxGaugesPerDatagram:
 						droppedGauges++

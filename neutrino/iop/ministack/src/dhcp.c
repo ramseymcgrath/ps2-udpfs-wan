@@ -216,9 +216,12 @@ int dhcp_acquire(uint32_t prev_ip, dhcp_reply_t *lease)
     uint32_t old_ip = ms_ip_get_ip();
     dhcp_state_t *s;
     dhcp_reply_t r;
-    int ret;
+    int ret, st;
 
+    /* sysmem is not thread safe */
+    CpuSuspendIntr(&st);
     s = AllocSysMemory(ALLOC_FIRST, sizeof(*s), NULL);
+    CpuResumeIntr(st);
     if (s == NULL) {
         M_PRINTF("dhcp: out of memory\n");
         return -1;
@@ -249,7 +252,9 @@ int dhcp_acquire(uint32_t prev_ip, dhcp_reply_t *lease)
         arp_announce();
     }
     g_s = NULL;
+    CpuSuspendIntr(&st);
     FreeSysMemory(s);
+    CpuResumeIntr(st);
 
     if (ret != 0) {
         ms_ip_set_ip(old_ip);

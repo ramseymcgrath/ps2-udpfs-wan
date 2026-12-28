@@ -144,9 +144,18 @@ int modlist_add(struct SModList *ml, toml_datum_t t)
         int i;
         m->args    = malloc(256); // NOTE: never freed, but we don't care
         m->arg_len = 0;
+        if (m->args == NULL) {
+            printf("ERROR: %s: no memory for module.args\n", m->sFileName);
+            return -1;
+        }
         for (i = 0; i < arr.u.arr.size; i++) {
             v = arr.u.arr.elem[i];
             if (v.type == TOML_STRING) {
+                // 256 bytes is the size the rest of the loader expects
+                if (m->arg_len + strlen(v.u.s) + 1 > 256) {
+                    printf("ERROR: %s: module.args is over 256 bytes\n", m->sFileName);
+                    return -1;
+                }
                 strcpy(&m->args[m->arg_len], v.u.s);
                 m->arg_len += strlen(v.u.s) + 1; // +1 for null terminator
             }
