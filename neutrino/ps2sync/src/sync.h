@@ -11,6 +11,7 @@
  * (32 MB, shared with ps2sync and its heap). */
 #define SYNC_MAX_FILE (8u * 1024u * 1024u)
 #define SYNC_ENOENT   (-2) /* vfs read_all: file does not exist */
+#define SYNC_INCOMPLETE (-3) /* sync_recover: a file is still not finished */
 
 typedef struct vfs {
     void *ctx;
@@ -29,7 +30,8 @@ typedef struct vfs {
     int (*rename)(void *ctx, const char *from, const char *to);
     /* 0 = created or already a directory. */
     int (*mkdir)(void *ctx, const char *path);
-    /* Calls cb for each entry of dir. < 0 if dir cannot be opened. */
+    /* Calls cb for each entry of dir. 0 = ok, SYNC_ENOENT = no such dir,
+     * other < 0 = it could not be read to the end. */
     int (*list)(void *ctx, const char *dir, void (*cb)(void *u, const char *name, int is_dir), void *u);
 } vfs_t;
 
@@ -63,8 +65,15 @@ typedef enum { ACT_SKIP, ACT_COPY } sync_action_t;
  * sha256 equals the manifest's. */
 sync_action_t sync_decide(int dest_exists, const uint8_t dest_sha[32], const uint8_t want[32]);
 
+/* What a vfs returns for path when a stat of it failed with err. SYNC_ENOENT
+ * only for the not found errors of the two drivers. bdmfs_fatfs returns
+ * -FRESULT, where 4 is no file and 5 is no path. udpfs returns -ENOENT, and its
+ * -5 is -EIO. An err that only looks like SYNC_ENOENT comes back as -EIO. */
+int sync_vfs_error(const char *path, int err);
+
 /* Next backup run id: 1 + the largest all-digit directory name in bak_root
- * (1 if bak_root is missing or empty). */
+ * (1 if bak_root is missing or empty). < 0 if bak_root cannot be listed, since
+ * a guess could overwrite an older backup. */
 int sync_next_run_id(const sync_cfg_t *cfg);
 
 /* Fetch src_root/MANIFEST.txt and MANIFEST.sha256 (and MANIFEST.sig with
@@ -74,13 +83,17 @@ int sync_next_run_id(const sync_cfg_t *cfg);
  * logs why it failed and returns < 0. Nothing is written. */
 int sync_load_manifest(const sync_cfg_t *cfg, manifest_t *m);
 
-/* The serial last accepted on this drive (0 = none yet). */
-uint32_t sync_stored_serial(const sync_cfg_t *cfg);
+/* The serial last accepted on this drive (0 = none yet). Returns 0, or < 0 if
+ * the file is there but cannot be read or isn't a number. */
+int sync_stored_serial(const sync_cfg_t *cfg, uint32_t *serial);
 
 /* Call this before any network use. If a run was cut off while swapping files
- * in (bak_root/commit.journal), it puts each checked staged file whose live
- * file is missing in place, so the drive is never left without one. Returns the
- * number fixed (0 = nothing to do), < 0 on a read error. */
+ * in (bak_root/commit.journal), it finishes the swap: every file that doesn't
+ * have the journal's sha256 yet gets its checked <file>.sync-tmp, after the old
+ * file is backed up. A journal without hashes (from an older ps2sync) only
+ * fills in live files that are missing. Returns the number fixed (0 = nothing
+ * to do), SYNC_INCOMPLETE if a file could not be finished (the journal is kept,
+ * so a later start tries again), or another value < 0 on a read error. */
 int sync_recover(const sync_cfg_t *cfg);
 
 /*
@@ -95,7 +108,7 @@ int sync_recover(const sync_cfg_t *cfg);
  *      their backups, so the drive keeps the old set.
  * A run cut off during the commit is finished by sync_recover at the next
  * start, then by the next run (ps2sync itself is never in the set).
- * On success the manifest's serial is stored.
+ * On success the serial of a signed manifest (cfg->key set) is stored.
  * Returns 0 when the drive matches the manifest (or would, in a dry run).
  * res->ok counts files replaced, res->fail files that stopped the run.
  */

@@ -3,6 +3,7 @@
 #include "hmac.h"
 #include "sha256.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,14 @@ sync_action_t sync_decide(int dest_exists, const uint8_t dest_sha[32], const uin
     if (dest_exists && memcmp(dest_sha, want, 32) == 0)
         return ACT_SKIP;
     return ACT_COPY;
+}
+
+int sync_vfs_error(const char *path, int err)
+{
+    int missing = strncmp(path, "mass", 4) == 0 ? (err == -4 || err == -5) : err == -ENOENT;
+    if (missing)
+        return SYNC_ENOENT;
+    return err == SYNC_ENOENT ? -EIO : err;
 }
 
 static void join(char *out, const char *a, const char *b)
@@ -84,9 +93,13 @@ static void runid_cb(void *u, const char *name, int is_dir)
 int sync_next_run_id(const sync_cfg_t *cfg)
 {
     struct runid_scan s = {0};
-    cfg->fs->list(cfg->fs->ctx, cfg->bak_root, runid_cb, &s);
+    int r = cfg->fs->list(cfg->fs->ctx, cfg->bak_root, runid_cb, &s);
+    if (r < 0 && r != SYNC_ENOENT)
+        return r;
     return s.max + 1;
 }
+
+static void serial_path(const sync_cfg_t *cfg, char *out);
 
 int sync_load_manifest(const sync_cfg_t *cfg, manifest_t *m)
 {
@@ -163,9 +176,15 @@ int sync_load_manifest(const sync_cfg_t *cfg, manifest_t *m)
     if (cfg->key != NULL) {
         /* The serial is inside the signed text. Without this check, an older
          * signed set could be replayed with its files and roll the drive back */
-        uint32_t have = sync_stored_serial(cfg);
+        uint32_t have;
         if (!m->has_serial) {
             cfg->log("ERROR: signed manifest has no '# serial' line, nothing changed\n");
+            return -1;
+        }
+        r = sync_stored_serial(cfg, &have);
+        if (r < 0) {
+            serial_path(cfg, path);
+            cfg->log("ERROR: cannot read the last accepted serial in %s (%d), nothing changed\n", path, r);
             return -1;
         }
         if (m->serial < have) {
@@ -348,7 +367,8 @@ static int restore_one(const sync_cfg_t *cfg, const sync_result_t *res, const ma
 
 /* Back up the live file, then swap in the staged one. 0 = ok. On failure the
  * live file is left as it was (or restored). */
-static int commit_one(const sync_cfg_t *cfg, sync_result_t *res, const manifest_entry_t *e, ent_state_t *s)
+static int commit_one(const sync_cfg_t *cfg, sync_result_t *res, const manifest_entry_t *e, ent_state_t *s,
+                      int run_id)
 {
     char dst[PATHLEN], tmp[PATHLEN + 16], bak[PATHLEN];
     uint8_t *b = NULL, sha[32];
@@ -367,7 +387,7 @@ static int commit_one(const sync_cfg_t *cfg, sync_result_t *res, const manifest_
             return -1;
         }
         if (res->run_id == 0) {
-            res->run_id = sync_next_run_id(cfg);
+            res->run_id = run_id;
             cfg->log("Backup dir %s/%04d\n", cfg->bak_root, res->run_id);
         }
         paths(cfg, res, e, dst, tmp, bak);
@@ -425,23 +445,40 @@ static void serial_path(const sync_cfg_t *cfg, char *out)
     join(out, cfg->bak_root, "serial");
 }
 
-uint32_t sync_stored_serial(const sync_cfg_t *cfg)
+int sync_stored_serial(const sync_cfg_t *cfg, uint32_t *serial)
 {
     char path[PATHLEN];
     uint8_t *b = NULL;
-    uint32_t n = 0, v = 0, i;
+    uint32_t n = 0, v = 0, i, digits;
+    int r;
+
+    *serial = 0;
     serial_path(cfg, path);
-    if (cfg->fs->read_all(cfg->fs->ctx, path, &b, &n, 64) != 0)
+    r = cfg->fs->read_all(cfg->fs->ctx, path, &b, &n, 64);
+    if (r == SYNC_ENOENT)
         return 0;
-    for (i = 0; i < n && b[i] >= '0' && b[i] <= '9' && v < 429496729u; i++)
+    if (r != 0)
+        return r;
+    for (i = 0; i < n && b[i] >= '0' && b[i] <= '9' && v <= (0xffffffffu - (b[i] - '0')) / 10; i++)
         v = v * 10 + (b[i] - '0');
+    digits = i;
+    while (i < n && (b[i] == '\r' || b[i] == '\n'))
+        i++;
     free(b);
-    return v;
+    if (digits == 0 || i != n)
+        return -1;
+    *serial = v;
+    return 0;
 }
 
-static void store_serial(const sync_cfg_t *cfg, uint32_t serial)
+static void store_serial(const sync_cfg_t *cfg, const manifest_t *m)
 {
     char path[PATHLEN], txt[16];
+    uint32_t serial = m->serial, have;
+
+    /* only a signed manifest may raise it, or any server could lock the drive out */
+    if (cfg->key == NULL || !m->has_serial || sync_stored_serial(cfg, &have) < 0 || serial <= have)
+        return;
     serial_path(cfg, path);
     mkdir_p(cfg, cfg->bak_root);
     snprintf(txt, sizeof(txt), "%u\n", (unsigned)serial);
@@ -449,12 +486,114 @@ static void store_serial(const sync_cfg_t *cfg, uint32_t serial)
         cfg->log("WARNING: could not store serial %u in %s\n", (unsigned)serial, path);
 }
 
+/* What the journal holds about a file besides its path. A line starting with
+ * ':' carries it for the path above. An older ps2sync skips that line, since
+ * ':' is never in a path. */
+typedef struct {
+    int has_sha; /* 0 = journal from an older ps2sync */
+    int run_id;  /* backup dir of the cut-off run, 0 = the file is new */
+    uint8_t sha[32], old_sha[32];
+} jent_t;
+
+/* The next line of the journal. 0 if it is empty or doesn't fit in out. */
+static uint32_t journal_line(const uint8_t *b, uint32_t n, uint32_t *i, char *out, uint32_t max)
+{
+    uint32_t s = *i, l;
+    while (*i < n && b[*i] != '\n')
+        (*i)++;
+    l = *i - s;
+    (*i)++;
+    if (l >= max)
+        return 0;
+    memcpy(out, &b[s], l);
+    out[l] = 0;
+    return l;
+}
+
+/* ":<new sha>" or ":<new sha> <old sha> <run id>" */
+static void journal_hashes(const char *line, uint32_t l, jent_t *j)
+{
+    uint32_t k;
+    if (l < 65 || sha256_parse_hex(line + 1, j->sha) < 0)
+        return;
+    if (l > 65) {
+        if (l < 131 || line[65] != ' ' || sha256_parse_hex(line + 66, j->old_sha) < 0 || line[130] != ' ')
+            return;
+        for (k = 131; k < l && line[k] >= '0' && line[k] <= '9' && j->run_id <= 9999999; k++)
+            j->run_id = j->run_id * 10 + (line[k] - '0');
+        if (k != l)
+            return;
+    }
+    j->has_sha = 1;
+}
+
+/* Gets the new file into dst. 0 = it is there, < 0 = not yet. */
+static int recover_one(const sync_cfg_t *cfg, const char *rel, const char *dst, const char *tmp, const jent_t *j,
+                       int *fixed)
+{
+    uint8_t *b = NULL, got[32];
+    uint32_t n = 0;
+    int r, have;
+
+    r = cfg->fs->read_all(cfg->fs->ctx, dst, &b, &n, SYNC_MAX_FILE);
+    if (r < 0 && r != SYNC_ENOENT) {
+        cfg->log("RECOVER FAILED %s: cannot read it (%d)\n", rel, r);
+        return -1;
+    }
+    have = (r == 0);
+    if (have) {
+        sha256(b, n, got);
+        if (memcmp(got, j->sha, 32) == 0) {
+            free(b);
+            cfg->fs->remove(cfg->fs->ctx, tmp);
+            return 0;
+        }
+        /* The cut may have come before its backup was complete. A live file
+         * that isn't the old one is half written, so keep the backup then */
+        if (j->run_id > 0 && memcmp(got, j->old_sha, 32) == 0) {
+            char bak[PATHLEN];
+            snprintf(bak, sizeof(bak), "%s/%04d/%s", cfg->bak_root, j->run_id, rel);
+            mkdir_parent(cfg, bak);
+            if (write_verified(cfg, bak, b, n, got, "backup") < 0) {
+                free(b);
+                cfg->log("RECOVER FAILED %s: backup failed\n", rel);
+                return -1;
+            }
+        }
+        free(b);
+    }
+    b = NULL;
+    r = cfg->fs->read_all(cfg->fs->ctx, tmp, &b, &n, SYNC_MAX_FILE);
+    if (r == 0) {
+        sha256(b, n, got);
+        if (memcmp(got, j->sha, 32) != 0)
+            r = -100;
+    }
+    if (r == 0 && have)
+        r = cfg->fs->remove(cfg->fs->ctx, dst);
+    if (r == 0) {
+        if (cfg->fs->rename(cfg->fs->ctx, tmp, dst) < 0)
+            r = cfg->fs->write_all(cfg->fs->ctx, dst, b, n);
+        if (r == 0)
+            r = verify_file(cfg, dst, j->sha, n);
+    }
+    free(b);
+    if (r < 0) {
+        cfg->log("RECOVER FAILED %s (%d)\n", rel, r);
+        return -1;
+    }
+    cfg->fs->remove(cfg->fs->ctx, tmp); /* only left if rename failed */
+    cfg->log("RECOVER %s\n", rel);
+    (*fixed)++;
+    return 0;
+}
+
 int sync_recover(const sync_cfg_t *cfg)
 {
     char jp[PATHLEN], dst[PATHLEN], tmp[PATHLEN + 16];
     uint8_t *b = NULL;
     uint32_t n = 0, i = 0;
-    int r, fixed = 0;
+    int r, fixed = 0, left = 0;
 
     journal_path(cfg, jp);
     r = cfg->fs->read_all(cfg->fs->ctx, jp, &b, &n, 64 * 1024);
@@ -466,20 +605,24 @@ int sync_recover(const sync_cfg_t *cfg)
     }
     cfg->log("A sync was cut off while swapping files in: finishing it\n");
     while (i < n) {
-        char rel[MANIFEST_MAX_PATH];
-        uint32_t s = i, l;
-        while (i < n && b[i] != '\n')
-            i++;
-        l = i - s;
-        i++;
-        if (l == 0 || l >= sizeof(rel))
-            continue;
-        memcpy(rel, &b[s], l);
-        rel[l] = 0;
-        if (manifest_path_ok(rel) < 0 || strlen(cfg->dst_root) + l + 2 > PATHLEN - 16)
+        char rel[MANIFEST_MAX_PATH], extra[160];
+        jent_t j;
+        uint32_t l = journal_line(b, n, &i, rel, sizeof(rel));
+
+        memset(&j, 0, sizeof(j));
+        if (i < n && b[i] == ':') {
+            uint32_t el = journal_line(b, n, &i, extra, sizeof(extra));
+            journal_hashes(extra, el, &j);
+        }
+        if (l == 0 || manifest_path_ok(rel) < 0 || strlen(cfg->dst_root) + l + 2 > PATHLEN - 16)
             continue;
         join(dst, cfg->dst_root, rel);
         snprintf(tmp, sizeof(tmp), "%s.sync-tmp", dst);
+        if (j.has_sha) {
+            if (recover_one(cfg, rel, dst, tmp, &j, &fixed) < 0)
+                left++;
+            continue;
+        }
         /* staged files were checked before the journal was written, so one
          * whose live file is gone can go in its place */
         if (path_exists(cfg, dst) || !path_exists(cfg, tmp))
@@ -498,19 +641,32 @@ int sync_recover(const sync_cfg_t *cfg)
             fixed++;
     }
     free(b);
+    if (left) {
+        cfg->log("WARNING: %d file(s) of the cut-off sync not finished, trying again at the next start\n", left);
+        return SYNC_INCOMPLETE;
+    }
     cfg->fs->remove(cfg->fs->ctx, jp);
     return fixed;
 }
 
-static int write_journal(const sync_cfg_t *cfg, const manifest_t *m, const ent_state_t *st)
+static int write_journal(const sync_cfg_t *cfg, const manifest_t *m, const ent_state_t *st, int run_id)
 {
-    static char txt[MANIFEST_MAX_ENTRIES * (MANIFEST_MAX_PATH + 1)];
-    char jp[PATHLEN];
+    /* per file: the path line and the ':' line of two hashes and a run id */
+    static char txt[MANIFEST_MAX_ENTRIES * (MANIFEST_MAX_PATH + 1 + 150)];
+    char jp[PATHLEN], hx[65], hx_old[65];
     size_t len = 0;
     int i;
-    for (i = 0; i < m->count; i++)
-        if (st[i].st == ST_STAGED)
-            len += (size_t)snprintf(&txt[len], sizeof(txt) - len, "%s\n", m->e[i].path);
+    for (i = 0; i < m->count; i++) {
+        if (st[i].st != ST_STAGED)
+            continue;
+        sha256_hex(m->e[i].sha, hx);
+        len += (size_t)snprintf(&txt[len], sizeof(txt) - len, "%s\n:%s", m->e[i].path, hx);
+        if (st[i].have_old) {
+            sha256_hex(st[i].old_sha, hx_old);
+            len += (size_t)snprintf(&txt[len], sizeof(txt) - len, " %s %d", hx_old, run_id);
+        }
+        len += (size_t)snprintf(&txt[len], sizeof(txt) - len, "\n");
+    }
     journal_path(cfg, jp);
     mkdir_p(cfg, cfg->bak_root);
     return cfg->fs->write_all(cfg->fs->ctx, jp, (const uint8_t *)txt, (uint32_t)len);
@@ -532,10 +688,13 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
 {
     static ent_state_t st[MANIFEST_MAX_ENTRIES];
     char jp[PATHLEN];
-    int i, j, staged = 0;
+    int i, j, staged = 0, run_id = 0, pending;
 
     memset(res, 0, sizeof(*res));
     memset(st, 0, sizeof(st));
+    journal_path(cfg, jp);
+    /* a cut-off run that sync_recover could not finish */
+    pending = !cfg->dry_run && path_exists(cfg, jp);
 
     /* 1. stage */
     if (cfg->progress)
@@ -554,7 +713,9 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
             res->fail++;
     }
     if (res->fail) {
-        drop_staged(cfg, res, m, st);
+        /* the pending journal may need these temp files */
+        if (!pending)
+            drop_staged(cfg, res, m, st);
         if (!cfg->dry_run)
             cfg->log("Nothing changed: %d file(s) failed, %d staged file(s) discarded\n", res->fail, staged);
         return -1;
@@ -562,26 +723,37 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
     if (cfg->dry_run)
         return 0;
     if (staged == 0) {
-        if (m->has_serial && m->serial > sync_stored_serial(cfg))
-            store_serial(cfg, m->serial);
+        if (pending)
+            cfg->fs->remove(cfg->fs->ctx, jp); /* every file is right by now */
+        store_serial(cfg, m);
         return 0;
     }
 
     /* 2. commit, with a journal so a cut-off run can be finished */
-    if (write_journal(cfg, m, st) < 0) {
-        drop_staged(cfg, res, m, st);
+    for (i = 0; i < m->count && run_id == 0; i++)
+        if (st[i].st == ST_STAGED && st[i].have_old)
+            run_id = sync_next_run_id(cfg);
+    if (run_id < 0) {
+        if (!pending)
+            drop_staged(cfg, res, m, st);
+        cfg->log("Nothing changed: cannot list %s (%d)\n", cfg->bak_root, run_id);
+        res->fail++;
+        return -1;
+    }
+    if (write_journal(cfg, m, st, run_id) < 0) {
+        if (!pending)
+            drop_staged(cfg, res, m, st);
         cfg->log("Nothing changed: cannot write the commit journal in %s\n", cfg->bak_root);
         res->fail++;
         return -1;
     }
-    journal_path(cfg, jp);
     cfg->log("All %d changed file(s) staged and checked, swapping them in\n", staged);
     if (cfg->progress)
         cfg->progress(1, 0, staged);
     for (i = 0; i < m->count; i++) {
         if (st[i].st != ST_STAGED)
             continue;
-        if (commit_one(cfg, res, &m->e[i], &st[i]) == 0) {
+        if (commit_one(cfg, res, &m->e[i], &st[i], run_id) == 0) {
             st[i].st = ST_DONE;
             res->ok++;
             if (cfg->progress)
@@ -608,8 +780,7 @@ int sync_run(const sync_cfg_t *cfg, const manifest_t *m, sync_result_t *res)
         return -1;
     }
     cfg->fs->remove(cfg->fs->ctx, jp);
-    if (m->has_serial && m->serial > sync_stored_serial(cfg))
-        store_serial(cfg, m->serial);
+    store_serial(cfg, m);
     return 0;
 }
 

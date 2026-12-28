@@ -82,7 +82,7 @@ static int _call(const void *hdr, uint32_t hdr_len, const void *data, uint32_t d
  * gives out the same numbers again. So IOMAN's handles are indexes into
  * g_handles, which has the server's handle, its session generation and the
  * file position used for offset READ/WRITE. Handles opened elsewhere (the EE
- * loader, for FHI) are valid only while no session was lost.
+ * loader, for FHI) are valid for the first confirmed session.
  */
 #ifdef FEATURE_UDPFS_IOMAN
 #define MAX_TRACKED 16
@@ -135,11 +135,40 @@ static int _handle_ok(int32_t h)
     return t != NULL && t->gen == udprdma_session_gen(g_socket);
 }
 #else
-/* BD and FHI open no handles themselves (nothing is tracked): every handle
- * came from elsewhere, valid only while no session was lost. */
+static uint32_t g_handle_gen;
+
+/* A fresh session resumes with resumed=0 until the server accepts a request.
+ * BREAD on handle -1 gets EBADF without touching a file. Lose only this
+ * probe if the first request never reaches the server. */
+static void confirm_session(void)
+{
+    const udpfs_msg_bread_req_t req = {.msg_type = UDPFS_MSG_BREAD_REQ, .handle = -1};
+    udpfs_msg_result_reply_t reply;
+    uint32_t id, len;
+    int r;
+
+    for (;;) {
+        if (udprdma_post_recv_wait(g_socket, &id, NULL, 0, &reply, sizeof(reply), 10000) == UDPRDMA_OK) {
+            if (udprdma_send_msg(g_socket, id, &req, sizeof(req), NULL, 0, 0) != UDPRDMA_OK) {
+                udprdma_cancel_recv(g_socket, id);
+            } else {
+                while ((r = udprdma_wait_recv(g_socket, id, 10000, &len)) == UDPRDMA_ERR_TIMEOUT)
+                    printf("UDPFS: waiting for session confirmation\n");
+                if (r == 0 && len == sizeof(reply) && reply.msg_type == UDPFS_MSG_RESULT_REPLY &&
+                    reply.result == -EBADF) {
+                    g_handle_gen = udprdma_session_gen(g_socket);
+                    return;
+                }
+            }
+        }
+        printf("UDPFS: retrying session confirmation\n");
+        DelayThread(300000);
+    }
+}
+
 static int _handle_ok(int32_t h)
 {
-    return h >= 0 && udprdma_session_gen(g_socket) == 0;
+    return h >= 0 && udprdma_session_gen(g_socket) == g_handle_gen;
 }
 #endif
 
@@ -262,6 +291,9 @@ int udpfs_core_init(void)
         g_socket = NULL;
         return -1;
     }
+#if defined(FEATURE_UDPFS_FHI) || defined(FEATURE_UDPFS_BD)
+    confirm_session();
+#endif
     M_DEBUG("UDPFS: connected to %d.%d.%d.%d, payload %d\n",
         (udprdma_get_peer_ip(g_socket) >> 24) & 0xFF,
         (udprdma_get_peer_ip(g_socket) >> 16) & 0xFF,
@@ -535,6 +567,8 @@ int udpfs_core_read(int32_t handle, void *buffer, int size)
             return total > 0 ? total : -EIO;
         if (res.result < 0)
             return total > 0 ? total : res.result;
+        if (res.result > chunk || res.result != ret)
+            return -EIO;
         if (res.result == 0)
             break;
         t->pos += res.result;
@@ -576,6 +610,8 @@ int udpfs_core_write(int32_t handle, const void *buffer, int size)
             return total > 0 ? total : -EIO;
         if (done.result < 0)
             return total > 0 ? total : done.result;
+        if (done.result > chunk)
+            return -EIO;
         t->pos += done.result;
         total += done.result;
         if (done.result < chunk)

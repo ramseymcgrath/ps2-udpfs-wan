@@ -28,6 +28,150 @@ func tryDial(e *env, sid uint32, opts udpfs2client.Options) (*udpfs2client.Clien
 	return udpfs2client.Dial(e.srv.DataAddr().String(), sid, opts)
 }
 
+// Feed datagrams directly to the server so the test controls their order
+// and can inspect the transport before a worker consumes the request.
+func TestPacketTokenWindow(t *testing.T) {
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000}
+	s := &Server{cfg: Config{Keys: udprdma2.KeySet{devA: keyA}, MaxPayload: 1408}, data: &net.UDPConn{}}
+	p := &peer{srv: s, id: 123, dev: devA, epoch: 8}
+	p.addr.Store(addr)
+	p.sess = udprdma2.NewSession(udprdma2.Config{Epoch: p.epoch, DeliverUnposted: true}, func([]byte) error { return nil })
+	defer p.sess.Close()
+	s.peers = map[uint32]*peer{p.id: p}
+	s.byAddr = map[string]*peer{addr.String(): p}
+	hello := func(epoch uint8, flags uint16) {
+		b := udprdma2.MarshalHello(udprdma2.Hello{ServiceID: udprdma2.ServiceID, Version: udprdma2.Version,
+			SessionID: p.id, MaxPayload: 1280, Epoch: epoch, PadLen: 1272, Flags: flags})
+		if err := udprdma2.SignHello(b, keyA, devA); err != nil {
+			t.Fatal(err)
+		}
+		s.onPacket(b, addr)
+	}
+	hello(9, udprdma2.HelloFlagToken)
+	token := udprdma2.DerivePacketToken(keyA, p.id, 9, devA)
+	hello(9, 0) // a duplicate cannot turn off the token
+	p.lastRx.Store(1)
+	done := p.sess.SendMessageAsync(1, nil, []byte("reply"))
+	ack := udprdma2.MarshalAck(udprdma2.Ack{Seq: 1, Cum: 1, Epoch: 9, Rwnd: 64})
+	d := udprdma2.Data{Seq: 1, RequestID: 1, Epoch: 9, Flags: udprdma2.FlagFIRST | udprdma2.FlagFIN,
+		AppHdr: []byte{1, 2, 3, 4}, Payload: []byte("request")}
+	data := udprdma2.MarshalData(d)
+	wrong := token
+	wrong[7] ^= 1
+	for _, b := range [][]byte{ack, wrong.Attach(ack), data, wrong.Attach(data)} {
+		s.onPacket(b, addr)
+	}
+	for i := 0; i < 1024; i++ {
+		probe := d
+		probe.Epoch = uint8(i)
+		probe.Seq = uint16(i/256)*udprdma2.MaxWindow + 1
+		s.onPacket(udprdma2.MarshalData(probe), addr)
+	}
+	if got := s.Stats().TokenRejected; got != 1028 || p.lastRx.Load() != 1 {
+		t.Fatalf("rejected %d packets, lastRx %d", got, p.lastRx.Load())
+	}
+	select {
+	case <-done:
+		t.Fatal("invalid ACK completed the send")
+	case <-p.sess.Incoming():
+		t.Fatal("invalid DATA reached the request queue")
+	default:
+	}
+	s.onPacket(token.Attach(ack), addr)
+	if p.lastRx.Load() == 1 {
+		t.Fatal("valid ACK did not refresh lastRx")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("valid ACK did not complete the send")
+	}
+	p.lastRx.Store(1)
+	s.onPacket(token.Attach(data), addr)
+	select {
+	case m := <-p.sess.Incoming():
+		if !bytes.Equal(m.AppHdr, d.AppHdr) || !bytes.Equal(m.Data, d.Payload) || p.lastRx.Load() == 1 {
+			t.Fatalf("bad delivery %+v, lastRx %d", m, p.lastRx.Load())
+		}
+	default:
+		t.Fatal("valid DATA at the same sequence was dropped")
+	}
+	hello(10, udprdma2.HelloFlagToken)
+	ack = udprdma2.MarshalAck(udprdma2.Ack{Epoch: 10})
+	p.lastRx.Store(1)
+	s.onPacket(token.Attach(ack), addr)
+	if p.lastRx.Load() != 1 {
+		t.Fatal("old token worked after resume")
+	}
+	s.onPacket(udprdma2.DerivePacketToken(keyA, p.id, 10, devA).Attach(ack), addr)
+	if p.lastRx.Load() == 1 {
+		t.Fatal("new token failed after resume")
+	}
+	hello(11, 0)
+	p.lastRx.Store(1)
+	s.onPacket(udprdma2.MarshalAck(udprdma2.Ack{Epoch: 11}), addr)
+	if p.lastRx.Load() == 1 {
+		t.Fatal("legacy signed HELLO required a token")
+	}
+}
+
+func TestPacketTokenNegotiation(t *testing.T) {
+	keys := udprdma2.KeySet{devA: keyA}
+	for _, tc := range []struct {
+		name        string
+		keys        udprdma2.KeySet
+		offer, want bool
+	}{
+		{"keyed", keys, true, true},
+		{"old client", keys, false, false},
+		{"keyless server", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, Config{Keys: tc.keys})
+			c, err := net.DialUDP("udp4", nil, e.srv.DataAddr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			h := udprdma2.Hello{ServiceID: udprdma2.ServiceID, Version: udprdma2.Version,
+				SessionID: 123, MaxPayload: 1280, Epoch: 9, PadLen: 1272}
+			if tc.offer {
+				h.Flags = udprdma2.HelloFlagToken
+			}
+			b := udprdma2.MarshalHello(h)
+			if err := udprdma2.SignHello(b, keyA, devA); err != nil {
+				t.Fatal(err)
+			}
+			c.SetDeadline(time.Now().Add(time.Second))
+			if _, err := c.Write(b); err != nil {
+				t.Fatal(err)
+			}
+			n, err := c.Read(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			typ, _, v, err := udprdma2.Parse(b[:n])
+			if err != nil || typ != udprdma2.TypeHelloAck || (v.(udprdma2.Hello).Flags&udprdma2.HelloAckFlagToken != 0) != tc.want {
+				t.Fatalf("HELLO_ACK %+v, %v", v, err)
+			}
+			data := udprdma2.MarshalData(udprdma2.Data{Seq: 1, RequestID: 1, Epoch: 9,
+				Flags: udprdma2.FlagFIRST | udprdma2.FlagFIN, AppHdr: []byte{byte(udpfs.MsgCloseReq), 0, 0, 0, 99, 0, 0, 0}})
+			if tc.want {
+				data = udprdma2.DerivePacketToken(keyA, h.SessionID, h.Epoch, devA).Attach(data)
+			}
+			if _, err := c.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Read(b); err != nil {
+				t.Fatalf("request unanswered: %v", err)
+			}
+		})
+	}
+}
+
 // With keys configured the server answers only HELLOs signed with the key
 // of the device they name. HELLOs go to the data port here, as a client
 // behind a NAT sends them.

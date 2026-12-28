@@ -29,7 +29,7 @@ obj/%.o: src/%.c src/*.h
 	@mkdir -p obj
 	$(EE_CC) $(EE_CFLAGS) $(WARNINGS) $(EE_INCS) -c $< -o $@
 
-$(UI_OBJS): obj/%.o: $(NHDDL)/src/%.c $(NHDDL)/include/ui/*.h
+$(UI_OBJS): obj/%.o: $(NHDDL)/src/%.c $(NHDDL)/include/ui/*.h $(NHDDL)/include/plays.h
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 

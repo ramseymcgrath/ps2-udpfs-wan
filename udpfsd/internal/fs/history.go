@@ -123,14 +123,17 @@ func (s *Backend) readAll(name string) ([]byte, error) {
 	return readCard(f)
 }
 
-// maxCardSize is the largest card read into memory. A PS2 card has 8 MB, but a
-// client can make a file of any size with a single write.
+// maxCardSize is the largest card read into memory or hashed, and the furthest
+// a client may write into a file in VMC. A PS2 card has 8 MB, but without a
+// limit a client could make a file of any size with a single write.
 const maxCardSize = 128 << 20
+
+var errCardTooBig = errors.New("too big for a memory card")
 
 func readCard(f *os.File) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(f, maxCardSize+1))
 	if err == nil && len(data) > maxCardSize {
-		return nil, errors.New("too big for a memory card")
+		return nil, errCardTooBig
 	}
 	return data, err
 }

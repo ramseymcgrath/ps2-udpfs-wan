@@ -22,6 +22,8 @@ import sys
 
 ALIGN = 512
 MAX_COVER = 1024 * 1024
+MAX_WIDTH = 256  # pixels, the PS2 launcher refuses a wider cover
+MAX_HEIGHT = 400  # pixels, and a taller one
 MAX_INDEX = 1024 * 1024
 MAX_PACK = 2 ** 31 - 2 * MAX_COVER  # the PS2's file calls stop at 2 GB
 MAX_NAME = 127  # bytes
@@ -44,6 +46,9 @@ def problem(name, png):
     depth, color, _, _, interlace = struct.unpack_from("5B", png, 24)
     if depth != 8 or color not in (2, 6) or interlace:
         return "not an 8-bit RGB or RGBA PNG without interlacing"
+    width, height = struct.unpack_from(">II", png, 16)
+    if width > MAX_WIDTH or height > MAX_HEIGHT:
+        return f"{width}x{height} pixels, larger than {MAX_WIDTH}x{MAX_HEIGHT}"
     return None
 
 

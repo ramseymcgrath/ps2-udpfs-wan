@@ -686,6 +686,8 @@ static void test_direct_paths(void)
     CHECK(read_check(64, 512));
     CHECK_EQ(rp.st.direct, 3);
     CHECK_EQ(rp.st.misses, 3);
+    CHECK_EQ(rp_read(&rp, HANDLE, FSECT512 - 1, buf, 4), 1);
+    CHECK_EQ(rp_read(&rp, HANDLE, FSECT512, buf, 1), 0);
     CHECK_EQ(nposted, 0);
     setup(sizeof(ring), 7);
     CHECK(read_check(FSECT512 - 64, 32));

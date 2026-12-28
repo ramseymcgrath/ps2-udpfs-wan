@@ -219,6 +219,21 @@ static void test_cancel_pinned_and_late_data(void)
     CHECK_EQ(C.st.unposted, 1);
 }
 
+static void test_fin_past_buffer(void)
+{
+    uint8_t buf[4], payload[4] = {0};
+    uint32_t id;
+    up();
+    CHECK(conn_post(&C, buf, sizeof(buf), NULL, 0, &id) >= 0);
+    CHECK_EQ(conn_send(&C, id, payload, sizeof(payload), NULL, 0, 0), CONN_OK);
+    poll_at(now);
+    /* Overlapping fragments count eight bytes but both fit the buffer. */
+    data(1, id, 0, payload, 4, W2_FLAG_FIRST, NULL, 0);
+    data(2, id, 0, payload, 4, 0, NULL, 0);
+    data(3, id, 8, NULL, 0, W2_FLAG_FIN, NULL, 0);
+    CHECK_EQ(conn_take(&C, id, NULL), CONN_ESHORT);
+}
+
 static void test_request_id_wrap(void)
 {
     uint32_t a, b, c2;
@@ -367,6 +382,45 @@ static void test_resume_pacing_stepdown_epoch_cap(void)
     CHECK_EQ(conn_state(&C), CONN_S_UP);
     CHECK_EQ(C.epoch, e);
     CHECK_EQ(C.payload, p);
+}
+
+static void test_rto_after_idle(void)
+{
+    uint8_t hdr[8] = {0};
+    uint32_t id;
+    up();
+    now += 40u * 60 * 1000000;
+    CHECK(conn_post(&C, NULL, 0, NULL, 0, &id) >= 0);
+    CHECK_EQ(conn_send(&C, id, hdr, sizeof(hdr), NULL, 0, 0), CONN_OK);
+    poll_at(now);
+    poll_at(now + RTO_INITIAL_US - 1);
+    CHECK_EQ(C.st.retx, 0);
+    poll_at(now + 1);
+    CHECK_EQ(C.st.retx, 1);
+    CHECK_EQ(C.st.stalls, 0);
+}
+
+static void test_long_resume(void)
+{
+    static const uint16_t sizes[] = {1408, 1280, 1152};
+    static const int steps[] = {256, 718, 1441};
+    uint8_t buf[64], e = 0;
+    uint16_t p = 0;
+    int i, round;
+    for (i = 0; i < 3; i++) {
+        stall_with_request(buf, sizeof(buf), 0);
+        for (round = 1; round <= steps[i] * 10 + 2; round++) {
+            nsent = 0;
+            poll_at(now + CONN_HELLO_INTERVAL_US);
+            CHECK(last_hello(&e, &p) >= 0);
+            CHECK_EQ(p, sizes[(round / 10) % 3]);
+        }
+        CHECK_EQ(p, 1280);
+        hello_ack(e, 1280, 1);
+        poll_at(now + CONN_HELLO_INTERVAL_US);
+        CHECK_EQ(conn_state(&C), CONN_S_UP);
+        CHECK_EQ(C.payload, 1280);
+    }
 }
 
 static void test_hold_then_lost(void)
@@ -697,6 +751,36 @@ static void test_payload_hint_range(void)
     }
 }
 
+static void test_payload_hint_fallback(void)
+{
+    static const uint16_t sizes[] = {1344, 1280, 1152, 1344};
+    uint8_t e = 0, hdr[8] = {0};
+    uint16_t p = 0;
+    uint32_t id;
+    int i;
+    nsent = now = 0;
+    conn_init(&C, &OPS, 123, 1, DISC_IP, DISC_PORT);
+    conn_start(&C, 1281);
+    CHECK_EQ(C.nsizes, 2);
+    conn_start(&C, 1347);
+    for (i = 0; i < 4; i++) {
+        poll_at(now + CONN_HELLO_INTERVAL_US);
+        CHECK(last_hello(&e, &p) >= 0);
+        CHECK_EQ(p, sizes[i]);
+    }
+    hello_ack(e, p, 0);
+    CHECK(conn_post(&C, NULL, 0, NULL, 0, &id) >= 0);
+    CHECK_EQ(conn_send(&C, id, hdr, sizeof(hdr), NULL, 0, 0), CONN_OK);
+    poll_at(now);
+    poll_at(now + CONN_STALL_CAP_US);
+    CHECK_EQ(conn_state(&C), CONN_S_RESUMING);
+    for (i = 0; i < 4; i++) {
+        CHECK(last_hello(&e, &p) >= 0);
+        CHECK_EQ(p, sizes[i]);
+        poll_at(now + CONN_REPROBE_US);
+    }
+}
+
 /* Request app headers: up to CONN_MAX_HDR (32) bytes go out byte-identical
  * (8 words), anything longer is refused before it is queued. */
 static void test_req_hdr_limit(void)
@@ -725,8 +809,11 @@ int main(void)
     RUN(test_keepalive);
     RUN(test_cancel_pinned_and_late_data);
     RUN(test_request_id_wrap);
+    RUN(test_fin_past_buffer);
     RUN(test_settle_adopt);
     RUN(test_resume_pacing_stepdown_epoch_cap);
+    RUN(test_long_resume);
+    RUN(test_rto_after_idle);
     RUN(test_hold_then_lost);
     RUN(test_hold_then_reissue);
     RUN(test_cancel_keeps_r13);
@@ -736,6 +823,7 @@ int main(void)
     RUN(test_no_reprobe_at_ceiling);
     RUN(test_done_write_with_dead_session);
     RUN(test_payload_hint_range);
+    RUN(test_payload_hint_fallback);
     RUN(test_req_hdr_limit);
     return DONE("test_conn");
 }

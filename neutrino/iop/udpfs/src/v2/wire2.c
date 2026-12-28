@@ -42,6 +42,15 @@ int w2_ack_encode(uint8_t *b, const w2_ack_t *a)
     return W2_ACK_LEN;
 }
 
+/* Append to the fixed DATA or ACK header. DATA ends at an unaligned offset. */
+int w2_token_encode(uint8_t *b, const uint8_t token[W2_TOKEN_LEN])
+{
+    int i;
+    for (i = 0; i < W2_TOKEN_LEN; i++)
+        b[i] = token[i];
+    return W2_TOKEN_LEN;
+}
+
 int w2_peek(const uint8_t *b, uint32_t len, uint8_t *type, uint16_t *seq)
 {
     uint16_t w;

@@ -48,6 +48,7 @@ var (
 	logLevel             = flag.String("log-level", "", "Lowest level logged: debug, info, warn or error (default info, or debug with -verbose)\nEnvironment variable: LOG_LEVEL")
 	followSymlinks       = flag.Bool("follow-symlinks", false, "Let symlinks under -fsroot point anywhere on the host. By default a path that leaves -fsroot through a symlink is refused\nEnvironment variable: FOLLOW_SYMLINKS")
 	v1AllowPublic        = flag.Bool("v1-allow-public", false, "v1 only: also serve clients with public IP addresses. v1 has no handshake, so a spoofed request can make the server send data to a third party; use -v2 for internet access instead\nEnvironment variable: V1_ALLOW_PUBLIC")
+	v2AllowPublic        = flag.Bool("v2-allow-public", false, "v2 without -keys: also answer public IP addresses. A spoofed request can then make the server send data to a third party; use -keys for internet access instead\nEnvironment variable: V2_ALLOW_PUBLIC")
 	logMetrics           = flag.Bool("metrics", false, "Log metrics\nEnvironment variable: METRICS")
 	logMetricsPeriod     = flag.String("metrics-period", "", "Metric logging period in Go time.Duration format\nEnvironment variable: METRICS_PERIOD (default 1m = 1 minute)")
 	disableCompression   = flag.Bool("no-compression", false, fmt.Sprintf("Disable transparent decompression for %s\nEnvironment variable: NO_COMPRESSION", strings.Join(compression.GetSupportedFormats(), ", ")))
@@ -57,6 +58,7 @@ var (
 	deadPeer             = flag.String("dead-peer", "", "v2: time without ACK progress before a client counts as unreachable (its session is kept for resume)\nEnvironment variable: DEAD_PEER (default 60s)")
 	queuedReplies        = flag.Int("queued-replies", 0, "v2: replies handed to the transport per session (0 = server default, 8); each slot is held until its reply is fully ACKed, so at WAN RTTs this bounds pipelined READ throughput\nEnvironment variable: QUEUED_REPLIES")
 	maxBurst             = flag.Int("max-burst", 0, "v2: DATA packets sent back to back to one client (0 = server default, 8; negative = no cap). The PS2 adapter's receive FIFO holds about 12 packets\nEnvironment variable: MAX_BURST")
+	maxRate              = flag.Int("max-rate", 0, "v2: data bytes per second sent to one client at most (0 = no limit)\nEnvironment variable: MAX_RATE")
 	wanMaxPayload        = flag.Int("wan-max-payload", 0, "v2: largest data payload per packet for clients whose address is not private, loopback or link-local (0 = server default, 1280; negative = same as LAN, 1408). An IPv4 packet is the payload plus 42 bytes of headers (14 transport, 8 UDP, 20 IP), so 1280 fits a WireGuard tunnel (MTU 1420) without fragmenting. The PS2 probes 1408, 1280 and 1152, so values from 1 to 1151 are refused\nEnvironment variable: WAN_MAX_PAYLOAD")
 	keysFile             = flag.String("keys", "", "v2: file listing the devices allowed to connect, one per line: the PS2 network adapter's MAC address, then its key (32 hex digits; make one with -genkey). A line with * in place of the MAC is a key any device may use. When set, clients without a listed key are ignored. Use it whenever the port is reachable from the internet\nEnvironment variable: KEYS")
 	writablePaths        = flag.String("writable", "", "Folders (comma-separated, relative to -fsroot) that clients may write to, e.g. VMC,nhddl. An entry with a * is a pattern for single files, e.g. POPS/*/*.VMC for the memory cards of PS1 games, and one with an extension is a single file, e.g. nhddl/recent.txt. Everything else is then read-only. Unset: the whole root is writable (unless -ro)\nEnvironment variable: WRITABLE")
@@ -81,7 +83,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "udpfsd - UDPFS and UDPRDMA server\nVersion: %s\n\n", Version)
 		fmt.Fprintf(os.Stderr, "Usage:\n")
 		flag.PrintDefaults()
-		fmt.Fprintf(os.Stderr, "\nAt least one of -fsroot or -bdpath is required.\n")
+		fmt.Fprintf(os.Stderr, "\nWith neither -fsroot nor -bdpath, %s is served.\n", defaultFsRoot)
 	}
 	flag.Parse()
 	if err := loadEnvironment(); err != nil {
@@ -276,6 +278,13 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 			log.Printf("keys required: %d device(s) allowed", len(keys))
 		}
 	}
+	if keys == nil {
+		if *v2AllowPublic {
+			log.Printf("no -keys and -v2-allow-public: anyone who can reach the port is served, including public addresses")
+		} else {
+			log.Printf("no -keys: only private, loopback, link-local and 100.64.0.0/10 addresses are answered; set -keys for internet access (or -v2-allow-public to serve anyone)")
+		}
+	}
 	if *maxDevices > 0 {
 		if _, shared := keys[udprdma2.AnyDevice]; !shared {
 			log.Printf("max-devices has no effect: the keys file has no shared (*) key")
@@ -312,6 +321,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		DiscoveryAddr: fmt.Sprintf(":%d", discPort),
 		DataAddr:      dataAddr,
 		Keys:          keys,
+		AllowPublic:   *v2AllowPublic,
 		AuthFailLimit: *authFailLimit,
 		MaxDevices:    *maxDevices,
 		DevicesFile:   *devicesFile,
@@ -323,6 +333,7 @@ func runV2(fsbackend *fs.Backend, idleTTL time.Duration) {
 		IdleTTL:       idleTTL,
 		QueuedReplies: *queuedReplies,
 		MaxBurst:      *maxBurst,
+		MaxRate:       *maxRate,
 		WANMaxPayload: *wanMaxPayload,
 		Verbose:       *verbose,
 	})
@@ -372,6 +383,7 @@ func loadEnvironment() error {
 	envInt("nstat-port", nstatPort, &errs)
 	envInt("queued-replies", queuedReplies, &errs)
 	envInt("max-burst", maxBurst, &errs)
+	envInt("max-rate", maxRate, &errs)
 	envInt("wan-max-payload", wanMaxPayload, &errs)
 	if value := envVarLookup("keys", *keysFile); value != "" {
 		*keysFile = value
@@ -407,6 +419,7 @@ func loadEnvironment() error {
 	envBool("ro", readOnly, &errs)
 	envBool("follow-symlinks", followSymlinks, &errs)
 	envBool("v1-allow-public", v1AllowPublic, &errs)
+	envBool("v2-allow-public", v2AllowPublic, &errs)
 	envBool("verbose", verbose, &errs)
 	envBool("metrics", logMetrics, &errs)
 	if value := envVarLookup("metrics-period", ""); value != "" {

@@ -47,6 +47,9 @@ type Backend struct {
 	// vmcTemplate is the card in VMC that new per-game cards are copied
 	// from ("" = off)
 	vmcTemplate string
+	// cardMake serializes createGameCard, which uses one temporary name
+	// per card
+	cardMake sync.Mutex
 
 	checksums map[readSource]*checksumEntry
 	// cards has the hash of each memory card, by its path below fsRoot

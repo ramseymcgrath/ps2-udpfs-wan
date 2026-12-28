@@ -112,6 +112,14 @@ int _start(int argc, char *argv[])
     uint32_t prev_ip = 0;
 #endif
 
+    /* Before anything is hooked: this fails when another ministack is loaded,
+     * and this module is then freed. smap and the tty device must not be left
+     * pointing into it. */
+    if (RegisterLibraryEntries(&_exp_mstack) != 0) {
+        M_DEBUG("module already loaded\n");
+        return MODULE_NO_RESIDENT_END;
+    }
+
     /* Register RX callback with the smap driver, pre-reading 44 bytes (ETH+IP+UDP + app hdr) */
     smap_register_rx_callback(handle_rx_eth, 44);
 
@@ -202,11 +210,6 @@ int _start(int argc, char *argv[])
 #endif
 
     udptty_init();
-
-    if (RegisterLibraryEntries(&_exp_mstack) != 0) {
-        M_DEBUG("module already loaded\n");
-        return MODULE_NO_RESIDENT_END;
-    }
 
     return MODULE_RESIDENT_END;
 }

@@ -50,6 +50,37 @@ if grep -qE '[\\:]|^\.\.|/\.\./' "$LIST"; then
   exit 1
 fi
 [ -s "$LIST" ] || { echo "no files in $DIR" >&2; exit 1; }
+# The updater refuses a whole manifest that breaks one of its limits, so check
+# them before anything is replaced. The numbers come from
+# neutrino/ps2sync/src/manifest.h (MANIFEST_MAX_ENTRIES, MANIFEST_MAX_PATH) and
+# neutrino/ps2sync/src/sync.h (SYNC_MAX_FILE). Lengths are in bytes, and names
+# differ in case only when they differ in A-Z, as the updater compares them.
+LC_ALL=C
+MAX_ENTRIES=128
+MAX_PATH=160
+MAX_FILE=$((8 * 1024 * 1024))
+declare -A SEEN=()
+COUNT=0
+while IFS= read -r f; do
+  COUNT=$((COUNT + 1))
+  if [ "${#f}" -ge "$MAX_PATH" ]; then
+    echo "refusing: path is ${#f} bytes, the updater takes at most $((MAX_PATH - 1)): $f" >&2
+    exit 1
+  fi
+  if [ "$(wc -c < "$f")" -gt "$MAX_FILE" ]; then
+    echo "refusing: $f is over $MAX_FILE bytes (8 MiB), the updater's limit" >&2
+    exit 1
+  fi
+  if [ -n "${SEEN[${f,,}]:-}" ]; then
+    echo "refusing: '$f' and '${SEEN[${f,,}]}' differ only in case, and the updater refuses both" >&2
+    exit 1
+  fi
+  SEEN[${f,,}]="$f"
+done < "$LIST"
+if [ "$COUNT" -gt "$MAX_ENTRIES" ]; then
+  echo "refusing: $COUNT files, the updater takes at most $MAX_ENTRIES" >&2
+  exit 1
+fi
 # serial: seconds since 1970, and always above the previous manifest's
 SERIAL="$(date +%s)"
 PREV="$(sed -n '1s/^# serial \([0-9]\{1,10\}\)$/\1/p' MANIFEST.txt 2>/dev/null || true)"

@@ -22,6 +22,7 @@
  */
 
 #include <errno.h>
+#include <intrman.h>
 #include <stdint.h>
 #include <sysmem.h>
 #include <thbase.h>
@@ -278,7 +279,7 @@ int fhi_read(int file_handle, void *buffer, unsigned int sector_start, unsigned 
         M_DEBUG("udpfs_fhi: read failed (%d)\n", ret);
         return 0;
     }
-    return sector_count;
+    return ret;
 }
 
 /*
@@ -375,22 +376,33 @@ static void stats_hook(void *ctx, nstat_t *out)
 static void *ring_alloc(uint32_t *bytes)
 {
     uint32_t want = g_ra_kib * 1024u;
+    unsigned total, largest;
+    int state;
     void *p = NULL;
 
     want -= want % FHI_RA_SLOT;
-    g_mem_kb = (uint32_t)QueryTotalFreeMemSize() / 1024u;
+    CpuSuspendIntr(&state);
+    total = QueryTotalFreeMemSize();
+    largest = QueryMaxFreeMemSize();
+    CpuResumeIntr(state);
+    g_mem_kb = total / 1024u;
     printf("udpfs_fhi: IOP free %u B (largest %u B), ra=%u KiB requested\n",
-        (unsigned)QueryTotalFreeMemSize(), (unsigned)QueryMaxFreeMemSize(), (unsigned)g_ra_kib);
+        total, largest, (unsigned)g_ra_kib);
     while (want >= FHI_RA_MIN) {
+        CpuSuspendIntr(&state);
         p = AllocSysMemory(ALLOC_FIRST, want, NULL);
+        CpuResumeIntr(state);
         if (p != NULL)
             break;
         want = (want >> 1) - ((want >> 1) % FHI_RA_SLOT);
     }
     *bytes = p ? want : 0;
+    CpuSuspendIntr(&state);
+    total = QueryTotalFreeMemSize();
+    largest = QueryMaxFreeMemSize();
+    CpuResumeIntr(state);
     printf("udpfs_fhi: read-ahead ring %u KiB (%u slots), IOP free now %u B (largest %u B)\n",
-        (unsigned)(*bytes / 1024u), (unsigned)(*bytes / FHI_RA_SLOT), (unsigned)QueryTotalFreeMemSize(),
-        (unsigned)QueryMaxFreeMemSize());
+        (unsigned)(*bytes / 1024u), (unsigned)(*bytes / FHI_RA_SLOT), total, largest);
     return p;
 }
 
@@ -473,8 +485,12 @@ int fhi_init(int argc, char *argv[])
 
     if (g_ra_kib)
         ring = ring_alloc(&ring_bytes);
-    if (g_mem_kb == 0) /* ra=0: ring_alloc did not run */
+    if (g_mem_kb == 0) { /* ra=0: ring_alloc did not run */
+        int state;
+        CpuSuspendIntr(&state);
         g_mem_kb = (uint32_t)QueryTotalFreeMemSize() / 1024u;
+        CpuResumeIntr(state);
+    }
     ops.ctx = udpfs_core_socket();
     rp_init(&g_rp, &ops, ring, ring_bytes, FHI_RA_SLOT, FHI_PF_MAX, g_rlim_s);
     rp_set_overrides(&g_rp, g_rawin, g_ddepth);

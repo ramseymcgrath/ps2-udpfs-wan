@@ -35,8 +35,8 @@ void ms_xfer_send(udp_socket_t *sock, udp_packet_t *pkt, uint32_t ip, uint16_t p
 /*
  * In an RX handler: when hdr is a plain IPv4 (no options) UDP datagram from
  * src_port whose payload is at least min bytes, read the payload (cut to
- * max bytes) into msg. The UDP length is bounded by the IP length: the
- * handler gets no frame length.
+ * max bytes) into msg. The UDP length is bounded by the IP length, which
+ * handle_rx_ipv4 has checked against the frame.
  * @return the length read, or 0 when the datagram is not taken
  */
 uint16_t ms_xfer_recv(const uint8_t *hdr, uint16_t hdr_len, uint16_t src_port, uint16_t min, uint16_t max,

@@ -9,6 +9,7 @@ CFLAGS  := -Wall -Wextra -Werror -std=c99 -O2 -g -I$(SRC) -I$(COMMON)
 ASAN    := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 TESTS   := test_wire test_rxmap test_rto test_ra test_conn test_rapath test_stats test_auth test_rxcopy test_core test_core_pops test_servers
 OUT     := build
+TESTS   += test_core_fhi test_core_bd
 
 test_wire_SRCS  := test_wire.c $(SRC)/wire2.c
 test_rxmap_SRCS := test_rxmap.c $(SRC)/rxmap.c
@@ -24,9 +25,17 @@ test_core_SRCS := test_core.c $(SRC)/../udpfs_core.c $(SRC)/servers.c $(SRC)/net
 test_core_HDRS := $(wildcard stubs/*.h $(SRC)/../*.h)
 test_core_pops_SRCS := $(test_core_SRCS)
 test_core_pops_HDRS := $(test_core_HDRS)
+test_core_fhi_SRCS := $(test_core_SRCS)
+test_core_fhi_HDRS := $(test_core_HDRS)
+test_core_bd_SRCS := $(test_core_SRCS)
+test_core_bd_HDRS := $(test_core_HDRS)
 
 $(OUT)/plain/test_core_pops $(OUT)/asan/test_core_pops: CFLAGS += -DFEATURE_UDPFS_POPS
-$(OUT)/plain/test_core $(OUT)/asan/test_core $(OUT)/plain/test_core_pops $(OUT)/asan/test_core_pops: CFLAGS += -DFEATURE_UDPFS_IOMAN -Istubs -I$(SRC)/.. -I../../../ministack/include
+$(OUT)/plain/test_core $(OUT)/asan/test_core $(OUT)/plain/test_core_pops $(OUT)/asan/test_core_pops: CFLAGS += -DFEATURE_UDPFS_IOMAN
+$(OUT)/plain/test_core_fhi $(OUT)/asan/test_core_fhi: CFLAGS += -DFEATURE_UDPFS_FHI
+$(OUT)/plain/test_core_bd $(OUT)/asan/test_core_bd: CFLAGS += -DFEATURE_UDPFS_BD
+CORE_TESTS := $(filter test_core%,$(TESTS))
+$(CORE_TESTS:%=$(OUT)/plain/%) $(CORE_TESTS:%=$(OUT)/asan/%): CFLAGS += -Istubs -I$(SRC)/.. -I../../../ministack/include
 
 .PHONY: test plain asan clean
 test: plain asan

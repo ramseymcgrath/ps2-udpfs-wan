@@ -3,8 +3,10 @@ package fs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -147,5 +149,32 @@ func TestVMCTemplateNeedsWritableCard(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(root, gameCard)); err == nil {
 			t.Errorf("%s: card was created", name)
 		}
+	}
+}
+
+// Two consoles can open the same missing card at once. Both must get it.
+func TestVMCTemplateConcurrentOpen(t *testing.T) {
+	be, root := historyBackend(t, 0, WithVMCTemplate("shared.bin"))
+	t.Cleanup(be.Shutdown)
+	putCard(t, root, "VMC/shared.bin", bytes.Repeat([]byte{0xAB}, 1<<16))
+	for i := range 20 {
+		name := fmt.Sprintf("VMC/SLUS_200.%02d_0.bin", i)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				h, st, err := be.Open(name, os.O_RDONLY, false)
+				if err != nil || st.Size != 1<<16 {
+					t.Errorf("open %s: size %d, %v", name, st.Size, err)
+					return
+				}
+				be.Close(h)
+			}()
+		}
+		close(start)
+		wg.Wait()
 	}
 }

@@ -1,5 +1,6 @@
 #include "covers.h"
 #include "devices/devices.h"
+#include "pngsize.h"
 #include "ui/copy.h"
 #include <assert.h>
 #include <errno.h>
@@ -52,7 +53,25 @@ static int is(const char *id, const char *want) {
   return res;
 }
 
+static int allowed(uint32_t width, uint32_t height, size_t size) {
+  uint8_t png[PNG_SIZE_BYTES] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+  for (int i = 0; i < 4; i++) {
+    png[16 + i] = width >> (24 - 8 * i);
+    png[20 + i] = height >> (24 - 8 * i);
+  }
+  return coverSizeAllowed(png, size);
+}
+
+static void coverSizes(void) {
+  assert(allowed(140, 200, PNG_SIZE_BYTES) && allowed(256, 400, PNG_SIZE_BYTES));
+  assert(!allowed(257, 200, PNG_SIZE_BYTES) && !allowed(140, 401, PNG_SIZE_BYTES));
+  assert(!allowed(512, 736, PNG_SIZE_BYTES) && !allowed(0xffffffff, 1, PNG_SIZE_BYTES));
+  assert(!allowed(140, 200, PNG_SIZE_BYTES - 1));
+  assert(!coverSizeAllowed("not a PNG at all, only text", PNG_SIZE_BYTES));
+}
+
 int main(void) {
+  coverSizes();
   char pack[2048] = "nhddl covers " ID "\n";
   strcpy(&pack[512], "second");
   strcpy(&pack[1024], "first!!");

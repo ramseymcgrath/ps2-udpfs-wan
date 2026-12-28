@@ -319,22 +319,97 @@ static int expandCode(CheatList *list, Cheat *c, int j, uint32_t *out, int *used
   return 1;
 }
 
-void countCheatCodes(CheatList *list, int *codes, int *hooks) {
-  *codes = *hooks = 0;
-  if (!anyEnabled(list))
-    return;
-  for (int i = 0; i < list->total; i++) {
-    Cheat *c = &list->cheats[i];
-    if (!c->isMaster && !c->enabled)
-      continue;
-    for (int j = 0, used; j < c->codeCount; j += used) {
-      int n = expandCode(list, c, j, NULL, &used);
-      if (c->isMaster && isHook(list->codes[(c->firstCode + j) * 2]))
-        *hooks += n;
-      else
-        *codes += n;
+// Lines the engine reads for the code that starts with addr (ee_core
+// cheat_engine.S): 32-bit increments and types 4, 5 and 6 take two
+static int linesInCode(uint32_t addr) {
+  switch (addr >> 28) {
+  case 3:
+    return ((addr >> 20) & 6) == 4 ? 2 : 1;
+  case 4:
+  case 5:
+  case 6:
+    return 2;
+  default:
+    return 1;
+  }
+}
+
+// Lines after it that a D or E conditional turns off
+static int linesSkipped(uint32_t addr, uint32_t val) {
+  int n;
+  if ((addr >> 28) == 0xd)
+    n = val >> 24;
+  else if ((addr >> 28) == 0xe)
+    n = (addr >> 16) & 0xff;
+  else
+    return 0;
+  return n ? n : 1;
+}
+
+// Input lines of c, from j on, that only work together: one code, or a
+// conditional and the codes it turns off
+static int unitLines(CheatList *list, Cheat *c, int j) {
+  int end = j + 1;
+  for (int pos = j; pos < end && pos < c->codeCount;) {
+    uint32_t addr = list->codes[(c->firstCode + pos) * 2];
+    int skipped = linesSkipped(addr, list->codes[(c->firstCode + pos) * 2 + 1]);
+    if (skipped && pos + 1 + skipped > end)
+      end = pos + 1 + skipped;
+    pos += linesInCode(addr);
+    if (pos > end)
+      end = pos;
+  }
+  return (end < c->codeCount ? end : c->codeCount) - j;
+}
+
+// Adds the codes and hooks in len lines of c from j on, and writes them to f
+// unless it is NULL. As in ee_core's SetupCheats, a 9 line is a hook unless the
+// line before it starts with 3 or 4, which *afterData tracks
+static void addUnit(CheatList *list, Cheat *c, int j, int len, FILE *f, int *codes, int *hooks, int *afterData) {
+  static uint32_t pairs[CHEAT_MAX_CODES * 2];
+  for (int k = 0, used; k < len; k += used) {
+    int n = expandCode(list, c, j + k, pairs, &used);
+    for (int m = 0; m < n; m++) {
+      uint32_t addr = pairs[m * 2], val = pairs[m * 2 + 1];
+      (!*afterData && isHook(addr)) ? (*hooks)++ : (*codes)++;
+      *afterData = (addr >> 28) == 3 || (addr >> 28) == 4;
+      if (f)
+        fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
     }
   }
+}
+
+// Goes through the mastercodes, then the chosen cheats. With a file it writes
+// them, keeping within the engine limits
+static void walkCheats(CheatList *list, FILE *f, int *codes, int *hooks) {
+  *codes = *hooks = 0;
+  int afterData = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < list->total; i++) {
+      Cheat *c = &list->cheats[i];
+      if ((pass == 0) ? !c->isMaster : (c->isMaster || !c->enabled))
+        continue;
+      for (int j = 0, len; j < c->codeCount; j += len) {
+        len = unitLines(list, c, j);
+        // A code is written whole or not at all
+        if (f) {
+          int newCodes = *codes, newHooks = *hooks, newAfterData = afterData;
+          addUnit(list, c, j, len, NULL, &newCodes, &newHooks, &newAfterData);
+          if (newCodes > CHEAT_MAX_CODES || newHooks > CHEAT_MAX_HOOKS) {
+            DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
+            break;
+          }
+        }
+        addUnit(list, c, j, len, f, codes, hooks, &afterData);
+      }
+    }
+  }
+}
+
+void countCheatCodes(CheatList *list, int *codes, int *hooks) {
+  *codes = *hooks = 0;
+  if (anyEnabled(list))
+    walkCheats(list, NULL, codes, hooks);
 }
 
 // fclose alone doesn't report a write that failed earlier
@@ -358,32 +433,9 @@ int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
   // Neutrino reads the list from the eecore table (loader config.c,
   // load_config_eecore), like compat.toml's eecore.cheats
   fputs("[eecore]\ncheats = [\n", f);
-  int written = 0, codes = 0, hooks = 0;
-  static uint32_t pairs[CHEAT_MAX_CODES * 2];
-  // Mastercodes first, then the chosen cheats, all within the engine limits
-  for (int pass = 0; pass < 2; pass++) {
-    for (int i = 0; i < list->total; i++) {
-      Cheat *c = &list->cheats[i];
-      if ((pass == 0) ? !c->isMaster : (c->isMaster || !c->enabled))
-        continue;
-      int full = 0;
-      for (int j = 0, used; j < c->codeCount && !full; j += used) {
-        int n = expandCode(list, c, j, pairs, &used);
-        for (int k = 0; k < n; k++) {
-          uint32_t addr = pairs[k * 2], val = pairs[k * 2 + 1];
-          int hook = c->isMaster && isHook(addr);
-          if (hook ? (hooks >= CHEAT_MAX_HOOKS) : (codes >= CHEAT_MAX_CODES)) {
-            DPRINTF("WARN: cheat engine is full, skipping the rest of %s\n", c->name);
-            full = 1;
-            break;
-          }
-          hook ? hooks++ : codes++;
-          fprintf(f, "  0x%08lX, 0x%08lX,\n", (unsigned long)addr, (unsigned long)val);
-          written++;
-        }
-      }
-    }
-  }
+  int codes, hooks;
+  walkCheats(list, f, &codes, &hooks);
+  int written = codes + hooks;
   fputs("]\n", f);
   if (closeConfig(f))
     return -EIO;
@@ -397,8 +449,9 @@ int writeCheatConfig(CheatList *list, const char *settings, const char *path) {
 static const char *const movedArguments[] = {"dvd", "mc0", "mc1"};
 #define MOVED_ARGUMENT_COUNT (int)(sizeof(movedArguments) / sizeof(movedArguments[0]))
 
-// The settings lines of the launch config that was written last
-static char launchSettings[MOVED_ARGUMENT_COUNT * (PATH_MAX * 2 + 32)];
+// The settings lines of the launch config that was written last, with the
+// depends line of a title that has its own cfg
+static char launchSettings[(MOVED_ARGUMENT_COUNT + 1) * (PATH_MAX * 2 + 64)];
 static int launchSettingsWritten = 0;
 
 const char *launchConfigSettings(void) {
@@ -412,16 +465,22 @@ const char *cheatLaunchStatus(void) {
   return cheatStatus;
 }
 
-// Appends default_<name> = "<value>" to out as a TOML basic string
-static void appendSetting(char *out, size_t size, const char *name, const char *value) {
+// Appends value to out as the inside of a TOML basic string, then end
+static void appendQuoted(char *out, size_t size, const char *value, const char *end) {
   size_t n = strlen(out);
-  n += snprintf(out + n, size - n, "default_%s = \"", name);
   for (const char *c = value; *c && n + 4 < size; c++) {
     if (*c == '"' || *c == '\\')
       out[n++] = '\\';
     out[n++] = *c;
   }
-  snprintf(out + n, size - n, "\"\n");
+  snprintf(out + n, size - n, "%s", end);
+}
+
+// Appends default_<name> = "<value>" to out
+static void appendSetting(char *out, size_t size, const char *name, const char *value) {
+  size_t n = strlen(out);
+  snprintf(out + n, size - n, "default_%s = \"", name);
+  appendQuoted(out, size, value, "\"\n");
 }
 
 void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *neutrinoPath) {
@@ -433,17 +492,30 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
     arg->isDisabled = 1; // never passed to Neutrino as is
   }
 
+  // Neutrino takes one -cfg. A title's own one is loaded by the launch config
   Argument *cfg = getArgument(arguments, "cfg");
-  if (cfg && !cfg->isDisabled) {
+  const char *ownCfg = NULL;
+  launchSettingsWritten = 0;
+  if (cfg && !cfg->isDisabled && (!cfg->value || strcmp(cfg->value, LAUNCH_CONFIG_NAME))) {
     DPRINTF("WARN: cfg is already set, cheats are not applied\n");
     snprintf(cheatStatus, sizeof(cheatStatus), "cheats: not applied, this title has its own cfg");
-    return;
+    if (!cfg->value || !cfg->value[0])
+      return;
+    ownCfg = cfg->value;
+    wanted = 0;
   }
 
-  // The long path arguments go into the config file
+  // The long path arguments go into the config file. Neutrino loads the files
+  // in depends in order and before the file that names them, so with its own
+  // cfg the paths go in a file of their own that the title's cfg can override
   char *settings = launchSettings;
-  launchSettingsWritten = 0;
   settings[0] = '\0';
+  char depends[PATH_MAX * 2 + 64] = "";
+  if (ownCfg) {
+    snprintf(depends, sizeof(depends), "depends = [\"" LAUNCH_PATHS_NAME "\", \"");
+    appendQuoted(depends, sizeof(depends), ownCfg, "\"]\n");
+    strcpy(settings, depends);
+  }
   Argument *moved[MOVED_ARGUMENT_COUNT];
   for (int i = 0; i < MOVED_ARGUMENT_COUNT; i++) {
     moved[i] = getArgument(arguments, movedArguments[i]);
@@ -455,7 +527,10 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
 
   CheatList list;
   int hasList = 0;
-  snprintf(cheatStatus, sizeof(cheatStatus), "cheats: off for this title");
+  if (!ownCfg)
+    snprintf(cheatStatus, sizeof(cheatStatus), "cheats: off for this title");
+  else if (!settings[strlen(depends)])
+    return; // nothing to move, -cfg stays as it is
   if (wanted) {
     if (loadCheats(&list, target)) {
       DPRINTF("WARN: no cheat file for %s\n", target->id);
@@ -493,11 +568,17 @@ void prepareCheatArguments(Target *target, ArgumentList *arguments, const char *
   if (slash) {
     slash[1] = '\0';
     size_t dirLen = strlen(path);
-    static const char *const names[] = {"config/" LAUNCH_CONFIG_NAME ".toml", LAUNCH_CONFIG_NAME ".toml"};
+    static const char *const dirs[] = {"config/", ""};
     for (int i = 0; i < 2; i++) {
-      path[dirLen] = '\0';
-      strncat(path, names[i], PATH_MAX - dirLen);
-      int written = writeCheatConfig(hasList ? &list : NULL, settings, path);
+      int written = 1;
+      if (ownCfg) {
+        snprintf(path + dirLen, sizeof(path) - dirLen, "%s" LAUNCH_PATHS_NAME ".toml", dirs[i]);
+        written = writeCheatConfig(NULL, settings + strlen(depends), path);
+      }
+      if (written > 0) {
+        snprintf(path + dirLen, sizeof(path) - dirLen, "%s" LAUNCH_CONFIG_NAME ".toml", dirs[i]);
+        written = writeCheatConfig(hasList ? &list : NULL, ownCfg ? depends : settings, path);
+      }
       if (written > 0) {
         DPRINTF("Wrote the launch config to %s\n", path);
         res = written;

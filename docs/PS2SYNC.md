@@ -153,9 +153,13 @@ You need:
    sudo bash scripts/ps2hdd-boot.sh /dev/sdX install --button auto --elf ps2/ps2sync.elf --yes
    ```
 
-Hold SELECT while the PS2 starts to skip the update. When the network or the
-server is down, ps2sync gives up after a short wait and NHDDL starts with the
-files on the drive.
+Hold SELECT while the PS2 starts to skip the update. An update that the power
+cut off is still finished.
+
+When the network or the server is down, ps2sync waits up to 15 seconds for an
+address from the router, then up to 15 seconds for the server (plus 3 for each
+extra server in a list). It shows the result for 4 seconds and NHDDL starts with
+the files on the drive.
 
 **To undo it,** put the old `OSDMBR.CNF` back in `__sysconf/osdmenu/` on the drive
 and delete `launcher/PS2SYNC.ELF` from `__system`. The script saves the old file
@@ -174,8 +178,8 @@ boot_auto_arg2 = next=mass0:/neutrino/nhddl-v2.elf
 
 Other entries stay as they are. The script refuses a drive that is mounted or
 has no PS2 partition table, and reads its changes back at the end. `--next` picks
-another program to open after ps2sync. It has to be on the exFAT partition
-(`mass0:/...`), and you can repeat it for fallbacks.
+another program to open after ps2sync. The script only accepts programs on the
+exFAT partition (`mass0:/...`), and you can repeat it for fallbacks.
 
 Don't use `--next-arg` to give NHDDL an argument that starts with `-`, such as
 `-mode=udpfs`. NHDDL then ignores `nhddl.yaml`, with the server and the key in it.
@@ -203,14 +207,19 @@ again. Until then, an old ps2sync can't read a list in `udpfs_server`, see
 
 1. ps2sync gets the list, `MANIFEST.txt`. With a key it checks `MANIFEST.sig`, an
    HMAC-SHA-256 of the list. It also refuses a list with a lower serial number than
-   the last one, so nobody can send an old signed set again.
+   the last one, so nobody can send an old signed set again. It keeps that
+   number in `neutrino-bak/serial`. If the file is there but can't be read,
+   nothing is updated and the log says `cannot read the last accepted serial`.
+   Delete the file to accept the server's list again.
 2. It downloads every new or changed file to `<name>.sync-tmp` and checks its
    SHA-256.
 3. Only when all of them are good, it backs up the old files to
    `neutrino-bak/NNNN/` and puts the new ones in place. If that fails, it puts the
    old files back.
 4. If the power goes out during step 3, the next start finishes it before it
-   connects to the network.
+   connects to the network. Every file that isn't the new one yet is replaced
+   with its checked `.sync-tmp` copy. If a file can't be finished, the log says
+   `RECOVER FAILED`, and ps2sync tries again at the next start.
 
 ps2sync only writes to a drive that has a `neutrino/` folder. It uses the first
 of `mass0:` to `mass3:` that has one. The list can have up to 128 files, with
@@ -233,6 +242,9 @@ For launchers that can pass arguments, and for the boot entry:
 | `-boot` | Update without asking, then start the first `next=` program that exists. The update needs a key |
 | `next=<path>` | Program to start after `-boot`, for example `next=mass0:/neutrino/nhddl-v2.elf`. Up to 3, tried in order |
 | `--` | Everything after this goes to the `next=` program (up to 8 arguments) |
+
+The log says `argument <n> ignored` with the reason when ps2sync can't use one,
+for example a `next=` path over 90 characters or a fourth `next=`.
 
 The [PS2's log](TROUBLESHOOTING.md#read-the-ps2s-log) has every step, and the
 server that was used.

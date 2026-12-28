@@ -7,7 +7,27 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: UDPFS host tests
+        run: make -C neutrino/iop/udpfs/tests/host test
+      - name: ministack host tests
+        run: make -C neutrino/iop/ministack/tests/host test
+      - name: ps2sync host tests
+        run: make -C neutrino/ps2sync/tests
+      - name: loader host tests
+        run: make -C neutrino/ee/loader/tests/host test
+      - name: NHDDL host tests
+        run: make -C nhddl/tests run
+
   server:
     runs-on: ubuntu-latest
     steps:
@@ -67,7 +87,7 @@ jobs:
           path: stage/ps2
 
   package:
-    needs: [server, neutrino, nhddl]
+    needs: [host-tests, server, neutrino, nhddl]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -219,8 +219,10 @@ static s64 udpfs_lseek64(iomanX_iop_file_t *f, s64 offset, int whence)
 
 static int udpfs_lseek(iomanX_iop_file_t *f, int offset, int whence)
 {
+    s64 pos;
     M_DEBUG("%s(%d, %d)\n", __FUNCTION__, offset, whence);
-    return (int)udpfs_lseek64(f, (s64)offset, whence);
+    pos = udpfs_lseek64(f, (s64)offset, whence);
+    return pos > INT32_MAX ? -EOVERFLOW : (int)pos;
 }
 
 static int udpfs_ioctl(iomanX_iop_file_t *f, int cmd, void *data)

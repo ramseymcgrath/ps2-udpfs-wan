@@ -60,7 +60,7 @@ func TestNSTATLogsChatter(t *testing.T) {
 	}
 	defer c.Close()
 
-	c.Write([]byte("udprdma: stall n=3 lost=1\nNSTAT a=1\nIOP free 812 KiB\r\n"))
+	c.Write([]byte("udprdma: stall n=3 lost=1\nNSTAT up=1\nIOP free 812 KiB\r\n"))
 	c.Write([]byte("ready udpfs\x1b[2J\n"))
 	c.Write([]byte("prefetch stack high-water 412")) // printf without '\n'
 	c.Write([]byte(strings.Repeat("x", 600) + "\n"))
@@ -80,7 +80,7 @@ func TestNSTATLogsChatter(t *testing.T) {
 			t.Fatalf("line %d: %q, want %q", i, got[i], want[i])
 		}
 	}
-	if g := waitN(r, 1); len(g) != 1 || g[0] != "ps2.client.a|session:a1b2c3d4" {
+	if g := waitN(r, 1); len(g) != 1 || g[0] != "ps2.client.up|session:a1b2c3d4" {
 		t.Fatalf("NSTAT line not forwarded: %v", g)
 	}
 

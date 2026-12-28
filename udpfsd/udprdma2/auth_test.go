@@ -13,7 +13,7 @@ var (
 
 func testHello() []byte {
 	return MarshalHello(Hello{ServiceID: ServiceID, Version: Version, SessionID: 0x12345678,
-		MaxPayload: 1280, Epoch: 200, PadLen: 1280 - 8})
+		MaxPayload: 1280, Epoch: 200, Flags: HelloFlagToken, PadLen: 1280 - 8})
 }
 
 // The same vector as the PS2 client's host test (neutrino
@@ -23,14 +23,14 @@ func TestSignHelloVector(t *testing.T) {
 	if err := SignHello(p, testKey, testDev); err != nil {
 		t.Fatal(err)
 	}
-	if got := hex.EncodeToString(p[22+8 : 22+24]); got != "1a67a9ba43e12b0a73616f792c5fbe5d" {
+	if got := hex.EncodeToString(p[22+8 : 22+24]); got != "d53d5747a953e9b2c80a36327347b24a" {
 		t.Fatalf("tag %s", got)
 	}
 	if len(p) != 14+1280 {
 		t.Fatalf("signing changed the length to %d", len(p))
 	}
 	typ, _, v, err := Parse(p)
-	if err != nil || typ != TypeHello || v.(Hello).Flags != HelloFlagAuth {
+	if err != nil || typ != TypeHello || v.(Hello).Flags != HelloFlagAuth|HelloFlagToken {
 		t.Fatalf("parse: %v %v %+v", err, typ, v)
 	}
 	id, ok := HelloDevice(p)
@@ -39,6 +39,15 @@ func TestSignHelloVector(t *testing.T) {
 	}
 	if !VerifyHello(p, testKey) {
 		t.Fatal("does not verify")
+	}
+}
+
+func TestPacketTokenVector(t *testing.T) {
+	for epoch, want := range map[uint8]string{200: "59174b71e0a89649", 201: "99445a107e47acb1", 202: "f7c88af8f4048293"} {
+		token := DerivePacketToken(testKey, 0x12345678, epoch, testDev)
+		if got := hex.EncodeToString(token[:]); got != want {
+			t.Fatalf("epoch %d: token %s, want %s", epoch, got, want)
+		}
 	}
 }
 

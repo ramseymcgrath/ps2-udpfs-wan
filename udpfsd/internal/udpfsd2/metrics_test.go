@@ -83,9 +83,9 @@ func TestMetricsEmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	nc.Write([]byte("NSTAT rtt=81 hit=120\n"))
-	got := rs.waitFor(t, "g", "ps2.client.rtt")
-	if got[0] != "g ps2.client.rtt 81 session:a1b2c3d4" {
+	nc.Write([]byte("NSTAT srtt=81 hit=120\n"))
+	got := rs.waitFor(t, "g", "ps2.client.srtt")
+	if got[0] != "g ps2.client.srtt 81 session:a1b2c3d4" {
 		t.Fatalf("nstat: %q", got[0])
 	}
 }
