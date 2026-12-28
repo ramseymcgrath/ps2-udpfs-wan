@@ -80,7 +80,7 @@ func TestWANMaxPayloadBelowSmallestProbe(t *testing.T) {
 // A client at a public address probing 1408 gets no answer and no session.
 // Its 1280 probe opens the session at 1280. A LAN client keeps 1408.
 func TestWANHelloCapped(t *testing.T) {
-	e := newEnv(t, Config{})
+	e := newEnv(t, Config{AllowPublic: true})
 	probe := func(sid uint32, p int, epoch uint8, addr *net.UDPAddr) {
 		h := udprdma2.Hello{ServiceID: udprdma2.ServiceID, Version: udprdma2.Version,
 			SessionID: sid, MaxPayload: uint16(p), Epoch: epoch, PadLen: uint32(p - 8)}

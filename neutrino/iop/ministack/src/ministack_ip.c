@@ -40,7 +40,10 @@ void ip_packet_init(ip_packet_t *pkt, uint32_t ip_dest)
     pkt->ip.tos              = 0;
     //pkt->ip_len              = ;
     pkt->ip.id               = 0;
-    pkt->ip.flags            = 0;
+    /* Don't Fragment: a tunnel with a smaller MTU drops a packet that is too
+     * large, so udpfs payload probing only settles on a size the path carries
+     * whole. id can stay 0 as nothing gets fragmented. */
+    pkt->ip.flags            = 0x40;
     pkt->ip.frag_offset      = 0;
     pkt->ip.ttl              = 64;
     pkt->ip.proto            = IP_PROTOCOL_UDP;
@@ -78,7 +81,7 @@ int ip_packet_send_ll(ip_packet_t *pkt, uint16_t pktdatasize, const void *data, 
     return eth_packet_send_ll((eth_packet_t *)pkt, sizeof(ip_header_t) + pktdatasize, data, datasize);
 }
 
-int handle_rx_ipv4(const uint8_t *hdr, uint16_t hdr_len)
+int handle_rx_ipv4(uint16_t len, const uint8_t *hdr, uint16_t hdr_len)
 {
     const ip_packet_t *pkt = (const ip_packet_t *)hdr;
 
@@ -86,6 +89,12 @@ int handle_rx_ipv4(const uint8_t *hdr, uint16_t hdr_len)
      * first one looks like a whole packet. The headers after this one are at
      * fixed offsets, so IP options are dropped too. */
     if (pkt->ip.hlen != 0x45 || (pkt->ip.flags & 0x3f) != 0 || pkt->ip.frag_offset != 0)
+        return -1;
+
+    /* A frame may be longer than its IP packet (padding, FCS). One that is
+     * shorter than ip.len claims is dropped, as a handler would read past it
+     * into the following frames. */
+    if (sizeof(eth_header_t) + ntohs(pkt->ip.len) > len)
         return -1;
 
     switch (pkt->ip.proto) {

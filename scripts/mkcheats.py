@@ -28,6 +28,9 @@ import sys
 CODE = re.compile(r"^([0-9A-Fa-f]{8})\s+([0-9A-Fa-f]{8})\s*$")
 MASTER = re.compile(r"mastercode|enable code|must be on", re.I)
 US_PREFIXES = ("SLUS", "SCUS")
+# A PS2 title ID as on the disc, such as SLUS_214.47. The ID comes from cache.bin,
+# which the console writes, so anything else is refused before it becomes a file name.
+TITLE_ID = re.compile(r"[A-Z]{4}_[0-9]{3}\.[0-9]{2}")
 
 
 def read_cache(path):
@@ -106,6 +109,9 @@ def main():
     written = with_db = with_ws = 0
     seen = set()
     for tid, name in read_cache(a.cache):
+        if not TITLE_ID.fullmatch(tid):
+            print(f"skipping title ID {tid!r}: not a PS2 disc ID", file=sys.stderr)
+            continue
         if tid in seen:
             continue
         seen.add(tid)

@@ -43,12 +43,15 @@ Argument *insertArgument(ArgumentList *args, const char *key, char *value) {
   abort();
 }
 
+static const char *driveMC0;
+
 int getGlobalLaunchArguments(ArgumentList *args, struct DeviceMapEntry *device) {
-  if (device->mode != MODE_UDPFS || !serverMC0)
+  const char *mc0 = device->mode == MODE_UDPFS ? serverMC0 : driveMC0;
+  if (!mc0)
     return -ENOENT;
   args->first = calloc(1, sizeof(Argument));
   args->first->arg = strdup("mc0");
-  args->first->value = strdup(serverMC0);
+  args->first->value = strdup(mc0);
   return 0;
 }
 
@@ -546,6 +549,20 @@ int main(void) {
   emptyCards(local);
   failures(local);
   oneTitle(local, server);
+
+  // A card changed without NHDDL knowing, and the server's is gone: it is
+  // hashed before the upload
+  check(0, 0);
+  assert(!unlink(SERVER(PS2)));
+  putText(LOCAL(PS2), "changed elsewhere");
+  check(0, 1);
+  assert(is(SERVER(PS2), "changed elsewhere") && !messages);
+  check(0, 0);
+
+  // The drive's card path may be written with backslashes
+  driveMC0 = "mass0:\\VMC\\shared.bin";
+  syncCards(titles, NULL);
+  driveMC0 = NULL;
 
   // Without a drive there is nothing to sync
   deviceModeMap[1].mode = MODE_NONE;

@@ -258,7 +258,7 @@ static void test_signed_hello(void)
     CHECK_EQ(pkt_port, W2_DATA_PORT);
     CHECK_EQ(pkt_len, 14 + 1280); /* same size on the wire as unsigned */
     CHECK_EQ(w2_hello_decode(pkt, pkt_len, &h), W2_OK);
-    CHECK_EQ(h.flags, W2_HELLO_FLAG_AUTH);
+    CHECK_EQ(h.flags, W2_HELLO_FLAG_AUTH | W2_HELLO_FLAG_TOKEN);
     CHECK_EQ(h.pad_len, 1280 - 8);
     CHECK_EQ(h.epoch, 200);
     /* device id: MAC then two zero bytes */
@@ -271,7 +271,7 @@ static void test_signed_hello(void)
     CHECK(all_zero(pkt + W2_HELLO_LEN + W2_AUTH_LEN, pkt_len - W2_HELLO_LEN - W2_AUTH_LEN));
     /* fixed vector, shared with udpfsd (udprdma2/auth_test.go) */
     hex(pkt + W2_HELLO_LEN + W2_AUTH_ID_LEN, W2_AUTH_TAG_LEN, hx);
-    CHECK(!strcmp(hx, "1a67a9ba43e12b0a73616f792c5fbe5d"));
+    CHECK(!strcmp(hx, "d53d5747a953e9b2c80a36327347b24a"));
 
     /* the next probe (new epoch) carries a different tag */
     memcpy(want, pkt + W2_HELLO_LEN + W2_AUTH_ID_LEN, W2_AUTH_TAG_LEN);
@@ -279,6 +279,114 @@ static void test_signed_hello(void)
     conn_poll(&C);
     CHECK_EQ(npkt, 2);
     CHECK(memcmp(pkt + W2_HELLO_LEN + W2_AUTH_ID_LEN, want, W2_AUTH_TAG_LEN) != 0);
+    CHECK_EQ(hmac_locked, 0);
+}
+
+static void answer_hello(uint16_t flags)
+{
+    w2_hello_t h;
+    CHECK_EQ(w2_hello_decode(pkt, pkt_len, &h), W2_OK);
+    CHECK(!h.ack);
+    h.ack = 1;
+    h.flags = flags;
+    w2_hello_encode(pkt, &h);
+    conn_rx(&C, pkt, pkt, W2_HELLO_LEN, pkt_len, SRV_IP, W2_DATA_PORT);
+}
+
+static void test_packet_tokens(void)
+{
+    static uint8_t data[1280];
+    uint8_t hdr[CONN_MAX_HDR] = {0x26};
+    uint32_t id;
+    int enabled;
+    char hx[17];
+
+    for (enabled = 0; enabled <= 1; enabled++) {
+        uint32_t extra = enabled ? W2_TOKEN_LEN : 0;
+        uint32_t n = 1280 - sizeof(hdr) - extra;
+        conn_init(&C, &OPS, 0x12345678, 200, SRV_IP, W2_DATA_PORT);
+        conn_set_auth(&C, KEY, MAC);
+        conn_start(&C, 1280);
+        conn_poll(&C);
+        answer_hello(enabled ? W2_HELLO_ACK_TOKEN : 0);
+        CHECK_EQ(C.payload, 1280);
+        C.peer_rwnd = 1; /* capture the first full fragment */
+        CHECK(conn_post(&C, NULL, 0, NULL, 0, &id) >= 0);
+        CHECK_EQ(conn_send(&C, id, hdr, sizeof(hdr), data, sizeof(data), 1), CONN_OK);
+        conn_poll(&C);
+        CHECK_EQ(pkt_len, W2_DATA_HDR_LEN + 1280);
+        CHECK_EQ(w2_get16(pkt + 10), n);
+        CHECK(!memcmp(pkt + W2_DATA_HDR_LEN + extra, hdr, sizeof(hdr)));
+        if (!enabled)
+            continue;
+        hex(pkt + W2_DATA_HDR_LEN, W2_TOKEN_LEN, hx);
+        CHECK(!strcmp(hx, "59174b71e0a89649"));
+
+        now += CONN_STALL_CAP_US + 1;
+        conn_poll(&C);
+        CHECK_EQ(C.state, CONN_S_RESUMING);
+        answer_hello(W2_HELLO_FLAG_RESUMED | W2_HELLO_ACK_TOKEN);
+        now += CONN_HELLO_INTERVAL_US;
+        conn_poll(&C);
+        CHECK_EQ(C.st.reissued, 1);
+        CHECK_EQ(pkt[5], 201);
+        CHECK_EQ(w2_get32(pkt + 6), n);
+        CHECK_EQ(w2_get16(pkt + 10), sizeof(data) - n);
+        hex(pkt + W2_DATA_HDR_LEN, W2_TOKEN_LEN, hx);
+        CHECK(!strcmp(hx, "99445a107e47acb1"));
+        CHECK_EQ(hmac_locked, 0);
+
+        /* A normal server reply triggers a token-bearing client ACK. */
+        w2_data_t d = {.seq = 1, .request_id = id, .epoch = 201, .flags = W2_FLAG_FIRST | W2_FLAG_FIN};
+        w2_data_encode(pkt, &d);
+        conn_rx(&C, pkt, pkt, W2_DATA_HDR_LEN, W2_DATA_HDR_LEN, SRV_IP, W2_DATA_PORT);
+        conn_poll(&C);
+        CHECK_EQ(pkt[0] & 15, W2_T_ACK);
+        CHECK_EQ(pkt_len, W2_ACK_LEN + W2_TOKEN_LEN);
+        hex(pkt + W2_ACK_LEN, W2_TOKEN_LEN, hx);
+        CHECK(!strcmp(hx, "99445a107e47acb1"));
+    }
+}
+
+static void test_token_reprobe(void)
+{
+    uint32_t id;
+    uint8_t hdr[4] = {1};
+    char hx[17];
+
+    conn_init(&C, &OPS, 0x12345678, 199, SRV_IP, W2_DATA_PORT);
+    conn_set_auth(&C, KEY, MAC);
+    conn_start(&C, 1408);
+    conn_poll(&C);
+    answer_hello(W2_HELLO_ACK_TOKEN);
+    CHECK(conn_post(&C, NULL, 0, NULL, 0, &id) >= 0);
+    CHECK_EQ(conn_send(&C, id, hdr, sizeof(hdr), NULL, 0, 0), CONN_OK);
+    conn_poll(&C);
+    now += CONN_STALL_CAP_US + 1;
+    conn_poll(&C);
+    now += CONN_REPROBE_US;
+    conn_poll(&C);
+    answer_hello(W2_HELLO_FLAG_RESUMED | W2_HELLO_ACK_TOKEN);
+    now += CONN_HELLO_INTERVAL_US;
+    conn_poll(&C);
+    CHECK_EQ(C.payload, 1280);
+    hex(pkt + W2_DATA_HDR_LEN, W2_TOKEN_LEN, hx);
+    CHECK(!strcmp(hx, "99445a107e47acb1"));
+
+    w2_ack_t a = {.seq = 1, .cum = 1, .epoch = 201};
+    w2_ack_encode(pkt, &a);
+    conn_rx(&C, pkt, pkt, W2_ACK_LEN, W2_ACK_LEN, SRV_IP, W2_DATA_PORT);
+    CHECK_EQ(conn_cancel(&C, id), CONN_OK);
+    now += CONN_UPPROBE_US;
+    conn_poll(&C);
+    CHECK(C.upprobing);
+    answer_hello(W2_HELLO_FLAG_RESUMED | W2_HELLO_ACK_TOKEN);
+    CHECK_EQ(C.payload, 1408);
+    now += CONN_KEEPALIVE_US;
+    conn_poll(&C);
+    CHECK_EQ(pkt_len, W2_ACK_LEN + W2_TOKEN_LEN);
+    hex(pkt + W2_ACK_LEN, W2_TOKEN_LEN, hx);
+    CHECK(!strcmp(hx, "f7c88af8f4048293"));
     CHECK_EQ(hmac_locked, 0);
 }
 
@@ -312,5 +420,7 @@ int main(void)
     RUN(test_split_servers);
     RUN(test_unsigned_hello_unchanged);
     RUN(test_signed_hello);
+    RUN(test_packet_tokens);
+    RUN(test_token_reprobe);
     return DONE("test_auth");
 }

@@ -157,6 +157,11 @@ func (s *Backend) hashCard(name string) (*cardEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A sparse file costs nothing to make, but hashing it would stall the
+	// card list for every console.
+	if info.Size() > maxCardSize {
+		return nil, errCardTooBig
+	}
 	head := make([]byte, 0x40)
 	n, err := io.ReadFull(f, head)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {

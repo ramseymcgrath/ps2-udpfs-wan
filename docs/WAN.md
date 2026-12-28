@@ -14,8 +14,9 @@ You need:
 
 ## 1. Keys
 
-A server without keys answers anyone who finds the port, with your games and your
-memory cards. Always use a key file when it is reachable from the internet.
+Without keys, the server only answers private, loopback, link-local and
+`100.64.0.0/10` addresses unless you set `-v2-allow-public`. Always use a key
+file when the server is reachable from the internet.
 
 ### Make a key
 
@@ -145,12 +146,15 @@ If it doesn't connect, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#over-the-inte
 Keys keep strangers from connecting, with these limits:
 - **Nothing is encrypted.** Someone who can read the traffic between the PS2
   and the server can see the games and saves in it.
-- Someone who recorded a PS2 connecting can send that recording again from
-  another address once the session has expired, and gets in.
-- **Only the connection is signed, not the packets after it.** Someone who knows
-  the address and port a PS2 is playing from can fake packets from it by
-  guessing, and change or delete files where PS2s may write. Keep backups of
-  your memory cards, for example with `-vmc-history`.
+- Someone who records a connection can replay it from another address once
+  the session has expired.
+- **Update both the PS2 and the server.** With keys, the PS2 sends a session
+  token with each request packet and acknowledgement. It changes when the
+  session resumes. A stranger who can't read the traffic can't fake these
+  packets. Someone who can read it can copy the token. Packets from the
+  server have no such protection. If either end is running an older version,
+  only the connection is signed. Keep backups of your memory cards, for
+  example with `-vmc-history`.
 - The key is stored as plain text in `nhddl.yaml`. For PS1 games it is also on
   the memory card. Don't lend either out.
 

@@ -93,11 +93,7 @@ func (m *rxMsg) place(d Data) {
 		need := off + n
 		if need > len(m.buf) {
 			if need > cap(m.buf) {
-				c := 2 * cap(m.buf)
-				if c < need {
-					c = need
-				}
-				nb := make([]byte, need, c)
+				nb := make([]byte, need, m.grownCap(need))
 				copy(nb, m.buf)
 				m.buf = nb
 			} else {
@@ -129,6 +125,11 @@ func (m *rxMsg) place(d Data) {
 		copy(m.buf[off:], d.Payload)
 	}
 	m.got += n
+}
+
+// grownCap is the capacity of an incoming buffer that grows to hold need bytes.
+func (m *rxMsg) grownCap(need int) int {
+	return max(need, min(2*cap(m.buf), MaxMessage))
 }
 
 // wouldComplete reports whether placing d (a not-yet-received seq) would

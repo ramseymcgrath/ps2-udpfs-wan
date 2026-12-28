@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,9 @@ type Config struct {
 	// MaxBurst caps DATA packets sent back to back to one client (see
 	// udprdma2.Config.MaxBurst). Default 8, negative disables the cap.
 	MaxBurst int
+	// MaxRate caps what one session is sent, in data bytes per second (see
+	// udprdma2.Config.MaxRate). 0 or less is no cap.
+	MaxRate int
 	// MaxSessions caps live sessions. A HELLO for a new session beyond it
 	// evicts the session idle longest. Default 32.
 	MaxSessions int
@@ -71,6 +75,11 @@ type Config struct {
 	// key of the device they name (udprdma2.SignHello). All others are
 	// ignored without an answer. nil accepts every HELLO (a trusted LAN).
 	Keys udprdma2.KeySet
+	// AllowPublic, without Keys, answers HELLOs from public addresses too.
+	// By default only private, loopback, link-local and 100.64.0.0/10
+	// addresses are answered then, as in v1: a spoofed HELLO could otherwise
+	// make the server send data to a third party. Unused with Keys.
+	AllowPublic bool
 	// MaxDevices, with a shared ("*") key in Keys: the shared key works for
 	// the first MaxDevices devices that sign in with it and is refused from
 	// any other afterwards. Devices with a key line of their own do not
@@ -125,6 +134,7 @@ type Stats struct {
 	MutatingOverlap uint64
 	Evicted         uint64 // sessions evicted by MaxSessions
 	AuthRejected    uint64 // HELLOs refused by the key, device and session checks
+	TokenRejected   uint64 // client DATA or ACK with a missing or wrong token
 	AuthLockouts    uint64 // addresses locked out after AuthFailLimit refusals
 	AuthLockedDrops uint64 // refused HELLOs from a locked-out address
 }
@@ -133,6 +143,7 @@ type counters struct {
 	resets, rebinds, resumes, deadPeers, writeDups, writesApplied atomic.Uint64
 	reissuesDropped, mutatingOverlap, evicted                     atomic.Uint64
 	authRejected, authLockouts, authLockedDrops                   atomic.Uint64
+	tokenRejected                                                 atomic.Uint64
 	authLogged                                                    atomic.Int64 // UnixNano of the last rejection logged
 	capDropped                                                    atomic.Uint64
 	capLogged                                                     atomic.Int64 // UnixNano of the last cap drop logged
@@ -288,6 +299,7 @@ func (s *Server) Stats() Stats {
 		Resets:          s.stats.resets.Load(),
 		Rebinds:         s.stats.rebinds.Load(),
 		AuthRejected:    s.stats.authRejected.Load(),
+		TokenRejected:   s.stats.tokenRejected.Load(),
 		AuthLockouts:    s.stats.authLockouts.Load(),
 		AuthLockedDrops: s.stats.authLockedDrops.Load(),
 		Resumes:         s.stats.resumes.Load(),
@@ -369,9 +381,23 @@ func (s *Server) onPacket(b []byte, addr *net.UDPAddr) {
 		s.mu.Lock()
 		p := s.byAddr[addr.String()]
 		s.mu.Unlock()
-		if p != nil {
+		if p == nil {
+			return
+		}
+		if s.cfg.Keys != nil {
+			// A HELLO must not reset the epoch between verification and delivery.
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.token != nil {
+				var ok bool
+				if b, ok = p.token.Strip(b); !ok {
+					s.stats.tokenRejected.Add(1)
+					return
+				}
+			}
+		}
+		if p.sess.OnPacket(b) { // copies what it keeps, never blocks
 			p.lastRx.Store(time.Now().UnixNano())
-			p.sess.OnPacket(b) // copies what it keeps, never blocks
 		}
 	}
 }
@@ -384,6 +410,10 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 	}
 	pktLen := len(pkt)
 	dev, signed := udprdma2.HelloDevice(pkt)
+	if s.cfg.Keys == nil && !s.cfg.AllowPublic && !isLocalAddr(addr) {
+		s.rejectHello(addr, "public address and no keys configured")
+		return
+	}
 	if s.cfg.Keys != nil {
 		// No answer of any kind: a stranger learns nothing, not even that
 		// a server is here.
@@ -423,6 +453,11 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		return
 	}
 	a := *addr
+	tokens := s.cfg.Keys != nil && h.Flags&udprdma2.HelloFlagToken != 0
+	var flags uint16
+	if tokens {
+		flags = udprdma2.HelloAckFlagToken
+	}
 	var evict, displaced *peer
 	s.mu.Lock()
 	pr, existed := s.peers[h.SessionID]
@@ -449,6 +484,7 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 			s.dropLocked(evict)
 		}
 		pr = s.newPeer(h.SessionID, &a, h.Epoch, p, dev, signed)
+		pr.setToken(tokens)
 		s.peers[h.SessionID] = pr
 		displaced = s.takeAddrLocked(pr, &a)
 		pr.lastRx.Store(time.Now().UnixNano())
@@ -463,7 +499,7 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		// Epochs only move forward (serial arithmetic, half window 128):
 		// a delayed HELLO from an older epoch is ignored, not answered.
 		var ok bool
-		if ok, resumed = pr.hello(h.Epoch, p); !ok {
+		if ok, resumed = pr.hello(h.Epoch, p, tokens); !ok {
 			s.mu.Unlock()
 			return
 		}
@@ -493,8 +529,7 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 	if evict != nil {
 		s.stats.evicted.Add(1)
 		logger().Warn("too many sessions, evicting an idle one", "session", sessionID(evict.id), "max_sessions", s.cfg.MaxSessions)
-		evict.close()
-		s.releasePeer(evict)
+		evict.quiet.Store(true) // its address may be the new session's now
 	}
 	// HELLO_ACK is padded to 14 + P like the probe, so its arrival proves
 	// the downlink carries P-byte payloads too.
@@ -504,12 +539,22 @@ func (s *Server) onHello(h udprdma2.Hello, pkt []byte, addr *net.UDPAddr) {
 		Version:      udprdma2.Version,
 		SessionID:    h.SessionID,
 		MaxPayload:   uint16(p),
-		Flags:        boolFlag(resumed),
+		Flags:        flags | boolFlag(resumed),
 		ServerWindow: udprdma2.MaxWindow,
 		Epoch:        h.Epoch,
 		PadLen:       uint32(p - 8),
 	})
 	s.data.WriteToUDP(ack, &a)
+	if evict != nil {
+		// close waits for the request the session is running, and this is
+		// the read loop of every console.
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			evict.close()
+			s.releasePeer(evict)
+		}()
+	}
 }
 
 // payloadCap is the largest payload we answer a HELLO from addr with.
@@ -527,6 +572,16 @@ func (s *Server) payloadCap(addr *net.UDPAddr) int {
 // on purpose, since overlays like Tailscale use it with small MTUs.
 func isLANAddr(ip net.IP) bool {
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+}
+
+// cgnat is 100.64.0.0/10 (RFC 6598), used by carrier NAT and Tailscale.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// isLocalAddr reports whether a server without keys may answer addr. It is
+// v1's rule, wider than isLANAddr, which only picks the payload cap.
+func isLocalAddr(addr *net.UDPAddr) bool {
+	ip := addr.AddrPort().Addr().Unmap()
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip)
 }
 
 // rejectHello counts an ignored HELLO and logs it, at most one line per 10 s

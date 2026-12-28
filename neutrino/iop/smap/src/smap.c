@@ -209,6 +209,12 @@ static int InitPHY(struct SmapDriverData *SmapDrivPrivData)
                 DelayThread(200000);
                 if (SmapDrivPrivData->NetDevStopFlag)
                     return 0;
+
+                // Stop waiting once negotiation is done and the link is up with no remote fault.
+                // The link bit latches low, so a stale low here only costs one more step.
+                value = _smap_read_phy(SmapDrivPrivData->emac3_regbase, SMAP_DsPHYTER_BMSR);
+                if ((value & (SMAP_PHY_BMSR_ANCP | 0x10 | SMAP_PHY_BMSR_LINK)) == (SMAP_PHY_BMSR_ANCP | SMAP_PHY_BMSR_LINK))
+                    break;
             }
 
             value = _smap_read_phy(SmapDrivPrivData->emac3_regbase, SMAP_DsPHYTER_BMSR);
@@ -369,7 +375,9 @@ static unsigned int LinkCheckTimerCB(struct SmapDriverData *SmapDrivPrivData)
 // Checks the status of the Ethernet link
 static void CheckLinkStatus(struct SmapDriverData *SmapDrivPrivData)
 {
-    if (!(_smap_read_phy(SmapDrivPrivData->emac3_regbase, SMAP_DsPHYTER_BMSR) & SMAP_PHY_BMSR_LINK)) {
+    // The link bit latches low. Read it again so a short drop that is already over does not reset the PHY.
+    if (!(_smap_read_phy(SmapDrivPrivData->emac3_regbase, SMAP_DsPHYTER_BMSR) & SMAP_PHY_BMSR_LINK) &&
+        !(_smap_read_phy(SmapDrivPrivData->emac3_regbase, SMAP_DsPHYTER_BMSR) & SMAP_PHY_BMSR_LINK)) {
         // Link lost
         SmapDrivPrivData->LinkStatus = 0;
         InitPHY(SmapDrivPrivData);

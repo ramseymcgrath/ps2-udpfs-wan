@@ -30,9 +30,13 @@ func (s *Backend) createGameCard(hostPath string) bool {
 		return false
 	}
 	rel := s.rel(hostPath)
+	s.cardMake.Lock()
+	defer s.cardMake.Unlock()
 	// Only a card that isn't there: one the server can't read, or a symlink to
 	// one, has saves the template must not replace.
-	if _, err := s.root.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
+	if info, err := s.root.Lstat(rel); err == nil && info.Mode().IsRegular() {
+		return true // made by another open while this one waited
+	} else if !errors.Is(err, os.ErrNotExist) {
 		logger().Warn("vmc: can't read the card", "path", rel, "err", err)
 		return false
 	}

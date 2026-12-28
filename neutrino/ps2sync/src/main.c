@@ -35,8 +35,8 @@
 #define NEWLIB_PORT_AWARE /* fileXio used directly, never mixed with newlib fds */
 #include <delaythread.h>
 #include <elf-loader.h>
-#include <fcntl.h>
 #include <fileXio_rpc.h>
+#include <io_common.h>
 #include <iopcontrol.h>
 #include <iopheap.h>
 #include <kernel.h>
@@ -206,7 +206,7 @@ static int g_next_argc;
 
 static int file_exists(const char *path)
 {
-    int fd = fileXioOpen(path, O_RDONLY);
+    int fd = fileXioOpen(path, FIO_O_RDONLY);
     if (fd < 0)
         return 0;
     fileXioClose(fd);
@@ -425,6 +425,8 @@ int main(int argc, char *argv[])
     int fsargs_len = 0, have_drive;
     int ipargs_len = sizeof(dhcp_args), use_dhcp = 1;
     int dry = 0, ask = 1, i, r;
+    /* why an argument was dropped, logged once there is a screen. Never holds a value */
+    const char *dropped[32] = {0};
     vfs_t fs;
     sync_cfg_t cfg;
     sync_result_t res;
@@ -437,25 +439,50 @@ int main(int argc, char *argv[])
                 total += strlen(argv[i]) + 1;
                 g_next_argv[1 + g_next_argc++] = argv[i];
             }
+            for (; i < argc && i < 32; i++)
+                dropped[i] = "no room left to pass it to next=";
             break;
         } else if (strcmp(argv[i], "-boot") == 0) {
             g_boot = 1;
             ask = 0;
-        } else if (strncmp(argv[i], "next=", 5) == 0 && argv[i][5] && strlen(argv[i]) < 96 && g_nnext < MAX_NEXT) {
-            g_next[g_nnext++] = argv[i] + 5;
         } else if (strcmp(argv[i], "-n") == 0) {
             dry = 1;
             ask = 0;
         } else if (strcmp(argv[i], "-y") == 0) {
             ask = 0;
-        } else if (strncmp(argv[i], "ip=", 3) == 0 && strlen(argv[i]) < sizeof(ipargs)) {
-            strcpy(ipargs, argv[i]);
-            ipargs_len = strlen(ipargs) + 1;
-            use_dhcp = 0;
-        } else if (strncmp(argv[i], "server=", 7) == 0 && strlen(argv[i] + 7) < sizeof(server)) {
-            strcpy(server, argv[i] + 7);
-        } else if (strncmp(argv[i], "key=", 4) == 0) {
-            snprintf(key, sizeof(key), "%s", argv[i] + 4);
+        } else {
+            const char *why = NULL;
+            if (strncmp(argv[i], "next=", 5) == 0) {
+                if (!argv[i][5])
+                    why = "next= has no path";
+                else if (strlen(argv[i]) >= 96)
+                    why = "next= path is longer than 90 characters";
+                else if (g_nnext >= MAX_NEXT)
+                    why = "only 3 next= are used";
+                else
+                    g_next[g_nnext++] = argv[i] + 5;
+            } else if (strncmp(argv[i], "ip=", 3) == 0) {
+                if (strlen(argv[i]) >= sizeof(ipargs)) {
+                    why = "ip= is too long";
+                } else {
+                    strcpy(ipargs, argv[i]);
+                    ipargs_len = strlen(ipargs) + 1;
+                    use_dhcp = 0;
+                }
+            } else if (strncmp(argv[i], "server=", 7) == 0) {
+                if (strlen(argv[i] + 7) >= sizeof(server))
+                    why = "server= is longer than 159 characters";
+                else
+                    strcpy(server, argv[i] + 7);
+            } else if (strncmp(argv[i], "key=", 4) == 0) {
+                if (!argv[i][4])
+                    why = "key= is empty";
+                snprintf(key, sizeof(key), "%s", argv[i] + 4);
+            } else {
+                why = "not known"; /* not printed, it may be a mistyped key */
+            }
+            if (why != NULL && i < 32)
+                dropped[i] = why;
         }
     }
     if (use_dhcp)
@@ -464,6 +491,9 @@ int main(int argc, char *argv[])
     screen_start(PS2SYNC_REV);
     screen_status("Getting ready", "");
     logf_("ps2sync %s - verified copy NEUTRINO-V2 -> HDD neutrino/\n", PS2SYNC_REV);
+    for (i = 1; i < argc && i < 32; i++)
+        if (dropped[i] != NULL)
+            logf_("WARNING: argument %d ignored: %s\n", i, dropped[i]);
     logf_("Resetting IOP, loading embedded modules:\n");
     iop_reset();
 
@@ -488,6 +518,15 @@ int main(int argc, char *argv[])
     /* The drive comes first, as its nhddl.yaml may name the server to sync from */
     have_drive = find_drive(dst_root, bak_root, sizeof(dst_root));
     vfs_ps2_init(&fs);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fs = &fs;
+    cfg.log = logf_;
+    cfg.src_root = SRC_ROOT;
+    cfg.dst_root = dst_root;
+    cfg.bak_root = bak_root;
+    /* Before the SELECT skip, which would otherwise boot a half swapped set */
+    if (have_drive == 0 && !dry && sync_recover(&cfg) > 0)
+        logf_("Recovered the files of a cut-off sync\n");
     if (skip) {
         /* after the drive: next= is usually on it */
         logf_("SELECT held: sync skipped\n");
@@ -497,14 +536,6 @@ int main(int argc, char *argv[])
         g_exit_code = 2;
         finish("Update failed", ""); /* nothing to sync to, so skip the network */
     }
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.fs = &fs;
-    cfg.log = logf_;
-    cfg.src_root = SRC_ROOT;
-    cfg.dst_root = dst_root;
-    cfg.bak_root = bak_root;
-    if (!dry && sync_recover(&cfg) > 0)
-        logf_("Recovered the files of a cut-off sync\n");
     if (read_server_cfg(&fs, dst_root, server, sizeof(server), key, sizeof(key)) < 0) {
         logf_("Nothing will be synced (a key may be meant; fix nhddl.yaml)\n");
         g_exit_code = 4;

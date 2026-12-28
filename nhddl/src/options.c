@@ -46,7 +46,6 @@ int getLastLaunchedTitle(char *titlePath, struct DeviceMapEntry **device) {
 
   uint32_t maxTimestamp = 0;
   uint32_t timestamp = 0;
-  size_t fsize = 0;
   for (int i = 0; i < MAX_DEVICES; i++) {
     if (deviceModeMap[i].mode == MODE_NONE || deviceModeMap[i].mountpoint == NULL) {
       break;
@@ -75,18 +74,25 @@ int getLastLaunchedTitle(char *titlePath, struct DeviceMapEntry **device) {
       close(fd);
       continue;
     }
-    maxTimestamp = timestamp;
 
-    // Get title path size
-    fsize = lseek(fd, 0, SEEK_END) - sizeof(timestamp);
+    // Get title path size. The path and its terminator fit in PATH_MAX + 1
+    // bytes, and a file that claims more is not read
+    off_t end = lseek(fd, 0, SEEK_END);
+    if (end <= (off_t)sizeof(timestamp) || end - (off_t)sizeof(timestamp) > PATH_MAX + 1) {
+      close(fd);
+      DPRINTF("WARN: Bad last launched title file size\n");
+      continue;
+    }
     lseek(fd, sizeof(timestamp), SEEK_SET);
     // Read file contents into titlePath
-    if (read(fd, titlePath, fsize) <= 0) {
-      close(fd);
+    int size = read(fd, titlePath, end - sizeof(timestamp));
+    close(fd);
+    if (size <= 0) {
       DPRINTF("WARN: Failed to read last launched title\n");
       continue;
     }
-    close(fd);
+    titlePath[size <= PATH_MAX ? size : PATH_MAX] = '\0';
+    maxTimestamp = timestamp;
     *device = deviceModeMap[i].metadev ? deviceModeMap[i].metadev : &deviceModeMap[i];
   }
   if (targetPath[0] == '\0')
@@ -306,7 +312,7 @@ int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *de
 
     // Find the start of the value
     valuePtr = strchr(lineBuffer, ':');
-    if (!valuePtr)
+    if (!valuePtr || valuePtr == argPtr) // No value, or no argument name
       continue;
 
     // Terminate the string argPtr points to at the argument name

@@ -5,6 +5,7 @@ out/
 udpfsd/udpfsd
 udpfsd/udpfsd-nocgo
 nhddl/tests/test_plays
+neutrino/ps2sync/tests/test_ps2sync
 *.elf
 *.irx
 *.dSYM/

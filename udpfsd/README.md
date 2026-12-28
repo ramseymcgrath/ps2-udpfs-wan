@@ -128,6 +128,7 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `RO` | `-ro` | Serve in read-only mode |
 | `FOLLOW_SYMLINKS` | `-follow-symlinks` | Let symlinks under `-fsroot` point anywhere on the host. By default a path that leaves `-fsroot` through a symlink is refused (links that stay inside still work) |
 | `V1_ALLOW_PUBLIC` | `-v1-allow-public` | v1 only: also answer public ip addresses. By default v1 answers private, loopback, link-local and `100.64.0.0/10` addresses only, since it has no handshake and a spoofed request can make it send data to someone else. Use `-v2` for internet access |
+| `V2_ALLOW_PUBLIC` | `-v2-allow-public` | v2 without `-keys`: also answer public ip addresses. By default a server without keys answers private, loopback, link-local and `100.64.0.0/10` addresses only. Use `-keys` for internet access |
 | `WRITABLE` | `-writable` | Folders (comma-separated, relative to `-fsroot`) that clients may write to, e.g. `VMC,nhddl`. An entry with a `*` is a pattern for single files: `POPS/*/*.VMC` lets consoles create and write the memory cards of PS1 games, and make the games' folders for them, but not remove them or change other files. An entry with an extension that isn't an existing folder is a single file, e.g. `nhddl/recent.txt`. Everything else is then read-only. Unset: the whole root is writable |
 | `VMC_HISTORY` | `-vmc-history` | Versions of each memory card in `VMC/` to keep in `.vmc-history/<card>/` under the FS root. The server copies a card there before a client opens it for writing, unless it hasn't changed since the last copy. To undo a bad session, copy a version back over the card. 0 (default) turns it off |
 | `VMC_TEMPLATE` | `-vmc-template` | Card in `VMC/` to copy when a client opens a missing per-game card (`VMC/<title ID>_<slot>.bin`), e.g. `shared.bin`. NHDDL gives each network game its own card this way. Empty (default) turns it off |
@@ -148,6 +149,7 @@ Environment variable names are the uppercase form of the flag name with hyphens 
 | `PEER_TIMEOUT` | `-peer-timeout` | Time before inactive peer gets removed in Go time.Duration format (default: 1h, at least 10m with `-v2`) |
 | `DEAD_PEER` | `-dead-peer` | v2: time without progress before a PS2 counts as unreachable (default: 60s). Its session is kept |
 | `MAX_BURST` | `-max-burst` | v2: packets sent back to back to one PS2 (default: 8, negative = no limit) |
+| `MAX_RATE` | `-max-rate` | v2: most data bytes per second sent to one PS2 (default: 0 = no limit). Try it if a PS2 on a fast local network loses many packets |
 | `QUEUED_REPLIES` | `-queued-replies` | v2: replies in flight per session (default: 8) |
 | `WAN_MAX_PAYLOAD` | `-wan-max-payload` | v2: largest payload per packet for a PS2 at a public address (default: 1280, negative = 1408 as on a LAN) |
 

@@ -35,6 +35,9 @@ var Extensions = []string{".chd"}
 const (
 	cdFrameSize = 2448 // 2352 sector + 96 subcode
 	cdUserData  = 2048
+	// maxHunkSize is the largest hunk chdman writes. It bounds the buffers
+	// allocated for a damaged or crafted header.
+	maxHunkSize = 1 << 20
 )
 
 var cdCodecs = map[uint32]bool{
@@ -112,7 +115,9 @@ func Open(path string) (*CHD, error) {
 	}
 
 	c := &CHD{path: path, chd: chd}
-	if err := c.parseHeader(); err != nil {
+	// chd_read writes as many bytes as libchdr's own header says, so the
+	// buffer is sized from that and not from a second read of the file.
+	if err := c.parseHeader(uint32(C.chd_get_header(chd).hunkbytes)); err != nil {
 		C.chd_close(chd)
 		return nil, err
 	}
@@ -120,7 +125,7 @@ func Open(path string) (*CHD, error) {
 	return c, nil
 }
 
-func (c *CHD) parseHeader() error {
+func (c *CHD) parseHeader(hunkSize uint32) error {
 	f, err := os.Open(c.path)
 	if err != nil {
 		return err
@@ -146,11 +151,10 @@ func (c *CHD) parseHeader() error {
 		compressors[i] = binary.BigEndian.Uint32(header[16+i*4 : 20+i*4])
 	}
 	logicalBytes := binary.BigEndian.Uint64(header[32:40])
-	hunkSize := binary.BigEndian.Uint32(header[56:60])
 	unitSize := binary.BigEndian.Uint32(header[60:64])
 
-	if hunkSize == 0 {
-		return fmt.Errorf("CHD hunkbytes is 0")
+	if hunkSize == 0 || hunkSize > maxHunkSize {
+		return fmt.Errorf("invalid CHD hunkbytes %d", hunkSize)
 	}
 
 	c.hunkSize = int(hunkSize)

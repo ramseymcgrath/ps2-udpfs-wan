@@ -9,6 +9,7 @@
 #include "neutrino.h"
 #include "options.h"
 #include "plays.h"
+#include "pngsize.h"
 #include "pops.h"
 #include "syncprogram.h"
 #include "ui/args.h"
@@ -19,6 +20,7 @@
 #include "ui/startup.h"
 #include "ui/ui.h"
 #include <gsKit.h>
+#include <fcntl.h>
 #include <gsToolkit.h>
 #include <libpad.h>
 #include <malloc.h>
@@ -210,6 +212,15 @@ static int readCoverPNG(GSTEXTURE *tex, const char *mountpoint, const char *titl
   memset(tex, 0, sizeof(*tex));
   tex->Delayed = 1;
   snprintf(lineBuffer, 255, "%s%s/%s_COV.png", mountpoint, artPath, titleID);
+  // gsKit allocates whatever size the header gives, so read it first
+  uint8_t header[PNG_SIZE_BYTES];
+  int fd = open(lineBuffer, O_RDONLY);
+  if (fd < 0)
+    return -1;
+  int size = read(fd, header, sizeof(header));
+  close(fd);
+  if (size < 0 || !coverSizeAllowed(header, size))
+    return -1;
   return gsKit_texture_png(gsGlobal, tex, lineBuffer);
 }
 
@@ -221,7 +232,7 @@ static int readPackedCoverPNG(GSTEXTURE *tex, const char *titleID) {
     return -1;
   memset(tex, 0, sizeof(*tex));
   tex->Delayed = 1;
-  int res = gsKit_texture_png_mem(gsGlobal, tex, png, size);
+  int res = coverSizeAllowed(png, size) ? gsKit_texture_png_mem(gsGlobal, tex, png, size) : -1;
   free(png);
   return res;
 }

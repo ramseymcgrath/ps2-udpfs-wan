@@ -12,6 +12,12 @@
 
 #define CHUNK (64 * 1024)
 
+/* A driver error that is not from a stat must never read as "missing" */
+static int not_missing(int err)
+{
+    return err == SYNC_ENOENT ? -EIO : err;
+}
+
 static int x_read_all(void *ctx, const char *path, uint8_t **buf, uint32_t *len, uint32_t max)
 {
     int fd, size, total = 0;
@@ -21,15 +27,14 @@ static int x_read_all(void *ctx, const char *path, uint8_t **buf, uint32_t *len,
     fd = fileXioOpen(path, FIO_O_RDONLY);
     if (fd < 0) {
         iox_stat_t st;
-        /* bdmfs and udpfs give different error codes for "missing", so use a stat */
-        if (fileXioGetStat(path, &st) < 0)
-            return SYNC_ENOENT;
-        return fd;
+        int r = fileXioGetStat(path, &st);
+        /* bdmfs and udpfs give different error codes for "missing" */
+        return r < 0 ? sync_vfs_error(path, r) : not_missing(fd);
     }
     size = fileXioLseek(fd, 0, FIO_SEEK_END);
     if (size < 0 || fileXioLseek(fd, 0, FIO_SEEK_SET) != 0) {
         fileXioClose(fd);
-        return size < 0 ? size : -EIO;
+        return size < 0 ? not_missing(size) : -EIO;
     }
     if ((uint32_t)size > max) {
         fileXioClose(fd);
@@ -46,7 +51,7 @@ static int x_read_all(void *ctx, const char *path, uint8_t **buf, uint32_t *len,
         if (r <= 0) {
             free(b);
             fileXioClose(fd);
-            return r < 0 ? r : -EIO; /* short file */
+            return r < 0 ? not_missing(r) : -EIO; /* short file */
         }
         total += r;
     }
@@ -157,15 +162,18 @@ static int x_mkdir(void *ctx, const char *path)
 static int x_list(void *ctx, const char *dir, void (*cb)(void *u, const char *name, int is_dir), void *u)
 {
     iox_dirent_t ent;
-    int fd;
+    int fd, r;
     (void)ctx;
     fd = fileXioDopen(dir);
-    if (fd < 0)
-        return fd;
-    while (fileXioDread(fd, &ent) > 0)
+    if (fd < 0) {
+        iox_stat_t st;
+        r = fileXioGetStat(dir, &st);
+        return r < 0 ? sync_vfs_error(dir, r) : not_missing(fd);
+    }
+    while ((r = fileXioDread(fd, &ent)) > 0)
         cb(u, ent.name, FIO_S_ISDIR(ent.stat.mode) ? 1 : 0);
     fileXioDclose(fd);
-    return 0;
+    return r < 0 ? not_missing(r) : 0;
 }
 
 void vfs_ps2_init(vfs_t *v)

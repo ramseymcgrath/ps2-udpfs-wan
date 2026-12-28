@@ -185,9 +185,10 @@ typedef struct
     uint32_t best_ip;
     uint16_t best_port;
     uint16_t resume_p;
-    uint8_t resume_step, resume_rounds;
+    uint8_t resume_rounds;
     uint8_t holding; /* resumed = 1 answered: wait one interval for a 0 */
     uint16_t hold_p;
+    uint16_t hold_flags;
     uint16_t hold_port;
     uint32_t hold_ip, hold_us;
     uint32_t settle_us, hello_next_us, hello_start_us;
@@ -224,14 +225,16 @@ typedef struct
     uint32_t mut_cancel_id; /* ... until its reply is discarded or a reset */
     uint32_t session_gen; /* bumped on session loss (handles invalid) */
 
-    /* HELLO authentication (conn_set_auth), network thread only */
+    /* Adoption requests a new token. Only the network thread hashes or sends it. */
+    uint8_t token_on, token_pending;
+    uint8_t token[W2_TOKEN_LEN];
     uint8_t auth_on;
     uint8_t auth_key[CONN_AUTH_KEY_LEN];
     uint8_t auth_id[W2_AUTH_ID_LEN];
     hs_work_t auth_work;
 
     uint32_t pending_wake;
-    uint8_t txhdr[W2_DATA_HDR_LEN + CONN_MAX_HDR + 8];
+    uint8_t txhdr[W2_DATA_HDR_LEN + CONN_MAX_HDR + W2_TOKEN_LEN];
     conn_stats_t st;
 } conn_t;
 
@@ -250,8 +253,7 @@ void conn_init(conn_t *c, const conn_ops_t *ops, uint32_t session_id, uint8_t ep
  */
 void conn_set_auth(conn_t *c, const uint8_t key[CONN_AUTH_KEY_LEN], const uint8_t mac[6]);
 
-/* Start probing: 1408, 1280, 1152, or only max_payload_hint if non-zero
- * (moved into 512..1408). */
+/* Probe the hint (512..1408, default 1408), then smaller standard sizes. */
 void conn_start(conn_t *c, uint16_t max_payload_hint);
 /* Back to IDLE (connect timed out). Outstanding requests fail. */
 void conn_stop(conn_t *c);

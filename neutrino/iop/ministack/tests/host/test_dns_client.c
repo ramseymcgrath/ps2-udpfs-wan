@@ -32,17 +32,20 @@ static const uint8_t MAC[6] = {0x00, 0x04, 0x1f, 0x65, 0x44, 0x1c};
 
 static uint64_t now_us;
 static int allocs;
+int stub_intr_off;
 
 void *AllocSysMemory(int mode, int size, void *ptr)
 {
     (void)mode;
     (void)ptr;
+    CHECK(stub_intr_off);
     allocs++;
     return malloc(size);
 }
 
 int FreeSysMemory(void *ptr)
 {
+    CHECK(stub_intr_off);
     allocs--;
     free(ptr);
     return 0;
@@ -233,6 +236,7 @@ static void deliver(const reply_t *r)
 int DelayThread(int usec)
 {
     int i;
+    CHECK(!stub_intr_off);
     now_us += usec;
     for (i = 0; i < nqueue; i++) {
         if (queue[i].at_us <= now_us) {

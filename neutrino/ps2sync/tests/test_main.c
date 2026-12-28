@@ -159,6 +159,21 @@ static void test_decide(void)
     CHECK(sync_decide(1, b, a) == ACT_COPY); /* differs */
 }
 
+/* A read error must never look like a missing file */
+static void test_vfs_error(void)
+{
+    /* bdmfs_fatfs: -FRESULT */
+    CHECK(sync_vfs_error("mass0:/neutrino/nhddl.yaml", -4) == SYNC_ENOENT);
+    CHECK(sync_vfs_error("mass0:/neutrino/nhddl.yaml", -5) == SYNC_ENOENT);
+    CHECK(sync_vfs_error("mass0:/neutrino/nhddl.yaml", -1) == -1); /* disk error */
+    CHECK(sync_vfs_error("mass0:/neutrino/nhddl.yaml", -19) == -19);
+    CHECK(sync_vfs_error("mass0:/neutrino/nhddl.yaml", -2) == -5); /* FatFs internal error */
+    /* udpfs: negative errno */
+    CHECK(sync_vfs_error("udpfs:/NEUTRINO-V2/a", -2) == SYNC_ENOENT);
+    CHECK(sync_vfs_error("udpfs:/NEUTRINO-V2/a", -5) == -5);
+    CHECK(sync_vfs_error("udpfs:/NEUTRINO-V2/a", -4) == -4);
+}
+
 /* ---------------- full sync on the fake fs ---------------- */
 static fakefs_t g_fs;
 static vfs_t g_vfs;
@@ -292,6 +307,23 @@ static void test_sync_full(void)
     CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
     CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.run_id == 4);
     CHECK(exists("mass0:/neutrino-bak/0004/config/bsd-udpfs.toml"));
+}
+
+/* A backup root that cannot be listed must not restart the run ids at 1 */
+static void test_sync_list_error(void)
+{
+    sync_result_t r;
+    setup(0);
+    CHECK(sync_next_run_id(&g_cfg) == 1); /* no backup root yet */
+    fakefs_put(&g_fs, "mass0:/neutrino-bak/0001/modules/udpfs_ioman.irx", "older", 5);
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+    g_fs.fail_list = "mass0:/neutrino-bak";
+    CHECK(sync_next_run_id(&g_cfg) < 0);
+    CHECK(sync_run(&g_cfg, &g_m, &r) == -1 && r.fail == 1 && r.ok == 0 && r.run_id == 0);
+    CHECK(strstr(g_lastlog, "cannot list mass0:/neutrino-bak") != NULL);
+    CHECK(dst_is(F1, "IRX module bytes v1") && !exists("mass0:/neutrino/config/new-file.toml"));
+    CHECK(fakefs_get(&g_fs, "mass0:/neutrino-bak/0001/modules/udpfs_ioman.irx")->len == 5);
+    CHECK(!exists("mass0:/neutrino-bak/commit.journal") && count_tmp() == 0);
 }
 
 /* progress: phase 0 counts every manifest file, phase 1 each swapped one */
@@ -853,6 +885,156 @@ static void test_sync_recover(void)
     CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.ok == 2 && r.skip == 1 && count_tmp() == 0);
 }
 
+#define OLD1 "IRX module bytes v1"
+#define OLD2 "name = \"UDPFS driver\"\nargs = [\"ip=192.168.3.5\"]\x13\x37"
+#define TMP2 "mass0:/neutrino/config/bsd-udpfs.toml.sync-tmp"
+#define JOURNAL "mass0:/neutrino-bak/commit.journal"
+
+static int file_is(const char *path, const char *data)
+{
+    ff_node_t *n = fakefs_get(&g_fs, path);
+    return n && !n->is_dir && n->len == strlen(data) && memcmp(n->data, data, n->len) == 0;
+}
+
+static void put_tmp(const char *rel, const char *data)
+{
+    char p[320];
+    snprintf(p, sizeof(p), "mass0:/neutrino/%s.sync-tmp", rel);
+    fakefs_put(&g_fs, p, data, (uint32_t)strlen(data));
+}
+
+/* Power cut after the first of three files was swapped in. The journal is the
+ * one sync_run wrote: it is captured from a run that dies at F2's backup. */
+static void setup_cut(void)
+{
+    static char journal[2048];
+    sync_result_t r;
+    ff_node_t *n;
+    uint32_t len;
+
+    setup(0);
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+    /* the undo of the failed run can't remove the journal, so it stays */
+    g_fs.fail_write = "neutrino-bak/0001/config";
+    g_fs.fail_remove = "commit.journal";
+    CHECK(sync_run(&g_cfg, &g_m, &r) < 0);
+    g_fs.fail_write = g_fs.fail_remove = NULL;
+    n = fakefs_get(&g_fs, JOURNAL);
+    CHECK(n && n->len < sizeof(journal));
+    len = n->len;
+    memcpy(journal, n->data, len);
+
+    setup(0);
+    put_dst(F1, C1);
+    put_tmp(F2, C2);
+    put_tmp(F3, C3);
+    fakefs_put(&g_fs, "mass0:/neutrino-bak/0001/modules/udpfs_ioman.irx", OLD1, (uint32_t)strlen(OLD1));
+    fakefs_put(&g_fs, JOURNAL, journal, len);
+}
+
+static void test_sync_recover_hashes(void)
+{
+    sync_result_t r;
+
+    /* finishes all three, with no network, and backs up the one not yet swapped */
+    setup_cut();
+    CHECK(sync_recover(&g_cfg) == 2);
+    CHECK(dst_is(F1, C1) && dst_is(F2, C2) && dst_is(F3, C3) && count_tmp() == 0);
+    CHECK(file_is("mass0:/neutrino-bak/0001/config/bsd-udpfs.toml", OLD2));
+    CHECK(file_is("mass0:/neutrino-bak/0001/modules/udpfs_ioman.irx", OLD1));
+    CHECK(!exists(JOURNAL) && sync_recover(&g_cfg) == 0);
+
+    /* a truncated live file is replaced, and doesn't overwrite its backup */
+    setup_cut();
+    put_dst(F2, "name");
+    fakefs_put(&g_fs, "mass0:/neutrino-bak/0001/config/bsd-udpfs.toml", OLD2, (uint32_t)strlen(OLD2));
+    CHECK(sync_recover(&g_cfg) == 2);
+    CHECK(dst_is(F2, C2) && !exists(JOURNAL));
+    CHECK(file_is("mass0:/neutrino-bak/0001/config/bsd-udpfs.toml", OLD2));
+
+    /* a failed write keeps the journal and the temp, a second run completes it */
+    setup_cut();
+    g_fs.fail_rename = 1;
+    g_fs.fail_write = "mass0:/neutrino/config/bsd-udpfs.toml";
+    CHECK(sync_recover(&g_cfg) == SYNC_INCOMPLETE);
+    CHECK(exists(JOURNAL) && exists(TMP2) && dst_is(F3, C3));
+    g_fs.fail_write = NULL;
+    CHECK(sync_recover(&g_cfg) == 1);
+    CHECK(dst_is(F2, C2) && count_tmp() == 0 && !exists(JOURNAL));
+
+    /* a temp that isn't the journal's file is never moved in */
+    setup_cut();
+    put_tmp(F2, "junk");
+    CHECK(sync_recover(&g_cfg) == SYNC_INCOMPLETE);
+    CHECK(dst_is(F2, OLD2) && exists(JOURNAL));
+
+    /* a sync that then fails keeps the temps the journal needs */
+    setup_cut();
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+    g_fs.fail_read = "udpfs:/NEUTRINO-V2/config/new-file";
+    CHECK(sync_run(&g_cfg, &g_m, &r) < 0);
+    CHECK(exists(TMP2) && exists(JOURNAL));
+    g_fs.fail_read = NULL;
+    CHECK(sync_recover(&g_cfg) == 2);
+    CHECK(dst_is(F2, C2) && dst_is(F3, C3));
+
+    /* a sync that finds every file right drops a journal that is left over */
+    setup_cut();
+    put_dst(F2, C2);
+    put_dst(F3, C3);
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.skip == 3);
+    CHECK(!exists(JOURNAL) && count_tmp() == 0);
+}
+
+#define SERIAL "mass0:/neutrino-bak/serial"
+
+/* -1 if it can't be read */
+static int64_t stored_serial(void)
+{
+    uint32_t v;
+    return sync_stored_serial(&g_cfg, &v) < 0 ? -1 : (int64_t)v;
+}
+
+static void test_sync_serial_file(void)
+{
+    static const char *const bad[] = {"", "x\n", "12x\n", "4294967296\n"};
+    uint8_t key[SYNC_KEY_LEN];
+    sync_result_t r;
+    size_t i;
+    for (i = 0; i < SYNC_KEY_LEN; i++)
+        key[i] = (uint8_t)(0x40 + i);
+    g_serial = 5;
+
+    /* no file yet: the first run */
+    setup(0);
+    put_sig(key);
+    g_cfg.key = key;
+    CHECK(stored_serial() == 0);
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0);
+
+    fakefs_put(&g_fs, SERIAL, "4294967295\n", 11);
+    CHECK(stored_serial() == 4294967295LL);
+
+    /* there but unreadable: a signed sync is refused */
+    fakefs_put(&g_fs, SERIAL, "9\n", 2);
+    g_fs.fail_read = SERIAL;
+    CHECK(stored_serial() == -1);
+    CHECK(sync_load_manifest(&g_cfg, &g_m) < 0);
+    CHECK(strstr(g_lastlog, "cannot read the last accepted serial") != NULL);
+    g_fs.fail_read = NULL;
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        fakefs_put(&g_fs, SERIAL, bad[i], (uint32_t)strlen(bad[i]));
+        CHECK(sync_load_manifest(&g_cfg, &g_m) < 0);
+    }
+
+    /* without a key nothing vouches for the serial, so it is not stored */
+    setup(0);
+    CHECK(sync_load_manifest(&g_cfg, &g_m) == 0 && g_m.serial == 5);
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.ok == 3 && !exists(SERIAL));
+    CHECK(sync_run(&g_cfg, &g_m, &r) == 0 && r.skip == 3 && !exists(SERIAL));
+}
+
 static void test_sync_serial(void)
 {
     uint8_t key[SYNC_KEY_LEN];
@@ -868,7 +1050,7 @@ static void test_sync_serial(void)
     g_cfg.key = key;
     CHECK(sync_load_manifest(&g_cfg, &g_m) == 0 && g_m.has_serial && g_m.serial == 7);
     CHECK(sync_run(&g_cfg, &g_m, &r) == 0);
-    CHECK(sync_stored_serial(&g_cfg) == 7);
+    CHECK(stored_serial() == 7);
 
     /* an older signed manifest (replay) is refused, an equal one is fine */
     g_serial = 6;
@@ -1133,8 +1315,10 @@ int main(int argc, char **argv)
     test_yamlcfg();
     test_manifest();
     test_decide();
+    test_vfs_error();
     test_sync_full();
     test_sync_fresh_drive();
+    test_sync_list_error();
     test_sync_progress();
     test_coverpack();
     test_sync_covers();
@@ -1143,7 +1327,9 @@ int main(int argc, char **argv)
     test_hmac();
     test_sync_signed();
     test_sync_recover();
+    test_sync_recover_hashes();
     test_sync_serial();
+    test_sync_serial_file();
     test_clock();
     test_loglines();
     fakefs_free(&g_fs);

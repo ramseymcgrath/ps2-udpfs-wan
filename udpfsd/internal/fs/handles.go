@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -35,6 +36,7 @@ type fileHandle struct {
 	readOnly bool
 	replaced atomic.Bool // the card at this path is another file now
 	source   string      // the file on disk that Preload reads ("" = none)
+	image    os.FileInfo // the compressed image as opened (nil = not one)
 }
 
 // canWrite reports whether writes to f go anywhere.
@@ -230,11 +232,28 @@ func (s *Backend) newFileHandle(f interfaces.FileObject, readOnly bool) handle {
 	}
 }
 
+// HandleStat is the stat of the file handle has open, which may be an older
+// one than the file now at its path.
+func (s *Backend) HandleStat(handle int32) (udpfs.StatInfo, error) {
+	f := s.getFile(handle)
+	if f == nil {
+		return udpfs.StatInfo{}, os.ErrInvalid
+	}
+	f.Lock()
+	defer f.Unlock()
+	st, err := f.Stat()
+	if err != nil {
+		return udpfs.StatInfo{}, err
+	}
+	return udpfs.StatInfoFromFile(st), nil
+}
+
 // HandleIsCurrent reports whether handle, opened on clientPath, still refers
 // to the file now at that path. A file replaced on disk (a new file renamed
 // over it) leaves an open handle on the old one, and a new open must not get
-// that handle. False when the path is gone or now names another file. True
-// when it cannot tell (e.g. a decompressing wrapper).
+// that handle. False when the path is gone or now names another file. A
+// compressed image is also not current once it was rewritten in place, since
+// the handle has the old block offsets. True when it cannot tell.
 func (s *Backend) HandleIsCurrent(handle int32, clientPath string) bool {
 	f := s.getFile(handle)
 	if f == nil {
@@ -249,8 +268,14 @@ func (s *Backend) HandleIsCurrent(handle int32, clientPath string) bool {
 		return false
 	}
 	now, err := s.root.Stat(s.rel(resolved))
+	if image, ok := s.imagePath(resolved); ok && f.image != nil && errors.Is(err, os.ErrNotExist) {
+		now, err = s.root.Stat(s.rel(image))
+	}
 	if err != nil {
 		return false
+	}
+	if f.image != nil {
+		return os.SameFile(f.image, now) && f.image.Size() == now.Size() && f.image.ModTime().Equal(now.ModTime())
 	}
 	f.Lock()
 	held, err := f.Stat()

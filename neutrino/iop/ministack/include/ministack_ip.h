@@ -77,7 +77,8 @@ uint32_t ms_ip_get_ip(void);
 void ms_ip_set_route(uint32_t mask, uint32_t gw);
 
 
-int handle_rx_ipv4(const uint8_t *hdr, uint16_t hdr_len);
+/* len is the length of the received frame, from the Ethernet header on */
+int handle_rx_ipv4(uint16_t len, const uint8_t *hdr, uint16_t hdr_len);
 
 
 #endif

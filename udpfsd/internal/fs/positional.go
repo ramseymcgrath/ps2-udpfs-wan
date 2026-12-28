@@ -63,6 +63,9 @@ func (s *Backend) WriteAt(handle int32, off int64, b []byte) (int, error) {
 	}
 	f.Lock()
 	defer f.Unlock()
+	if err := s.checkCardEnd(handle, f, off, len(b)); err != nil {
+		return 0, err
+	}
 	n, err := wa.WriteAt(b, off)
 	if err != nil {
 		logger().Warn("write failed", "path", f.Name(), "offset", off, "err", err)
@@ -87,11 +90,28 @@ func (s *Backend) WriteCur(handle int32, b []byte) (int, error) {
 	}
 	f.Lock()
 	defer f.Unlock()
+	off, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.checkCardEnd(handle, f, off, len(b)); err != nil {
+		return 0, err
+	}
 	n, err := f.Write(b)
 	if err != nil {
 		return n, err
 	}
 	return n, syncObj(f)
+}
+
+// checkCardEnd refuses a write of n bytes at off that ends past maxCardSize in
+// a file in VMC.
+func (s *Backend) checkCardEnd(handle int32, f *fileHandle, off int64, n int) error {
+	if handle != udpfs.BlockDeviceHandle && off > maxCardSize-int64(n) && s.inVMC(f.Name()) {
+		logger().Warn("refusing to write past the largest memory card", "path", f.Name(), "offset", off)
+		return udpfs.Errno(-udpfs.EFBIG)
+	}
+	return nil
 }
 
 func syncObj(f *fileHandle) error {

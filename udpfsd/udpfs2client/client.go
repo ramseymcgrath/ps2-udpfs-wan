@@ -114,6 +114,7 @@ type Client struct {
 	dataAddr atomic.Pointer[net.UDPAddr]
 	sess     *udprdma2.Session // set in Dial before any request
 	sessP    atomic.Pointer[udprdma2.Session]
+	token    atomic.Pointer[udprdma2.PacketToken]
 	lastRx   atomic.Int64
 
 	resumeMu  sync.Mutex // one Resume at a time
@@ -193,11 +194,16 @@ func Dial(serverAddr string, sessionID uint32, opts Options) (*Client, error) {
 		c.Close()
 		return nil, err
 	}
+	budget, err := c.adoptToken(ack)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
 	c.payload = payload
 	c.epoch = ack.Epoch
 	c.resumed = false // probes after the first may see their own session
 	c.sess = udprdma2.NewSession(udprdma2.Config{
-		MaxPayload: payload,
+		MaxPayload: budget,
 		DeadPeer:   opts.DeadPeer,
 		Epoch:      c.epoch,
 	}, c.sendPkt)
@@ -220,10 +226,28 @@ func listen(addr string) (*net.UDPConn, error) {
 	return conn, nil
 }
 
+func (c *Client) adoptToken(ack udprdma2.Hello) (int, error) {
+	payload := int(ack.MaxPayload)
+	if c.opts.Key != nil && ack.Flags&udprdma2.HelloAckFlagToken != 0 {
+		// The transport rounds smaller budgets up to 64 bytes before sending.
+		if payload < 64+udprdma2.PacketTokenLen {
+			return 0, errors.New("udpfs2client: payload too small for packet tokens")
+		}
+		token := udprdma2.DerivePacketToken(c.opts.Key, c.sessionID, ack.Epoch, c.opts.Device)
+		c.token.Store(&token)
+		return payload - udprdma2.PacketTokenLen, nil
+	}
+	c.token.Store(nil)
+	return payload, nil
+}
+
 func (c *Client) sendPkt(b []byte) error {
 	a := c.dataAddr.Load()
 	if a == nil {
 		return nil
+	}
+	if token := c.token.Load(); token != nil {
+		b = token.Attach(b)
 	}
 	_, err := c.conn.Load().WriteToUDP(b, a)
 	return err
@@ -282,7 +306,12 @@ func (c *Client) hello(payload int, epoch uint8) []byte {
 }
 
 func (c *Client) helloUnsigned(payload int, epoch uint8) []byte {
+	var flags uint16
+	if c.opts.Key != nil {
+		flags = udprdma2.HelloFlagToken
+	}
 	return udprdma2.MarshalHello(udprdma2.Hello{
+		Flags:      flags,
 		ServiceID:  udprdma2.ServiceID,
 		Version:    udprdma2.Version,
 		SessionID:  c.sessionID,
@@ -469,8 +498,13 @@ func (c *Client) Resume() error {
 	c.stats.resumes.Add(1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	budget, err := c.adoptToken(ack)
+	if err != nil {
+		return err
+	}
 	c.epoch = epoch
 	c.resumed = ack.Flags&1 != 0
+	c.sess.SetMaxPayload(budget)
 	c.sess.Reset(epoch)
 	c.lastRx.Store(time.Now().UnixNano())
 	if !c.resumed {

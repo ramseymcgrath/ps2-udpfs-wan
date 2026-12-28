@@ -43,9 +43,13 @@ func (c *CompressedInfo) Sys() any {
 // Limits on CSO/ZSO header fields. Real images use 2 to 16 KiB blocks and
 // an alignment of 0 to 2 (31-bit offsets shifted by 6 still address 128 GiB).
 // The bounds stop a damaged or crafted header from making the server
-// allocate, inflate or retry without limit.
+// allocate, inflate or retry without limit. A dual-layer DVD in 2 KiB blocks
+// needs about 4.4 million offset table entries, and MaxBlocks allows twice
+// that (32 MiB of table).
 const (
+	MinBlockSize = 512
 	MaxBlockSize = 128 << 10
+	MaxBlocks    = 8 << 20
 	MaxAlign     = 6
 )
 
@@ -58,7 +62,7 @@ func ExpectedBlockLen(idx, blockSize int, size int64) int {
 // CheckGeometry validates block size, alignment and the offset table size
 // (entries 4-byte entries starting at tableStart) against the file size.
 func CheckGeometry(blockSize int, align uint8, size int64, entries int, tableStart, fileSize int64) error {
-	if blockSize <= 0 || blockSize > MaxBlockSize {
+	if blockSize < MinBlockSize || blockSize > MaxBlockSize {
 		return fmt.Errorf("invalid block size %d", blockSize)
 	}
 	if align > MaxAlign {
@@ -66,6 +70,10 @@ func CheckGeometry(blockSize int, align uint8, size int64, entries int, tableSta
 	}
 	if size <= 0 {
 		return fmt.Errorf("invalid uncompressed size %d", size)
+	}
+	// The file size alone is no limit: a sparse file can be any size
+	if entries > MaxBlocks+1 {
+		return fmt.Errorf("offset table has too many entries (%d)", entries)
 	}
 	if entries <= 0 || tableStart < 0 || int64(entries) > (fileSize-tableStart)/4 {
 		return fmt.Errorf("offset table (%d entries) does not fit in the file", entries)

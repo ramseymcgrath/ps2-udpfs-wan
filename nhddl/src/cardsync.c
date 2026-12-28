@@ -365,7 +365,8 @@ static int syncCard(CardSync *sync, const char *path, char *local) {
     return res;
   CardAction action = chooseCardAction(server, sum, synced);
   // Another launcher doesn't tell NHDDL that a game could have changed the card, so check it before replacing it
-  if (action == CARD_DOWNLOAD && assumed) {
+  // or sending it. The server refuses an upload that doesn't match its hash
+  if (action != CARD_KEEP && assumed) {
     if ((res = hashCard(sync, local, sum)))
       return res;
     action = chooseCardAction(server, sum, synced);
@@ -461,10 +462,17 @@ static void syncGameCards(CardSync *sync, TargetList *titles, Target *only) {
     for (CardEntry *card = sync->cards; card; card = card->next)
       if (!strncmp(card->path, "VMC/", 4) && isCardName(card->path + 4))
         addEntry(&names, card->path + 4);
-    char *slash = strrchr(local, '/');
-    *slash = '\0';
-    DIR *folder = opendir(local);
-    *slash = '/';
+    // The card's folder. The configured path may use either separator, as in vmcGamePath
+    char *slash = strrchr(local, '/'), *bslash = strrchr(local, '\\');
+    if (bslash && (!slash || bslash > slash))
+      slash = bslash;
+    DIR *folder = NULL;
+    if (slash) {
+      char separator = *slash;
+      *slash = '\0';
+      folder = opendir(local);
+      *slash = separator;
+    }
     struct dirent *file;
     while (folder && (file = readdir(folder)))
       if (isCardName(file->d_name) && !findEntry(names, file->d_name))

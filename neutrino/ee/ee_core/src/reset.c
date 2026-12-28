@@ -119,10 +119,13 @@ void Reset_To_OSD(void)
     EE_D_ENABLEW = dmaEnableR;
     asm volatile("sync.l\n");
 
-    // Reset the GS and the EE peripherals
+    // Flush the GS by writing 0x100 (FLUSH, bit 8) to GS_CSR, as OPL's reset
+    // does (RESET is bit 9). Then reset the EE peripherals.
     EE_GS_CSR = 0x100;
     asm volatile("sync.l\n");
-    while (EE_GS_CSR & 0x100) {}
+    // This wait and the two below are bounded, so the restart goes on if the
+    // hardware never answers. The bounds should never be hit on a working console.
+    for (i = 0; (i < 0x100000) && (EE_GS_CSR & 0x100); i++) {}
     ResetEE(0x7F);
     EIntr();
 
@@ -130,7 +133,7 @@ void Reset_To_OSD(void)
     *GS_REG_BGCOLOR = COLOR_MAGENTA;
     SifInitRpc(0);
     *GS_REG_BGCOLOR = COLOR_YELLOW;
-    while (!Reset_Iop("", 0, 0)) {}
+    for (i = 0; (i < 0x100000) && !Reset_Iop("", 0, 0); i++) {}
     *GS_REG_BGCOLOR = COLOR_GREEN;
 
     Reset_Restore_Kernel();
@@ -146,11 +149,13 @@ void Reset_To_OSD(void)
             " or    $3, $3, $2;"
             " xor   $3, $3, $2;"
             " mtc0  $3, $25;"
-            " sync.p;");
+            " sync.p;"
+            ::: "$2", "$3");
     }
 
     *GS_REG_BGCOLOR = COLOR_WHITE;
-    while (!SifIopSync()) {}
+    // Much higher bound: the IOP takes a while to boot and each check is quick
+    for (i = 0; (i < 0x4000000) && !SifIopSync(); i++) {}
     *GS_REG_BGCOLOR = COLOR_RED;
 
     // Cancel the pending power-off (sceCdCancelPOffRdy: S-command 0x1B, no

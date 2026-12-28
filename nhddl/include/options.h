@@ -32,7 +32,8 @@ typedef struct {
 void buildConfigFilePath(char *targetPath, const char *targetMountpoint, const char *targetFileName);
 
 // Gets last launched title path into titlePath
-// Searches for the latest file across all mounted BDM devices
+// Searches for the latest file across all mounted BDM devices.
+// titlePath holds PATH_MAX + 1 bytes
 int getLastLaunchedTitle(char *titlePath, struct DeviceMapEntry **device);
 
 // Writes last launched title path into lastTitle file on title mountpoint

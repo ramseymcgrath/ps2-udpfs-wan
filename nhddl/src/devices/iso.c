@@ -257,6 +257,8 @@ void processTitleID(TargetList *result, struct DeviceMapEntry *device) {
 
 #define CACHE_MAGIC "NIDC"
 #define CACHE_VERSION 2
+// Target.idx is 16 bits, so no list has more titles than this
+#define CACHE_MAX_ENTRIES UINT16_MAX
 
 const char titleIDCacheFile[] = "/cache.bin";
 
@@ -405,14 +407,21 @@ int loadTitleIDCache(TitleIDCache *cache, struct DeviceMapEntry *device) {
     return result;
   }
 
-  // Make sure header is valid
-  if (!strcmp(meta.magic, CACHE_MAGIC)) {
+  // Make sure header is valid. The file is on a device others can write, so
+  // nothing in it is trusted. The magic has no terminator
+  if (memcmp(meta.magic, CACHE_MAGIC, sizeof(meta.magic))) {
     DPRINTF("ERROR: Cache magic doesn't match, refusing to load\n");
     fclose(file);
     return -EINVAL;
   }
   if (meta.version != CACHE_VERSION) {
     DPRINTF("ERROR: Unsupported cache version %d\n", meta.version);
+    fclose(file);
+    return -EINVAL;
+  }
+
+  if (meta.total <= 0 || meta.total > CACHE_MAX_ENTRIES) {
+    DPRINTF("ERROR: Unsupported cache entry count %d\n", meta.total);
     fclose(file);
     return -EINVAL;
   }
@@ -429,7 +438,7 @@ int loadTitleIDCache(TitleIDCache *cache, struct DeviceMapEntry *device) {
   // Read each entry into cache
   CacheEntryHeader header;
   char pathBuf[PATH_MAX + 1];
-  while (!feof(file)) {
+  while (readIndex < meta.total && !feof(file)) {
     // Read cache entry header
     pathBuf[0] = '\0';
     result = fread(&header, sizeof(CacheEntryHeader), 1, file);
@@ -439,6 +448,10 @@ int loadTitleIDCache(TitleIDCache *cache, struct DeviceMapEntry *device) {
       break;
     }
     // Read ISO path
+    if (header.pathLength > PATH_MAX) {
+      DPRINTF("WARN: Path is too long, title ID cache is damaged\n");
+      break;
+    }
     result = fread(&pathBuf, header.pathLength, 1, file);
     if (result != 1) {
       DPRINTF("WARN: Read less than expected, title ID cache might be incomplete\n");
@@ -449,16 +462,21 @@ int loadTitleIDCache(TitleIDCache *cache, struct DeviceMapEntry *device) {
     // Store entry in cache
     CacheEntry entry;
     memcpy(entry.titleID, header.titleID, sizeof(entry.titleID));
-    header.titleID[11] = '\0';
+    entry.titleID[11] = '\0';
     entry.fullPath = strdup(pathBuf);
+    if (entry.fullPath == NULL)
+      break;
     cache->entries[readIndex] = entry;
     readIndex++;
   }
   fclose(file);
 
-  // Free unused memory
-  if (readIndex != meta.total)
-    cache->entries = realloc(cache->entries, sizeof(CacheEntry) * readIndex);
+  // Free unused memory. The larger block stays if this fails
+  if (readIndex && readIndex != meta.total) {
+    CacheEntry *entries = realloc(cache->entries, sizeof(CacheEntry) * readIndex);
+    if (entries)
+      cache->entries = entries;
+  }
 
   cache->total = readIndex;
   return 0;
