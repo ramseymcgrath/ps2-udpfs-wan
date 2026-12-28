@@ -76,6 +76,9 @@ type peer struct {
 	// client for up to DeadPeer.
 	quiet atomic.Bool
 
+	preloading sync.Mutex // held while a preload for this session reads
+	preloads   sync.Map   // *handleEntry kept in the OS's cache -> *atomic.Int64, see preload
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup

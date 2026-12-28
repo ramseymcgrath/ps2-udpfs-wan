@@ -237,6 +237,9 @@ func (s *Server) execute(p *peer, hdr, data []byte) reply {
 				strings.HasSuffix(strings.ToLower(e.path), ".iso") {
 				s.cfg.Plays.Activity(p.console(), sharePath(e.path), time.Now())
 			}
+			if s.cfg.Preload && len(r.data) > 0 {
+				s.preload(p, h, e)
+			}
 		}
 		if fixed[1]&udpfs.BreadWantSum != 0 && len(r.data) > 0 {
 			r.hdr = udpfs.PackResultReplySum(int32(len(r.data)), r.data)

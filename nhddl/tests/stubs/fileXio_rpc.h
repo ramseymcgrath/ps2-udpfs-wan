@@ -22,3 +22,4 @@ int fileXioMount(const char *mountpoint, const char *device, int flags);
 int fileXioUmount(const char *mountpoint);
 int fileXioSync(const char *mountpoint, int flags);
 int fileXioDevctl(const char *name, int cmd, void *arg, unsigned int arglen, void *buf, unsigned int buflen);
+int fileXioSetRWBufferSize(int size);
