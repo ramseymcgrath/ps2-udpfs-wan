@@ -16,7 +16,14 @@ IRX(ps2hdd_bdm) IRX(ps2hdd) IRX(ps2fs)
 
 LauncherOptions LAUNCHER_OPTIONS;
 static const char *missing[2]; // Drivers without their hardware
-static int errors;
+static int errors, warnings;
+static int bufferLimit, bufferSize, bufferCalls;
+
+int fileXioSetRWBufferSize(int size) {
+  bufferCalls++;
+  bufferSize = size <= bufferLimit ? size : 0; // A failed call leaves no buffer
+  return bufferSize ? 0 : -ENOMEM;
+}
 
 int SifIopReset(const char *args, int mode) {
   (void)args;
@@ -33,6 +40,7 @@ unsigned int sleep(unsigned int seconds) {
 void uiSplashLogString(UILogLevelType level, const char *str, ...) {
   (void)str;
   errors += level == LEVEL_ERROR;
+  warnings += level == LEVEL_WARN;
 }
 
 static int isModule(unsigned char *irx, const char *name) {
@@ -63,6 +71,10 @@ static int isLoaded(const char *name) {
 static void restart(const char *first, const char *second) {
   loadedModules = 0;
   errors = 0;
+  warnings = 0;
+  bufferLimit = 65536;
+  bufferSize = 0;
+  bufferCalls = 0;
   LAUNCHER_OPTIONS.mode = MODE_NONE;
   strcpy(LAUNCHER_OPTIONS.udpfsIp, "dhcp");
   missing[0] = first;
@@ -100,6 +112,15 @@ int main(void) {
   restart("smap", "ata_bd");
   assert(!initModules(MODE_ALL) && LAUNCHER_OPTIONS.mode == (MODE_MMCE | MODE_USB | MODE_BASIC) && !errors);
   assert(isLoaded("usbmass_bd_mini"));
+
+  // Files are read in 64 KiB pieces, or in 16 KiB pieces if memory is short
+  restart(NULL, NULL);
+  assert(!initModules(MODE_USB) && !bufferCalls); // The drivers come first
+  assert(!initFileBuffer() && bufferSize == 65536 && bufferCalls == 1 && !warnings);
+  bufferLimit = 16384;
+  assert(!initFileBuffer() && bufferSize == 16384 && bufferCalls == 3 && warnings == 1);
+  bufferLimit = 0;
+  assert(initFileBuffer() < 0 && bufferCalls == 5);
   puts("modules: ok");
   return 0;
 }

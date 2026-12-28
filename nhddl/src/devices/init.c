@@ -249,6 +249,16 @@ int initPartitions(void) {
   return 0;
 }
 
+int initFileBuffer(void) {
+  int ret = fileXioSetRWBufferSize(64 * 1024);
+  // A failed call leaves fileXio without a buffer
+  if (ret < 0) {
+    uiSplashLogString(LEVEL_WARN, "Not enough memory for faster copying: %d\n", ret);
+    ret = fileXioSetRWBufferSize(16 * 1024);
+  }
+  return ret < 0 ? ret : 0;
+}
+
 // Loads module, executing argument function if it's present
 int loadModule(ModuleListEntry *mod) {
   int ret, iopret = 0;

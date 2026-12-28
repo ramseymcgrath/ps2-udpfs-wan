@@ -34,6 +34,7 @@ type fileHandle struct {
 
 	readOnly bool
 	replaced atomic.Bool // the card at this path is another file now
+	source   string      // the file on disk that Preload reads ("" = none)
 }
 
 // canWrite reports whether writes to f go anywhere.

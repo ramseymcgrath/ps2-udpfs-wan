@@ -73,6 +73,7 @@ Every option has a variable: its name in upper case, with `_` for `-`. The one e
 | `-writable <list>` | Folders and files a PS2 can write to. Everything else is read-only. A PS2 only has to write memory cards (`VMC`, `POPS/*/*.VMC`) and NHDDL's own files (`nhddl`). |
 | `-vmc-template <card>` | Make [a memory card for each game](MEMORY-CARDS.md) from this card in `VMC` |
 | `-vmc-history <number>` | Keep this many versions of each memory card |
+| `-preload` | Keep a running PS2 game's whole file in the PC's memory, so it doesn't wait for a hard drive |
 | `-keys <file>` | Only answer PS2s with a key in this file. [Always use it over the internet](WAN.md#1-keys). |
 | `-verbose` | Log more, for finding problems |
 
