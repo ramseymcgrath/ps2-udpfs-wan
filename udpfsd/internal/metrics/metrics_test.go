@@ -156,7 +156,7 @@ func TestNSTATOnlyKnownPeers(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	m := map[string]bool{got[0]: true, got[1]: true}
-	if !m["ps2.client.srtt|session:a1b2c3d4"] || !m["ps2.client.hit|session:a1b2c3d4"] {
+	if !m["ps2.client.srtt|peer:127.0.0.1"] || !m["ps2.client.hit|peer:127.0.0.1"] {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -198,7 +198,7 @@ func TestNSTATFraming(t *testing.T) {
 	got := waitN(r, 3)
 	time.Sleep(50 * time.Millisecond)
 	got = r.get()
-	if len(got) != 3 || got[2] != "ps2.client.hit|session:a1b2c3d4" {
+	if len(got) != 3 || got[2] != "ps2.client.hit|peer:127.0.0.1" {
 		t.Fatalf("got %v", got)
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -238,7 +238,7 @@ func TestNSTATUnknownKeyDropped(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	got := r.get()
 	slices.Sort(got)
-	if want := []string{"ps2.client.ddepth|session:a1b2c3d4", "ps2.client.up|session:a1b2c3d4"}; !slices.Equal(got, want) {
+	if want := []string{"ps2.client.ddepth|peer:127.0.0.1", "ps2.client.up|peer:127.0.0.1"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v", got)
 	}
 	if st := l.Stats(); st.KeysDropped != 2 {

@@ -7,6 +7,8 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // OTel is a Sink recording into OpenTelemetry instruments, made on first
@@ -66,6 +68,33 @@ func (o *OTel) Histogram(name string, v float64, tags ...string) {
 	o.mu.Unlock()
 	if h != nil {
 		h.Record(context.Background(), v, metric.WithAttributes(attrs(tags)...))
+	}
+}
+
+// Temporality returns the temporality selector for the OTLP exporter. pref
+// is the value of OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE.
+//
+// Gauges are always delta. An OTLP gauge carries no temporality, but the
+// SDK keeps the last value of a cumulative gauge for every attribute set it
+// has seen and exports it on every collection, forever. A delta gauge
+// exports only values recorded since the last collection, so its series
+// stops once nothing records it.
+//
+// Counters and histograms are delta too unless pref says otherwise, for the
+// same reason ("lowmemory"). Observable counters stay cumulative.
+func Temporality(pref string) sdkmetric.TemporalitySelector {
+	base := sdkmetric.LowMemoryTemporalitySelector
+	switch strings.ToLower(pref) {
+	case "cumulative":
+		base = sdkmetric.CumulativeTemporalitySelector
+	case "delta":
+		base = sdkmetric.DeltaTemporalitySelector
+	}
+	return func(k sdkmetric.InstrumentKind) metricdata.Temporality {
+		if k == sdkmetric.InstrumentKindGauge {
+			return metricdata.DeltaTemporality
+		}
+		return base(k)
 	}
 }
 
