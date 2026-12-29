@@ -53,7 +53,7 @@ test_modules: test_modules.c ../src/devices/init.c ../include/*.h ../include/*/*
 
 # Includes iso.c and options.c
 test_titles: test_titles.c ../src/devices/iso.c ../src/options.c ../include/*.h ../include/*/*.h stubs/*.h
-	$(CC) $(CFLAGS) -Wno-sign-compare -Wno-empty-body -Wno-unterminated-string-initialization -ffunction-sections -fdata-sections $(LDFLAGS) $(DROP_UNUSED) \
+	$(CC) $(CFLAGS) -Wno-sign-compare -Wno-unused-result -U_FORTIFY_SOURCE -Wno-empty-body -Wno-unterminated-string-initialization -ffunction-sections -fdata-sections $(LDFLAGS) $(DROP_UNUSED) \
 	  -Istubs -I../include -o $@ test_titles.c
 
 run: test_plays test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules test_titles
