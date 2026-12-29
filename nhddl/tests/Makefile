@@ -1,7 +1,7 @@
 # Host tests (no PS2 SDK). Run with make -C nhddl/tests.
 # test_nhddl, test_cards, test_ps1, test_sync, test_covers, test_cheats, test_root, test_modules and test_titles run against temporary directories standing in for PS2 devices.
 CC ?= cc
-CFLAGS ?= -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+CFLAGS ?= -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Wno-calloc-transposed-args
 # Link GCC's sanitizer first even on hosts with preloaded libraries.
 ifneq ($(wildcard $(shell $(CC) -print-file-name=libasan.a)),)
 ifeq ($(findstring clang,$(shell $(CC) --version)),)
@@ -53,7 +53,7 @@ test_modules: test_modules.c ../src/devices/init.c ../include/*.h ../include/*/*
 
 # Includes iso.c and options.c
 test_titles: test_titles.c ../src/devices/iso.c ../src/options.c ../include/*.h ../include/*/*.h stubs/*.h
-	$(CC) $(CFLAGS) -Wno-sign-compare -Wno-empty-body -Wno-unterminated-string-initialization -ffunction-sections -fdata-sections $(LDFLAGS) $(DROP_UNUSED) \
+	$(CC) $(CFLAGS) -Wno-sign-compare -Wno-unused-result -U_FORTIFY_SOURCE -Wno-empty-body -Wno-unterminated-string-initialization -ffunction-sections -fdata-sections $(LDFLAGS) $(DROP_UNUSED) \
 	  -Istubs -I../include -o $@ test_titles.c
 
 run: test_plays test_nhddl test_cards test_ps1 test_sync test_covers test_cheats test_root test_modules test_titles

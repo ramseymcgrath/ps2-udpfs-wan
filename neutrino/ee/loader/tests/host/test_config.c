@@ -9,6 +9,16 @@
 #include "check.h"
 #include "config.h"
 
+/*
+ * The loader never frees its module list (it runs once and hands over to the
+ * game), so the leak check is off for this test.
+ */
+const char *__asan_default_options(void);
+const char *__asan_default_options(void)
+{
+    return "detect_leaks=0";
+}
+
 /* ---- fakes ---- */
 
 struct SModule *modlist_get_by_name(struct SModList *ml, const char *name)
