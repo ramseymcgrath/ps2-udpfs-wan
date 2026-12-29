@@ -1,7 +1,7 @@
 # Host tests (no PS2 SDK). Run with make -C nhddl/tests.
 # test_nhddl, test_cards, test_ps1, test_sync, test_covers, test_cheats, test_root, test_modules and test_titles run against temporary directories standing in for PS2 devices.
 CC ?= cc
-CFLAGS ?= -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+CFLAGS ?= -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Wno-calloc-transposed-args
 # Link GCC's sanitizer first even on hosts with preloaded libraries.
 ifneq ($(wildcard $(shell $(CC) -print-file-name=libasan.a)),)
 ifeq ($(findstring clang,$(shell $(CC) --version)),)
