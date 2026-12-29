@@ -168,7 +168,7 @@ class Card:
         b = raw[i * DIR_ENTRY:(i + 1) * DIR_ENTRY]
         if len(b) < DIR_ENTRY:
             fail("directory entry %d truncated" % i)
-        mode, _u, length, cluster = struct.unpack_from("<HHII", b, 0)
+        mode, _u, length, cluster = struct.unpack_from("<HHI8xI", b, 0)
         name = b[0x40:0x60].split(b"\0")[0].decode("ascii", "replace")
         return {"mode": mode, "length": length, "cluster": cluster, "name": name}
 
