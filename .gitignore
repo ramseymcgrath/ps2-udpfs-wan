@@ -13,3 +13,4 @@ neutrino/ps2sync/tests/test_ps2sync
 stage/
 dist/
 releases/
+__pycache__/

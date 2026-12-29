@@ -45,6 +45,17 @@ Run the server with `-vmc-history N` to keep the last N versions of each card. T
 
 To go back, turn the PS2 off and copy a version over the card in `VMC`.
 
+## Move single saves between cards
+
+`scripts/vmctool.py` (Python 3, no packages needed) works on one save at a time. Turn the PS2 off before you change a card.
+
+- `list <card>` shows the saves on a card with their size and date.
+- `export <card> <save> [out.psu]` writes one save as a `.psu` file (the uLaunchELF format).
+- `import <card> <file.psu>` adds a save to a card.
+- `merge <from card> <to card> [save ...]` copies saves between cards, for example from a game's card back into the shared card.
+
+`import` and `merge` refuse when the card is full or the save is already there, unless you pass `--replace`. They write a new image and rename it over the card. A failed run leaves the card as it was. They also refuse a card that has a newer copy in `.vmc-history` (the card is probably in use), unless you pass `--force`.
+
 ## Saves on the server and on the PS2's drive
 
 You can copy a game to the PS2's drive with "Copy to this PS2" in its options and play it without the server. NHDDL keeps the memory card on the drive and the one on the server the same, so you can go on with the same save in both places.
