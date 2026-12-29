@@ -233,7 +233,7 @@ cat "$WORK/nstat.log"
 sleep 0.5; kill $SINK 2>/dev/null; wait $SINK 2>/dev/null
 echo "--- sink lines (ps2.client.* and nstat_dropped)"
 grep -E "ps2\.client\.|nstat_dropped" "$WORK/statsd.out" | sort | uniq -c
-G() { grep -c -E "^ps2\.client\.$1:$2\|g\|#session:[0-9a-f]+\$" "$WORK/statsd.out"; }
+G() { grep -c -E "^ps2\.client\.$1:$2\|g\|#peer:[0-9.]+\$" "$WORK/statsd.out"; }
 ok=1
 for kv in up:5 rd:10 rdkb:640 hit:6 miss:3 pf:12 retx:4 sack:2 to:1 reconn:0 srtt:38 stallmax:250 ring:512 ringsz:768 mem:812 pl:1408 whit:1 rthru:2 phit:1 stall:2 stallfill:75; do
   # sent twice (datagrams 1 and 2), up and srtt differ between them
